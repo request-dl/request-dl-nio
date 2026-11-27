@@ -339,6 +339,7 @@ struct RawTaskExecutorDispatchTests {
 
             // When
             var observedRunningMidFlight = false
+            var runningClient = client
 
             try await {
                 let result = try await DownloadTask { content }.result()
@@ -347,16 +348,28 @@ struct RawTaskExecutorDispatchTests {
                     // far more `Content-Length` than it will ever actually send: genuinely
                     // mid-flight, not a download that happened to finish before this loop got
                     // here.
-                    observedRunningMidFlight = client.isRunning
+                    //
+                    // The client the request runs on is asked for again here, not taken from the
+                    // one resolved above: that one was idle when it was resolved, and with the
+                    // rest of the suite adding sessions to the same table, the table may drop an
+                    // idle client before the request arrives, and the request then makes a new one.
+                    // Looking at the dropped one reads `false` for as long as the request runs, and
+                    // later reads `false` for a request that was never cancelled.
+                    if case .urlSession(let current) = try await resolved.session.resolvedClient() {
+                        runningClient = current
+                    }
+
+                    observedRunningMidFlight = runningClient.isRunning
                     break
                 }
             }()
 
             #expect(observedRunningMidFlight)
+            let finalClient = runningClient
 
             // Then: `didCompleteWithError:` releases the operation-queue slot asynchronously,
             // so poll briefly rather than asserting immediately after the scope above ends.
-            try await eventually(timeout: 15) { !client.isRunning }
+            try await eventually(timeout: 15) { !finalClient.isRunning }
         }
     }
 
@@ -394,19 +407,27 @@ struct RawTaskExecutorDispatchTests {
 
             // When
             var observedRunningMidFlight = false
+            var runningClient = client
 
             try await {
                 let result = try await DownloadTask { content }.result()
                 for try await _ in result.payload {
-                    observedRunningMidFlight = client.isRunning
+                    // Asked for again, as in the test above: the client resolved before the
+                    // request may no longer be the one in the table.
+                    if case .nio(let current) = try await resolved.session.resolvedClient() {
+                        runningClient = current
+                    }
+
+                    observedRunningMidFlight = runningClient.isRunning
                     break
                 }
             }()
 
             #expect(observedRunningMidFlight)
+            let finalClient = runningClient
 
             // Then: the release hops onto the request's event loop, so poll briefly.
-            try await eventually(timeout: 15) { !client.isRunning }
+            try await eventually(timeout: 15) { !finalClient.isRunning }
         }
     }
     #endif
