@@ -130,12 +130,14 @@ extension BackgroundDownloadUnsupportedConfigurationError: CustomStringConvertib
 
     public var description: String {
         switch reason {
+        case .incompleteClientIdentity, .nonFileBackedSource, .passwordProtectedPrivateKey:
+            return "BackgroundDownloadTask can't use this client certificate configuration: \(reason.description)"
+        case .spkiPinningAlgorithmNotSupported:
+            return "BackgroundDownloadTask can't use this server trust configuration: \(reason.description)"
         case .nativeAlgorithmNextToCustomAlgorithm:
             return "BackgroundDownloadTask can't use this decompression configuration: \(reason.description)"
         case .hiddenOnRedirectHeaders:
             return "BackgroundDownloadTask can't use this redirect configuration: \(reason.description)"
-        default:
-            return "BackgroundDownloadTask can't use this client certificate configuration: \(reason.description)"
         }
     }
 }

@@ -244,6 +244,9 @@ struct BackgroundDownloadTaskTests {
             }
             #expect((error as any Error).localizedDescription == error.description)
             #expect(error.description.contains("SHA-256"))
+            // A pin is a server trust setting, not a client certificate.
+            #expect(error.description.contains("server trust configuration"))
+            #expect(!error.description.contains("client certificate"))
         }
     }
 }
