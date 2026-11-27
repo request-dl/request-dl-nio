@@ -69,6 +69,18 @@ struct IETFResumableUploadDialectTests {
         #expect(try dialect.report(from: head).isComplete == expected)
     }
 
+    /// Holding every byte is not being complete: the `PATCH` that says it is the last still has to be
+    /// received, and a server that lost it, or failed before noting it, has to be sent it again.
+    @Test(arguments: [("?1", true), ("?0", false), ("", false)])
+    func isComplete_isWhatTheServerSays_whateverItHolds(_ value: String, _ expected: Bool) throws {
+        // Given: the server holds all 10 bytes of a 10 byte body.
+        let head = Fixtures.head(204, [("Upload-Offset", "10"), ("Upload-Length", "10"), ("Upload-Complete", value)])
+        let report = try dialect.report(from: head)
+
+        // Then
+        #expect(dialect.isComplete(report, bodyLength: 10) == expected)
+    }
+
     @Test
     func outcome_whenTheServerAnswersTheUploadRequest_isFinished() {
         for status: UInt in [200, 201, 204] {

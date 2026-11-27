@@ -114,6 +114,13 @@ struct IETFResumableUploadDialect: ResumableUploadDialect {
         }
     }
 
+    func isComplete(_ report: UploadOffsetReport, bodyLength: Int64) -> Bool {
+        // Holding every byte is not being complete: the upload is complete once a `PATCH` that
+        // says `Upload-Complete: ?1` has been received, and one that was lost, or that the server
+        // failed before it noted that, still has to be sent (with nothing left to carry).
+        report.isComplete
+    }
+
     func completionResponse(from head: ResponseHead) -> ResponseHead? {
         // The response to the request that completed the upload is the application's, which an
         // answer about the upload's offset says nothing of.

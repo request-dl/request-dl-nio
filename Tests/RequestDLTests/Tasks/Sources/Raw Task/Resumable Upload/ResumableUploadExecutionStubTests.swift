@@ -879,6 +879,193 @@ struct ResumableUploadExecutionStubTests {
         #expect(body == Data("first".utf8) + whole[4..<10] + Data("last".utf8))
     }
 
+    // MARK: - A server that fails after it kept everything
+
+    /// The application answered the `PATCH` that completed the upload, after the server stored
+    /// every byte of it, with a `500` and a body of its own. That is what the caller is owed, as it
+    /// was before a `5xx` on a `PATCH` was retried.
+    @Test(arguments: ["IETF", "tus"])
+    func aFailedPatchOfAnUploadTheServerHoldsWhole_isTheResponseOfTheUpload(_ protocolName: String) async throws {
+        // Given
+        let methods = LockedValueBox<[String]>([])
+        let failure = Data(#"{"error":"validation failed"}"#.utf8)
+
+        let execution = try await Self.execution(
+            dialect: protocolName == "IETF" ? IETFResumableUploadDialect() : TUSResumableUploadDialect(),
+            client: ScriptedClient { configuration in
+                methods.withLockedValue { $0.append(configuration.method ?? "") }
+
+                switch configuration.method {
+                case "PATCH":
+                    return await Self.sessionTask(head: Self.head(status: 500), body: .pieces([failure]))
+                case "HEAD":
+                    return await Self.sessionTask(head: Self.completeHead)
+                default:
+                    return await Self.sessionTask(head: Self.head(status: 201, headers: [("Location", "/uploads/1")]))
+                }
+            }
+        )
+
+        // When
+        execution.start()
+        let (status, body) = try await Self.response(of: execution)
+
+        // Then: what the application said, not the answer about the offset, and not an error.
+        #expect(status == 500)
+        #expect(body == failure)
+        #expect(methods.withLockedValue { $0 } == [protocolName == "IETF" ? "PUT" : "POST", "PATCH", "HEAD"])
+    }
+
+    @Test
+    func aFailedPatchOfAnUploadTheServerHoldsPartOf_isSentAgainAndTheFailureIsNotHandedOver() async throws {
+        // Given: the first `PATCH` fails, and the server says it holds nothing.
+        let patches = LockedValueBox(0)
+
+        let execution = try await Self.execution(
+            client: ScriptedClient { configuration in
+                switch configuration.method {
+                case "PATCH":
+                    let count = patches.withLockedValue { value -> Int in
+                        value += 1
+                        return value
+                    }
+
+                    guard count > 1 else {
+                        return await Self.sessionTask(
+                            head: Self.head(status: 503),
+                            body: .pieces([Data("try later".utf8)])
+                        )
+                    }
+
+                    return await Self.sessionTask(head: Self.head(status: 200), body: .pieces([Data("done".utf8)]))
+                case "HEAD":
+                    return await Self.sessionTask(
+                        head: Self.head(
+                            status: 204,
+                            headers: [("Upload-Offset", "0"), ("Upload-Length", "1000"), ("Upload-Complete", "?0")]
+                        )
+                    )
+                default:
+                    return await Self.sessionTask(head: Self.head(status: 201, headers: [("Location", "/uploads/1")]))
+                }
+            }
+        )
+
+        // When
+        execution.start()
+        let (status, body) = try await Self.response(of: execution)
+
+        // Then
+        #expect(status == 200)
+        #expect(body == Data("done".utf8))
+        #expect(patches.withLockedValue { $0 } == 2)
+    }
+
+    /// A body that is longer than what is kept is not the sort of thing an application answers with,
+    /// and the upload ends as it does when the answer is lost.
+    @Test
+    func aFailedPatchWithABodyTooLongToKeep_endsAsAResponseThatWasLost() async throws {
+        // Given
+        let execution = try await Self.execution(
+            client: ScriptedClient { configuration in
+                switch configuration.method {
+                case "PATCH":
+                    return await Self.sessionTask(
+                        head: Self.head(status: 500),
+                        body: .pieces([Data(repeating: 1, count: 2_000_000)])
+                    )
+                case "HEAD":
+                    return await Self.sessionTask(head: Self.completeHead)
+                default:
+                    return await Self.sessionTask(head: Self.head(status: 201, headers: [("Location", "/uploads/1")]))
+                }
+            }
+        )
+
+        // When
+        execution.start()
+
+        // Then
+        await #expect(throws: UploadResumptionError(.completedWithoutResponse)) {
+            for try await _ in execution.response {}
+        }
+    }
+
+    @Test
+    func aFailedPatchWhoseBodyBreaks_endsAsAResponseThatWasLost() async throws {
+        // Given
+        let execution = try await Self.execution(
+            client: ScriptedClient { configuration in
+                switch configuration.method {
+                case "PATCH":
+                    return await Self.sessionTask(head: Self.head(status: 500), body: .failure(StubError()))
+                case "HEAD":
+                    return await Self.sessionTask(head: Self.completeHead)
+                default:
+                    return await Self.sessionTask(head: Self.head(status: 201, headers: [("Location", "/uploads/1")]))
+                }
+            }
+        )
+
+        // When
+        execution.start()
+
+        // Then: the body that broke is a reason not to keep it, and not one to fail.
+        await #expect(throws: UploadResumptionError(.completedWithoutResponse)) {
+            for try await _ in execution.response {}
+        }
+    }
+
+    // MARK: - A server that holds every byte and has not been told it is the last
+
+    /// IETF: every byte stored is not the upload complete. The `PATCH` that says it is the last has
+    /// to be sent, with nothing to carry, and its answer is the response of the upload.
+    @Test
+    func anIETFUploadHeldWholeButNotComplete_isCompletedWithAnEmptyPatch() async throws {
+        // Given
+        let patches = LockedValueBox<[(offset: String?, complete: String?)]>([])
+
+        let execution = try await Self.execution(
+            client: ScriptedClient { configuration in
+                switch configuration.method {
+                case "PATCH":
+                    let count = patches.withLockedValue { value -> Int in
+                        value.append(
+                            (
+                                configuration.headers.first(name: "Upload-Offset"),
+                                configuration.headers.first(name: "Upload-Complete")
+                            )
+                        )
+
+                        return value.count
+                    }
+
+                    return await Self.sessionTask(head: Self.head(status: count == 1 ? 503 : 200))
+                case "HEAD":
+                    return await Self.sessionTask(
+                        head: Self.head(
+                            status: 204,
+                            headers: [("Upload-Offset", "1000"), ("Upload-Length", "1000"), ("Upload-Complete", "?0")]
+                        )
+                    )
+                default:
+                    return await Self.sessionTask(head: Self.head(status: 201, headers: [("Location", "/uploads/1")]))
+                }
+            }
+        )
+
+        // When
+        execution.start()
+        let (status, _) = try await Self.response(of: execution)
+
+        // Then
+        #expect(status == 200)
+
+        let sent = patches.withLockedValue { $0 }
+        #expect(sent.map(\.offset) == ["0", "1000"])
+        #expect(sent.map(\.complete) == ["?1", "?1"])
+    }
+
     // MARK: - The client
 
     @Test
@@ -1013,6 +1200,36 @@ struct ResumableUploadExecutionStubTests {
             headers: headers.map { .init(name: $0.0, value: $0.1) },
             isKeepAlive: true
         )
+    }
+
+    /// What a server that holds the whole upload and has finished with it says when asked.
+    private static var completeHead: Internals.ResponseHead {
+        head(
+            status: 204,
+            headers: [("Upload-Offset", "1000"), ("Upload-Length", "1000"), ("Upload-Complete", "?1")]
+        )
+    }
+
+    /// The head and the whole body of the response of an execution.
+    private static func response(of execution: ResumableUploadExecution) async throws -> (status: UInt, body: Data) {
+        var iterator = execution.response.makeAsyncIterator()
+        var step = try await iterator.next()
+
+        while case .upload = step {
+            step = try await iterator.next()
+        }
+
+        guard case .download(let download) = step else {
+            throw StubError()
+        }
+
+        var body = Data()
+
+        for try await piece in download.bytes {
+            body.append(piece)
+        }
+
+        return (download.head.status.code, body)
     }
 
     private enum Body {

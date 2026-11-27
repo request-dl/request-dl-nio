@@ -114,6 +114,15 @@ public protocol ResumableUploadDialect: Sendable {
         like request: RequestConfiguration
     ) -> RequestConfiguration
 
+    /// Whether the server holds the upload whole and has finished with it, given what it says about
+    /// it and how long the body is.
+    ///
+    /// Asked after a loss, to know whether to send the rest of the body or to hand over what the
+    /// server answered. A protocol in which the server says so itself (`Upload-Complete`) is
+    /// believed, and a body that is all there is no matter: the request that completes the upload
+    /// has still to be sent.
+    func isComplete(_ report: UploadOffsetReport, bodyLength: Int64) -> Bool
+
     /// What the response to ``append(to:from:like:)`` means, given the offset it was sent from and
     /// how long the whole body is.
     func outcome(of head: ResponseHead, offset: Int64, length: Int64?) -> UploadAppendOutcome
@@ -132,4 +141,9 @@ extension ResumableUploadDialect {
 
     /// Nothing is refused unless a dialect says it has to be.
     public func validate(_ request: RequestConfiguration) throws {}
+
+    /// The server says so, or it holds as many bytes as the body has.
+    public func isComplete(_ report: UploadOffsetReport, bodyLength: Int64) -> Bool {
+        report.isComplete || report.offset >= bodyLength
+    }
 }

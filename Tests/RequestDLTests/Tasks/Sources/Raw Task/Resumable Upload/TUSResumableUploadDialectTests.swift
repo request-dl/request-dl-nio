@@ -108,6 +108,17 @@ struct TUSResumableUploadDialectTests {
         #expect(try !dialect.report(from: Fixtures.head(200, [("Upload-Offset", "9")])).isComplete)
     }
 
+    /// tus has nothing to say beyond the offset, so holding the whole body is being complete, with
+    /// or without the server saying how long it takes the upload to be.
+    @Test
+    func isComplete_isTheServerHoldingTheWholeBody() throws {
+        let held = try dialect.report(from: Fixtures.head(200, [("Upload-Offset", "10")]))
+        let partly = try dialect.report(from: Fixtures.head(200, [("Upload-Offset", "9")]))
+
+        #expect(dialect.isComplete(held, bodyLength: 10))
+        #expect(!dialect.isComplete(partly, bodyLength: 10))
+    }
+
     @Test
     func outcome_isFinishedWhenTheServerHoldsTheWholeBody() {
         // Given

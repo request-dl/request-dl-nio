@@ -117,7 +117,8 @@ extension RequestTask {
     /// to the request that sends the body or to the one that asks how much of it holds, the
     /// request waits while a ``RequestController`` it is attached to is suspended, waits `delay`,
     /// asks the server how much it holds, and sends the rest. The response to the request that
-    /// completes the upload is the response of the upload: its head, and its body. So is any other
+    /// completes the upload is the response of the upload: its head, and its body, even when the
+    /// server answered "not now" to it and holds the whole body after all. So is any other
     /// `4xx` that answers the body (a `413`, say), since the server has said no. When the attempts
     /// run out, the upload fails with the failure of the last one.
     ///

@@ -167,6 +167,8 @@ What happens:
 2. The body is sent to the upload.
 3. When the connection is lost, or the server answers "not now" (a `5xx`, `408`, `425` or `429`) to the request that sends the body or to the one that asks how much of it holds, the request waits while a ``RequestController`` it is attached to is suspended, waits `delay` seconds, asks the server how much it holds, and sends the rest. A server that disagrees about where to continue from is believed. Any other `4xx` that answers the body (a `413`, say) is the response of the upload: the server has said no, and sending the same bytes again would not change it.
 
+   If the server says it holds the whole body after answering "not now", that answer was the one to the request that completed the upload, and it is the response of the upload: its head, and its body (up to 1 MiB of it, which is kept in memory while the server is asked). An application that fails after the server stored everything (a `500` with a JSON error, say) is heard that way, with both protocols, and not retried.
+
 `maximumAttemptsWithoutProgress` is how many attempts after a loss may end without the server holding a single new byte before the upload fails for good, with the failure of the last one: ``UploadResumptionError/Reason/serverUnavailable(status:)`` for a server that kept answering "not now". Any progress starts the count over, so a long upload over a flaky network is not capped.
 
 What to know:
@@ -174,7 +176,8 @@ What to know:
 - Only a request with a body is an upload. A request without one is sent as it is.
 - A body that is compressed as it is sent (see ``Property/compression(_:onDuplicateHeader:shouldCompressBodyData:)``) is compressed first, once, so that the offset the server holds means the same bytes for every attempt, and so that its length is known when the upload is created (tus declares it). It is kept in memory up to 8 MiB and in a temporary file beyond that, which goes away with the request.
 - Upload progress, in a ``RequestMonitor``, counts what crossed the network, so the bytes that had to be sent again count again, and `total` can pass `expected` after a retry. Clamp it if you divide one by the other. The monitor sees one request: it starts once, reports `reconnecting(attempt:)` for each retry, and ends once.
-- When the server holds the whole body but the response to the request that completed it was lost, a tus upload ends normally (the answer about the offset says as much), and an IETF upload fails with ``UploadResumptionError/Reason/completedWithoutResponse``: the response was your application's, and nothing else the server says takes its place.
+- When the server holds the whole body but the response to the request that completed it was lost (the connection went away, or the answer was too long to keep, see above), a tus upload ends normally (the answer about the offset says as much), and an IETF upload fails with ``UploadResumptionError/Reason/completedWithoutResponse``: the response was your application's, and nothing else the server says takes its place.
+- An IETF server that holds every byte but has not marked the upload complete is sent the request that says it is the last one, with nothing in it, instead of being taken for finished.
 - What the server says about the upload is checked against the body: a server that says the upload is another length than the body (``UploadResumptionError/Reason/lengthMismatch(declared:length:)``), or that it holds more than the body has (``UploadResumptionError/Reason/offsetBeyondLength(offset:length:)``), fails the upload instead of ending it as a success.
 - Nothing is kept between launches of the application. An upload that is abandoned stays on the server until it expires, so the server has to expire them.
 
