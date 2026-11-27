@@ -90,16 +90,30 @@ import struct Foundation.URL
 /// `Accept-Encoding` naming yours, and the file is decoded when it has finished downloading. Naming
 /// something else does not stop the system from decoding gzip, deflate and brotli when the server
 /// sends them (it did so on macOS 27.2, `Content-Encoding` left as it was), so a ``Decompressor``
-/// of your own that declares one of those three names never runs here: the file arrives decoded
-/// and is handed over as it is. Give a codec of your own a name of its own. The file is read in pieces, decoded, and written
-/// beside `destination` before it takes its place, so it is never held whole in memory. Nothing
+/// of your own that declares one of those three names (or `x-gzip`, `identity` or `*`) can't be
+/// listed here: ``result()`` refuses it with ``BackgroundDownloadUnsupportedConfigurationError``
+/// (``BackgroundDownloadUnsupportedConfigurationError/Reason/customAlgorithmNamedLikeSystemEncoding``),
+/// as it would never run. Give a codec of your own a name of its own.
+///
+/// The file is read in pieces, decoded, and written beside `destination` before it takes its
+/// place, so it is never held whole in memory. Nothing
 /// is at `destination` until that has worked, and ``BackgroundDownloads/Event/completed(id:destination:)``
 /// follows it. A response encoded in something that was not asked for fails the download with
 /// ``UnsupportedContentEncodingError`` (gzip, deflate or brotli included, though the system decoded
 /// them already), and a corrupt or truncated body with whatever your
-/// decompressor throws. The `limit` of that method bounds this decoding too, when it is not
-/// ``DecompressionLimit/none``: a file that expands past it fails with
-/// ``BackgroundDownloadDecompressionLimitError``, and what had been written is removed.
+/// decompressor throws. The `limit` of that method bounds this decoding too: a file that expands
+/// past it fails with ``BackgroundDownloadDecompressionLimitError``, and what had been written is
+/// removed. With ``DecompressionLimit/none``, the default, the bound is a ratio of 100: a file
+/// that expands to more than a hundred times what was downloaded fails. The decoding runs in a
+/// callback of the system's own queue and writes to the user's disk, which is why nothing
+/// unbounded is the default here as it is for a foreground request. A response that really is
+/// that compressible is a reason to set a limit of your own, and ``DecompressionLimit/size(_:)``
+/// with `Int.max` asks for no bound at all.
+///
+/// A request that has an `Accept-Encoding` of its own, from `AcceptEncodingHeader` say, has it
+/// replaced by the one naming your algorithms when the list holds one of your own. A foreground
+/// `.urlSession` request keeps it. What a download continued from resume data decodes with is
+/// read from that header, which is why it has to be the one this package wrote.
 ///
 /// The system may finish the download in a launch of the app that has none of `content`. Register
 /// your decompressors with ``BackgroundDownloads/registerDecompressors(_:)`` early in every launch,

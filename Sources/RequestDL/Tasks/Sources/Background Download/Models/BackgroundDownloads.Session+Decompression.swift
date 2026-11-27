@@ -123,11 +123,11 @@ extension BackgroundDownloads.Session {
     ///
     /// - Parameter limit: What the session that scheduled the download set with
     ///   ``Session/decompressionAlgorithms(_:limit:)``, checked after every piece against what has
-    ///   been read and what has been written. ``Internals/Decompression/Limit/none``, the default
-    ///   of that method, checks nothing: a custom algorithm is its own to bound unless the session
-    ///   says so. This decoding runs inside a delegate callback of the system's own queue and writes
-    ///   to the user's disk, which is why a limit that was set holds here too, and not only for the
-    ///   native decoding it was written for.
+    ///   been read and what has been written. ``Internals/Decompression/Limit/none`` checks
+    ///   nothing; the download that is scheduled never carries it, since `limit(of:)` turns it
+    ///   into a ratio (`defaultDecodingRatio`). This decoding runs inside a delegate callback of the
+    ///   system's own queue and writes to the user's disk, which is why a limit holds here too, and
+    ///   not only for the native decoding it was written for.
     /// - Throws: ``BackgroundDownloadDecompressionLimitError`` when the limit is passed, with
     ///   whatever was written left for the caller to remove. A decoder that expands a single piece
     ///   past it still holds that piece whole in memory until it returns.
@@ -205,20 +205,34 @@ extension BackgroundDownloads.Session {
         }
     }
 
+    /// The encodings the system decodes on its own whoever's decompressor is configured under the
+    /// name, and the tokens that are no encoding at all. A takeover never announces one of them
+    /// (`takingOverAcceptEncoding(of:for:)` refuses a `Decompressor` named like one), which is what
+    /// lets a resumed download tell an `Accept-Encoding` the app wrote from one this package did
+    /// (`acceptedEncodings(_:resumedFrom:)`).
+    static let encodingNamesTheSystemOwns: Set<String> = ["gzip", "x-gzip", "deflate", "br", "identity", "*"]
+
     /// What a request that takes over `Accept-Encoding` is for: the algorithms to decode with,
     /// set on `request` as the `Accept-Encoding` it sends, or `nil` and `request` untouched when
     /// the system does the decoding. The same rule the foreground `.urlSession` executor follows:
     /// CFNetwork decodes gzip, deflate and brotli on its own, and the only way to hand it anything
     /// else is to take over `Accept-Encoding`.
     ///
+    /// An `Accept-Encoding` the request already carries is replaced, unlike on the foreground
+    /// `.urlSession` executor, which keeps it. The header is what a download continued from resume
+    /// data reads to find out that the file is still encoded, and only one this package wrote can
+    /// be told apart from the app's own (see `acceptedEncodings(_:resumedFrom:)`).
+    ///
     /// Not for `.disabled`, which keeps what a background download has always done: the system
     /// decides.
     ///
     /// - Throws: ``BackgroundDownloadUnsupportedConfigurationError`` when the list that takes over
     ///   `Accept-Encoding` also holds an algorithm that only stands for the system's decoding
-    ///   (`GzipAlgorithm`, `DeflateAlgorithm`, `BrotliURLSessionOnlyAlgorithm`). The request does
-    ///   not ask for them, so such a response would fail when the download is done, which is too
-    ///   late to be told.
+    ///   (`GzipAlgorithm`, `DeflateAlgorithm`, `BrotliURLSessionOnlyAlgorithm`), or one of your own
+    ///   named like an encoding the system decodes. The request does not ask for the first kind, so
+    ///   such a response would fail when the download is done, which is too late to be told. The
+    ///   second kind would never run, and names an encoding that a download continued from resume
+    ///   data cannot tell from one the app wrote itself.
     static func takingOverAcceptEncoding(
         of request: inout URLRequest,
         for decompression: Internals.Decompression
@@ -231,18 +245,43 @@ extension BackgroundDownloads.Session {
             throw BackgroundDownloadUnsupportedConfigurationError(reason: .nativeAlgorithmNextToCustomAlgorithm)
         }
 
+        guard
+            !algorithms.contains(where: {
+                Self.encodingNamesTheSystemOwns.contains($0.contentEncodingValue.lowercased())
+            })
+        else {
+            throw BackgroundDownloadUnsupportedConfigurationError(reason: .customAlgorithmNamedLikeSystemEncoding)
+        }
+
         request.setValue(decompression.acceptEncoding, forHTTPHeaderField: "Accept-Encoding")
         return algorithms
     }
 
+    /// How many times its downloaded size the decoded file may grow when the session set no limit
+    /// (``Session/decompressionAlgorithms(_:limit:)`` with ``DecompressionLimit/none``, its
+    /// default), for a download that is decoded here.
+    ///
+    /// A foreground request leaves a decoder of your own to bound itself, but this decoding runs in
+    /// a callback of the system's own queue, which every other download's callbacks wait on, and
+    /// writes to the user's disk, so a body that is small on the wire and expands without end
+    /// would fill the disk with nobody to stop it. `DecompressionLimit.size(Int.max)` is how a
+    /// session says it does want no bound.
+    static let defaultDecodingRatio = 100
+
     /// The limit ``Session/decompressionAlgorithms(_:limit:)`` set in `decompression`, which is
     /// what bounds the decoding of the file a download that took over `Accept-Encoding` brings.
+    /// ``DecompressionLimit/none`` stands for `ratio(defaultDecodingRatio)` when something is
+    /// decoded here, and stays as it is when the system does the decoding.
     static func limit(of decompression: Internals.Decompression) -> Internals.Decompression.Limit {
         guard case .enabled(_, let limit) = decompression else {
             return .none
         }
 
-        return limit
+        guard case .none = limit, decompression.requiresManualURLSessionHandling else {
+            return limit
+        }
+
+        return .ratio(Self.defaultDecodingRatio)
     }
 
     /// What decodes a download continued from resume data. What goes on the wire is what the
@@ -278,9 +317,9 @@ extension BackgroundDownloads.Session {
     ///
     /// A header that names one of the encodings the system decodes on its own (`gzip`, `deflate`,
     /// `br`) is the app's own, and decides nothing here: a request that took over `Accept-Encoding`
-    /// never lists them (a list that does is refused when the download is scheduled, see
-    /// `takingOverAcceptEncoding(of:for:)`), so they only show up when the app set the header, or
-    /// the system added it. Such a download is decoded by the system and what it did not decode is
+    /// never lists them (a list that does, or a `Decompressor` of your own named like one, is
+    /// refused when the download is scheduled, see `takingOverAcceptEncoding(of:for:)`), so they
+    /// only show up when the app set the header, or the system added it. Such a download is decoded by the system and what it did not decode is
     /// delivered as it came, the same answer a new download with that header gets. Without this, a
     /// header like `gzip, deflate, br, zstd` written by the app, that was delivered raw the first
     /// time, would download all of the file again and fail with
@@ -303,8 +342,6 @@ extension BackgroundDownloads.Session {
             return nil
         }
 
-        let systemDecoded: Set<String> = ["gzip", "x-gzip", "deflate", "br", "identity", "*"]
-
         let encodings =
             header
             .split(separator: ",")
@@ -312,7 +349,7 @@ extension BackgroundDownloads.Session {
             .map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
             .filter { !$0.isEmpty }
 
-        guard !encodings.contains(where: systemDecoded.contains) else {
+        guard !encodings.contains(where: Self.encodingNamesTheSystemOwns.contains) else {
             return nil
         }
 

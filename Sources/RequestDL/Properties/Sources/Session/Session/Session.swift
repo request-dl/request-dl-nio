@@ -519,7 +519,10 @@ public struct Session: Property {
     ///   The default is ``DecompressionLimit/none``, like most HTTP clients, because a ratio that
     ///   suits one API refuses another's highly compressible responses. Set
     ///   ``DecompressionLimit/size(_:)`` or ``DecompressionLimit/ratio(_:)`` when the responses
-    ///   come from a server you do not control.
+    ///   come from a server you do not control. A ``BackgroundDownloadTask`` that decodes with an
+    ///   algorithm of your own bounds it with a ratio of 100 when this is ``DecompressionLimit/none``,
+    ///   since it decodes on the system's own queue and writes to the user's disk; use
+    ///   `.size(Int.max)` there to ask for no bound.
     /// - Returns: The modified `Session` instance with these decompression algorithms configured.
     ///
     public func decompressionAlgorithms(

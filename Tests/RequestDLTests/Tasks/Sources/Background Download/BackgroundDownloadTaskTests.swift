@@ -190,6 +190,40 @@ struct BackgroundDownloadTaskTests {
         }
     }
 
+    /// The system decodes `br` whoever's decompressor is named so, and a download continued later
+    /// from resume data could not tell its still-encoded file from one the system decoded.
+    /// Refused before anything is scheduled.
+    @Test
+    func result_whenACustomDecompressorIsNamedBr_throwsUnsupportedConfigurationError() async throws {
+        let task = BackgroundDownloadTask(
+            id: "episode-42",
+            destination: URL(fileURLWithPath: "/tmp/episode-42.mp3")
+        ) {
+            BaseURL("localhost")
+
+            Session()
+                .decompressionAlgorithms([UppercaseDecompressor(), NamedBrDecompressor()])
+        }
+
+        do {
+            try await task.result()
+            Issue.record("Expected BackgroundDownloadUnsupportedConfigurationError")
+        } catch let error as BackgroundDownloadUnsupportedConfigurationError {
+            guard case .customAlgorithmNamedLikeSystemEncoding = error.reason else {
+                Issue.record("Expected .customAlgorithmNamedLikeSystemEncoding, got \(error.reason)")
+                return
+            }
+            #expect((error as any Error).localizedDescription == error.description)
+            #expect(error.description.contains("decompression"))
+        }
+    }
+
+    private struct NamedBrDecompressor: Decompressor {
+        var contentEncodingValue: String { "br" }
+
+        func callAsFunction() throws -> any DecompressorStream { UppercaseDecompressor.Stream() }
+    }
+
     private struct UppercaseDecompressor: Decompressor {
         var contentEncodingValue: String { "upper" }
 

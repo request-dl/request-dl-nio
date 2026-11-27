@@ -659,6 +659,145 @@ struct BackgroundDownloadsSessionDecompressionTests {
         #expect(request.value(forHTTPHeaderField: "Accept-Encoding") == "rle")
     }
 
+    /// A custom algorithm under a name the system decodes (or owns) would never run, and its name
+    /// in `Accept-Encoding` is what a resumed download could not tell from the app's own header:
+    /// `acceptedEncodings(nil, "rle, br")` is `nil`, so the still-encoded file went out as
+    /// `.completed`. Refused when it is scheduled.
+    @Test(arguments: ["gzip", "GZIP", "x-gzip", "deflate", "br", "BR", "identity", "*"])
+    func aCustomAlgorithmNamedLikeASystemEncoding_isRefused(_ name: String) throws {
+        for algorithms in [
+            [Self.algorithm(MustNotRunDecompressor(encoding: name))],
+            [Self.algorithm(RLEDecompressor()), Self.algorithm(MustNotRunDecompressor(encoding: name))],
+        ] {
+            var request = URLRequest(url: try #require(URL(string: "https://example.invalid")))
+
+            do {
+                _ = try BackgroundDownloads.Session.takingOverAcceptEncoding(
+                    of: &request,
+                    for: .enabled(algorithms: algorithms, limit: .none)
+                )
+                Issue.record("Expected BackgroundDownloadUnsupportedConfigurationError for \(name)")
+            } catch let error as BackgroundDownloadUnsupportedConfigurationError {
+                guard case .customAlgorithmNamedLikeSystemEncoding = error.reason else {
+                    Issue.record("Expected .customAlgorithmNamedLikeSystemEncoding, got \(error.reason)")
+                    return
+                }
+                #expect((error as any Error).localizedDescription == error.description)
+                #expect(error.description.contains("decompression"))
+                #expect(request.value(forHTTPHeaderField: "Accept-Encoding") == nil)
+            }
+        }
+    }
+
+    /// What a takeover writes is what a resumed download reads back: the same encodings, for every
+    /// header the app might have had on the request first, so the resumed file is never taken for
+    /// one the system decoded.
+    @Test(arguments: [nil, "gzip", "gzip, deflate, br, zstd", "identity"] as [String?])
+    func aTakeoverHeader_isReadBackByAResumedDownload(_ appHeader: String?) throws {
+        var request = URLRequest(url: try #require(URL(string: "https://example.invalid")))
+        if let appHeader {
+            request.setValue(appHeader, forHTTPHeaderField: "Accept-Encoding")
+        }
+
+        _ = try BackgroundDownloads.Session.takingOverAcceptEncoding(
+            of: &request,
+            for: .enabled(
+                algorithms: [Self.algorithm(RLEDecompressor()), Self.algorithm(StrictDecompressor())],
+                limit: .none
+            )
+        )
+
+        // The app's own header is replaced, not kept next to it
+        #expect(request.value(forHTTPHeaderField: "Accept-Encoding") == "rle, strict")
+        #expect(BackgroundDownloads.Session.acceptedEncodings(nil, resumedFrom: request) == ["rle", "strict"])
+    }
+
+    // MARK: - Default limit
+
+    @Test
+    func aSessionWithNoLimit_decodesWithAFiniteRatio_whenACustomAlgorithmDecodes() {
+        let custom = [Self.algorithm(RLEDecompressor())]
+
+        #expect(
+            BackgroundDownloads.Session.limit(of: .enabled(algorithms: custom, limit: .none))
+                == .ratio(BackgroundDownloads.Session.defaultDecodingRatio)
+        )
+        #expect(BackgroundDownloads.Session.defaultDecodingRatio > 0)
+    }
+
+    @Test(arguments: [Internals.Decompression.Limit.size(10), .ratio(3), .ratio(Int.max), .size(Int.max)])
+    func aLimitTheSessionSet_isKept(_ limit: Internals.Decompression.Limit) {
+        let custom = [Self.algorithm(RLEDecompressor())]
+
+        #expect(BackgroundDownloads.Session.limit(of: .enabled(algorithms: custom, limit: limit)) == limit)
+    }
+
+    /// Nothing is decoded here when the system does it, so there is nothing to bound.
+    @Test
+    func aSessionWhereTheSystemDecodes_hasNoLimit() {
+        let native = [Self.algorithm(GzipAlgorithm()), Self.algorithm(DeflateAlgorithm())]
+
+        #expect(BackgroundDownloads.Session.limit(of: .enabled(algorithms: native, limit: .none)) == .none)
+        #expect(BackgroundDownloads.Session.limit(of: .disabled) == .none)
+    }
+
+    /// A body of 8 bytes that expands to 1 000 (125 times) is past the default, which is what the
+    /// decoding of a download scheduled with no limit gets.
+    @Test
+    func aDownloadThatExpandsPastTheDefaultRatio_failsAndKeepsWhatWasThere() async throws {
+        try await withTemporaryFileURL("destination.txt") { destination in
+            // Given
+            try Data("previous".utf8).write(to: destination)
+            let session = BackgroundDownloads.Session()
+            session.register(Self.algorithm(RLEDecompressor()))
+            let limit = BackgroundDownloads.Session.limit(
+                of: .enabled(algorithms: [Self.algorithm(RLEDecompressor())], limit: .none)
+            )
+
+            // When
+            let events = try await Self.download(
+                id: "bomb",
+                to: destination,
+                encoding: "rle",
+                body: Self.rleEncode(Self.bomb),
+                session: session,
+                limit: limit
+            )
+
+            // Then
+            let error = try Self.failure(of: events)
+            #expect(
+                (error as? BackgroundDownloadDecompressionLimitError)?.limit
+                    == .ratio(BackgroundDownloads.Session.defaultDecodingRatio)
+            )
+            #expect(try String(contentsOf: destination, encoding: .utf8) == "previous")
+            #expect(Self.leftovers(beside: destination).isEmpty)
+        }
+    }
+
+    /// The way to ask for no bound.
+    @Test
+    func aSizeLimitOfIntMax_decodesWhateverTheRatio() async throws {
+        try await withTemporaryFileURL("destination.txt") { destination in
+            let session = BackgroundDownloads.Session()
+            session.register(Self.algorithm(RLEDecompressor()))
+
+            let events = try await Self.download(
+                id: "bomb",
+                to: destination,
+                encoding: "rle",
+                body: Self.rleEncode(Self.bomb),
+                session: session,
+                limit: BackgroundDownloads.Session.limit(
+                    of: .enabled(algorithms: [Self.algorithm(RLEDecompressor())], limit: .size(Int.max))
+                )
+            )
+
+            #expect(Self.terminal(events).count == 1)
+            #expect(try String(contentsOf: destination, encoding: .utf8) == Self.bomb)
+        }
+    }
+
     // MARK: - Resuming
 
     @Test

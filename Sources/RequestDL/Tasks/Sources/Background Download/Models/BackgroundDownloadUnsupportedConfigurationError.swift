@@ -15,7 +15,8 @@ import protocol Foundation.LocalizedError
 /// An error thrown when a ``BackgroundDownloadTask``'s content configures a client certificate
 /// (mTLS) or SPKI pinning in a shape that can't survive a relaunch, lists decompression
 /// algorithms in a combination it can't decode (see
-/// ``Reason/nativeAlgorithmNextToCustomAlgorithm``), asks for a header to be removed from a
+/// ``Reason/nativeAlgorithmNextToCustomAlgorithm`` and
+/// ``Reason/customAlgorithmNamedLikeSystemEncoding``), asks for a header to be removed from a
 /// redirect (see ``Reason/hiddenOnRedirectHeaders``), or declares a cookie jar or a proxy that
 /// the system's process would not use (see ``Reason/cookieJar`` and ``Reason/proxy``).
 ///
@@ -90,6 +91,17 @@ public struct BackgroundDownloadUnsupportedConfigurationError: Error, Sendable {
         /// foreground task uses it.
         case proxy
 
+        /// A ``Decompressor`` of your own declares `gzip`, `x-gzip`, `deflate`, `br`, `identity` or
+        /// `*` as its encoding, in ``Session/decompressionAlgorithms(_:limit:)``. The system
+        /// decodes `gzip`, `deflate` and `br` whoever's decompressor is configured under the name,
+        /// so yours would never run in a background download and the file would be handed over as
+        /// the system decoded it. Besides, once such a name is in `Accept-Encoding`, a download that is
+        /// continued later from resume data can't tell a file that is still encoded from one the
+        /// system decoded, and could hand over bytes that are still encoded as complete. The list
+        /// is refused when the download is scheduled instead. Give the codec a name of its own. A
+        /// foreground `.urlSession` request accepts it.
+        case customAlgorithmNamedLikeSystemEncoding
+
         // MARK: - Inits
 
         init(_ reason: Internals.ClientIdentityDescriptor.ResolutionError) {
@@ -149,7 +161,7 @@ extension BackgroundDownloadUnsupportedConfigurationError: CustomStringConvertib
             return "BackgroundDownloadTask can't use this client certificate configuration: \(reason.description)"
         case .spkiPinningAlgorithmNotSupported:
             return "BackgroundDownloadTask can't use this server trust configuration: \(reason.description)"
-        case .nativeAlgorithmNextToCustomAlgorithm:
+        case .nativeAlgorithmNextToCustomAlgorithm, .customAlgorithmNamedLikeSystemEncoding:
             return "BackgroundDownloadTask can't use this decompression configuration: \(reason.description)"
         case .hiddenOnRedirectHeaders:
             return "BackgroundDownloadTask can't use this redirect configuration: \(reason.description)"
@@ -215,6 +227,15 @@ extension BackgroundDownloadUnsupportedConfigurationError.Reason: CustomStringCo
                 system's own process, which connects the way the system is configured to and does \
                 not take a proxy from the request, so the download would not go through the one \
                 declared. Remove the proxy, or use DownloadTask in the foreground.
+                """
+        case .customAlgorithmNamedLikeSystemEncoding:
+            return
+                """
+                a Decompressor can't be named gzip, x-gzip, deflate, br, identity or * here -- the \
+                system decodes gzip, deflate and br by itself whoever's decompressor is configured \
+                under the name, so yours would never run, and a download continued from resume \
+                data could not tell a file that is still encoded from one the system decoded. Give \
+                the Decompressor a contentEncodingValue of its own.
                 """
         case .spkiPinningAlgorithmNotSupported:
             return
