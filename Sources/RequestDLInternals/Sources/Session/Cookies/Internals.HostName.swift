@@ -49,12 +49,21 @@ extension Internals {
         }
 
         /// RFC 3492 section 6.3 for one label: `label` unchanged when it is ASCII.
+        ///
+        /// A label the encoder cannot finish, because the arithmetic would pass the 32 bits the RFC
+        /// allows (section 6.4 asks for the overflow to be detected), is returned as it is. That takes
+        /// a label of thousands of characters, which no name that resolves has, and a name that stays
+        /// in Unicode matches no suffix rule and no other host.
         package static func encode(label: String) -> String {
             guard !label.unicodeScalars.allSatisfy(\.isASCII) else {
                 return label
             }
 
-            return "xn--" + punycode(label.unicodeScalars.map(\.value))
+            guard let encoded = punycode(label.unicodeScalars.map(\.value)) else {
+                return label
+            }
+
+            return "xn--" + encoded
         }
 
         // MARK: - Private static methods
@@ -67,13 +76,17 @@ extension Internals {
             ).map(String.init)
         }
 
-        private static let base = 36
-        private static let minimumThreshold = 1
-        private static let maximumThreshold = 26
-        private static let skew = 38
-        private static let damp = 700
+        // The RFC's own width, held in `Int64` so that a 32-bit `Int` (watchOS devices) cannot trap
+        // before the check, and the same input fails the same way on every platform.
+        private static let base: Int64 = 36
+        private static let minimumThreshold: Int64 = 1
+        private static let maximumThreshold: Int64 = 26
+        private static let skew: Int64 = 38
+        private static let damp: Int64 = 700
+        private static let maximumInteger: Int64 = 0xFFFF_FFFF
 
-        private static func punycode(_ input: [UInt32]) -> String {
+        /// - Returns: The encoding, or `nil` when it does not fit in the 32 bits the RFC allows.
+        private static func punycode(_ input: [UInt32]) -> String? {
             var output = input.filter { $0 < 0x80 }.compactMap(Unicode.Scalar.init).map(Character.init)
             let basicCount = output.count
             var handled = basicCount
@@ -82,18 +95,29 @@ extension Internals {
                 output.append("-")
             }
 
-            var codePoint = 0x80
-            var delta = 0
-            var bias = 72
+            var codePoint: Int64 = 0x80
+            var delta: Int64 = 0
+            var bias: Int64 = 72
 
             while handled < input.count {
-                let next = input.map(Int.init).filter { $0 >= codePoint }.min() ?? codePoint
-                delta += (next - codePoint) * (handled + 1)
+                let next = input.map(Int64.init).filter { $0 >= codePoint }.min() ?? codePoint
+
+                // At most 0x10FFFF times the number of scalars: far from `Int64`'s limit.
+                delta += (next - codePoint) * Int64(handled + 1)
+
+                guard delta <= maximumInteger else {
+                    return nil
+                }
+
                 codePoint = next
 
-                for scalar in input.map(Int.init) {
+                for scalar in input.map(Int64.init) {
                     if scalar < codePoint {
                         delta += 1
+
+                        guard delta <= maximumInteger else {
+                            return nil
+                        }
                     }
 
                     guard scalar == codePoint else {
@@ -117,7 +141,7 @@ extension Internals {
                     }
 
                     output.append(digit(quotient))
-                    bias = adapt(delta: delta, points: handled + 1, isFirst: handled == basicCount)
+                    bias = adapt(delta: delta, points: Int64(handled + 1), isFirst: handled == basicCount)
                     delta = 0
                     handled += 1
                 }
@@ -129,11 +153,11 @@ extension Internals {
             return String(output)
         }
 
-        private static func adapt(delta: Int, points: Int, isFirst: Bool) -> Int {
+        private static func adapt(delta: Int64, points: Int64, isFirst: Bool) -> Int64 {
             var delta = isFirst ? delta / damp : delta / 2
             delta += delta / points
 
-            var k = 0
+            var k: Int64 = 0
 
             while delta > ((base - minimumThreshold) * maximumThreshold) / 2 {
                 delta /= base - minimumThreshold
@@ -143,7 +167,7 @@ extension Internals {
             return k + (base - minimumThreshold + 1) * delta / (delta + skew)
         }
 
-        private static func digit(_ value: Int) -> Character {
+        private static func digit(_ value: Int64) -> Character {
             Character(Unicode.Scalar(UInt8(value < 26 ? value + 97 : value - 26 + 48)))
         }
     }

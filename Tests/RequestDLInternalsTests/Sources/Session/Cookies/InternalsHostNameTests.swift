@@ -40,4 +40,26 @@ struct InternalsHostNameTests {
     func encode_matchesTheRFC3492Vectors(label: String, expected: String) {
         #expect(Internals.HostName.encode(label: label) == "xn--" + expected)
     }
+
+    /// 2000 characters and U+10FFFF made the `delta` of the encoder pass `Int32.max`, which trapped
+    /// where `Int` has 32 bits. It is within what RFC 3492 allows, and is encoded everywhere now.
+    @Test
+    func encode_whenTheDeltaPassesInt32Max_stillEncodes() {
+        let label = String(repeating: "a", count: 2_000) + "\u{10FFFF}"
+
+        #expect(Internals.HostName.encode(label: label) == "xn--" + String(repeating: "a", count: 2_000) + "-x027703p")
+        #expect(
+            Internals.HostName.ascii(label + ".com") == "xn--" + String(repeating: "a", count: 2_000) + "-x027703p.com"
+        )
+    }
+
+    /// Past the 32 bits of the RFC (section 6.4 asks for the overflow to be detected), the label is
+    /// returned as it is instead of trapping or wrapping into a different name.
+    @Test
+    func encode_whenTheDeltaPassesTheRFCsLimit_returnsTheLabelUnchanged() {
+        let label = String(repeating: "a", count: 4_000) + "\u{10FFFF}"
+
+        #expect(Internals.HostName.encode(label: label) == label)
+        #expect(Internals.HostName.ascii(label + ".COM") == label + ".com")
+    }
 }
