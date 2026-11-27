@@ -12,6 +12,7 @@ import struct Foundation.Data
 import struct Foundation.Date
 import struct Foundation.URL
 import struct Foundation.URLComponents
+import struct Foundation.UUID
 #endif
 
 extension Internals {
@@ -892,20 +893,32 @@ extension Internals {
             }
         }
 
-        /// Folds the freshness directives the server just sent into the cached response.
+        /// Updates the stored response with the headers of the `304` that confirmed it (RFC 9111
+        /// §3.2, §4.3.4): each header the `304` carries replaces every instance of it in the stored
+        /// response, except the ones that describe the body or the connection (see
+        /// ``CachedResponse/headersNotUpdatedByRevalidation``), which a `304` does not speak for.
         ///
-        /// - Important: The new value has to win. Must not pass the new headers through the
-        /// `cachedHeaders` parameter of a helper that prefers whatever was already there: that
-        /// could only ever add a directive that was missing and never refresh one that existed,
-        /// and picking up a fresher `max-age` is the entire point of revalidating.
+        /// - Important: The new value has to win, as a whole. `Cache-Control` is replaced, not
+        /// merged directive by directive: what the server stopped saying it no longer says, and a
+        /// `max-age` that stays outranks the `Expires` the `304` sends (RFC 9111 §5.3), so the
+        /// server could never shorten a lifetime but by repeating it. `ETag`, `Last-Modified` and
+        /// `Date` are replaced too, so the next conditional request carries the validator the
+        /// server has now.
         private func updateCacheHeaders(
             _ cachedHeaders: RequestDL.HTTPHeaders,
             with newHeaders: RequestDL.HTTPHeaders
         ) -> RequestDL.HTTPHeaders {
             var merged = cachedHeaders
 
-            mergeCacheControl(&merged, with: newHeaders)
-            replaceHeader(&merged, with: newHeaders, for: "Expires")
+            var names: [String] = []
+
+            for header in newHeaders where !names.contains(where: { $0.lowercased() == header.name.lowercased() }) {
+                names.append(header.name)
+            }
+
+            for name in names where !CachedResponse.headersNotUpdatedByRevalidation.contains(name.lowercased()) {
+                replaceHeader(&merged, with: newHeaders, for: name)
+            }
 
             // `Age` is how old the response already was when it was received, counted from there
             // on. What was just confirmed is as old as this response says, which is no age at all
@@ -919,73 +932,6 @@ extension Internals {
 
             return merged
         }
-
-        /// What the new `Cache-Control` says wins, directive by directive. A directive it does not
-        /// mention keeps what the stored response said, except the ones that demand revalidation.
-        ///
-        /// A `304` rarely repeats everything: one that sends only `public` says nothing about
-        /// freshness, and replacing the header with it took the `max-age` away, which left the entry
-        /// with no lifetime at all. So what the stored response said about freshness (`max-age`,
-        /// `immutable`, `stale-while-revalidate`...) stays when the `304` does not repeat it.
-        ///
-        /// What it said about revalidation does not (`no-cache`, `no-store`, `must-revalidate`,
-        /// `proxy-revalidate`): a `Cache-Control` that is on the `304` replaces the field the
-        /// stored response had (RFC 9111 §4.3.4), so a requirement the server stopped sending is
-        /// one it no longer makes. Kept, it made the entry stale for good: `isFresh` is `false`
-        /// for a `no-cache`, so every later request went to the network and `.useCachedDataOnly`
-        /// refused the entry, until a `200` replaced it.
-        private func mergeCacheControl(
-            _ headers: inout RequestDL.HTTPHeaders,
-            with newHeaders: RequestDL.HTTPHeaders
-        ) {
-            guard let new = newHeaders["Cache-Control"], !new.isEmpty else {
-                return
-            }
-
-            func name(of directive: String) -> String {
-                directive.split(separator: "=", maxSplits: 1).first
-                    .map { $0.trimming(where: \.isWhitespace).lowercased() } ?? ""
-            }
-
-            // The same directives, as they were written: nothing to update.
-            if headers["Cache-Control"] ?? [] == new {
-                return
-            }
-
-            let fresh = Array(directives(new)).filter { !$0.isEmpty }
-            var freshNames = Set(fresh.map(name(of:)))
-
-            // `public` and `private` say opposite things: the one that is new replaces the other.
-            if freshNames.contains("public") {
-                freshNames.insert("private")
-            } else if freshNames.contains("private") {
-                freshNames.insert("public")
-            }
-
-            let kept = directives(headers["Cache-Control"] ?? [])
-                .filter {
-                    !$0.isEmpty
-                        && !freshNames.contains(name(of: $0))
-                        && !Self.revalidationDirectives.contains(name(of: $0))
-                }
-
-            let merged = (fresh + kept).joined(separator: ", ")
-
-            // A `304` that repeats the stored directives in another order or spacing changes nothing.
-            if Set(directives(headers["Cache-Control"] ?? []).map { $0.lowercased() })
-                == Set((fresh + kept).map { $0.lowercased() })
-            {
-                return
-            }
-
-            headers.remove(name: "Cache-Control")
-            headers.add(name: "Cache-Control", value: merged)
-        }
-
-        /// The directives that make a stored response need the origin before it is served.
-        private static let revalidationDirectives: Set<String> = [
-            "no-cache", "no-store", "must-revalidate", "proxy-revalidate",
-        ]
 
         private func replaceHeader(
             _ headers: inout RequestDL.HTTPHeaders,
@@ -1020,7 +966,8 @@ extension Internals {
                     isKeepAlive: cachedResponse.response.isKeepAlive
                 ),
                 policy: cachedResponse.policy,
-                varyRequestHeaders: cachedResponse.varyRequestHeaders
+                varyRequestHeaders: cachedResponse.varyRequestHeaders,
+                entryID: cachedResponse.entryID
             )
         }
 
@@ -1231,7 +1178,8 @@ extension Internals {
                             cachedResponse: .init(
                                 response: head,
                                 policy: requestConfiguration.cachePolicy,
-                                varyRequestHeaders: varyRequestHeaders
+                                varyRequestHeaders: varyRequestHeaders,
+                                entryID: UUID()
                             ),
                             contentLength: Int64(contentLength)
                         )

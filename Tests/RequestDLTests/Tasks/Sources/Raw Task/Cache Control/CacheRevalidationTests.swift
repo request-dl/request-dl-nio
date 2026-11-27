@@ -88,8 +88,14 @@ struct CacheRevalidationTests {
             lock.withLock { _requests }
         }
 
+        /// The `If-None-Match` of each conditional request, in the order they were sent.
+        var ifNoneMatch: [String?] {
+            lock.withLock { _ifNoneMatch }
+        }
+
         private let lock = SwiftAsyncStream.Lock()
         private var _requests = 0
+        private var _ifNoneMatch: [String?] = []
 
         init(head: Internals.ResponseHead?, onRequest: (@Sendable () async -> Void)? = nil) {
             self.head = head
@@ -111,7 +117,11 @@ struct CacheRevalidationTests {
             logger: Internals.TaskLogger?,
             metrics: Internals.RequestMetricsCollector?
         ) async throws -> Internals.ResponseHead {
-            lock.withLock { _requests += 1 }
+            lock.withLock {
+                _requests += 1
+                _ifNoneMatch.append(configuration.headers["If-None-Match"]?.first)
+            }
+
             await onRequest?()
 
             // What each executor records for the conditional request it sends.
@@ -167,7 +177,8 @@ struct CacheRevalidationTests {
         status: UInt = 200,
         varyRequestHeaders: [String: String]? = nil,
         policy: DataCache.Policy.Set = .all,
-        age seconds: Double = 0
+        age seconds: Double = 0,
+        entryID: UUID? = nil
     ) -> CachedResponse {
         CachedResponse(
             response: .init(
@@ -179,7 +190,8 @@ struct CacheRevalidationTests {
             ),
             policy: policy,
             varyRequestHeaders: varyRequestHeaders,
-            date: Date().addingTimeInterval(-seconds)
+            date: Date().addingTimeInterval(-seconds),
+            entryID: entryID
         )
     }
 
@@ -321,8 +333,7 @@ struct CacheRevalidationTests {
     }
 
     /// RFC 9111 §4.3.4: the `Cache-Control` of a `304` replaces the stored one. A requirement to
-    /// revalidate that the server stopped sending is not kept, while the freshness the `304` did
-    /// not repeat is (see `...CarriesOnlyPublic...` below).
+    /// revalidate that the server stopped sending is not kept.
     @Test(arguments: ["no-cache", "must-revalidate", "proxy-revalidate"])
     func revalidation_whenA304DropsARevalidationDirective_theEntryNoLongerHasIt(directive: String) async throws {
         // Given
@@ -408,9 +419,10 @@ struct CacheRevalidationTests {
         #expect(!stored.contains("max-age=3600"), "\(stored)")
     }
 
-    /// What a `304` that says nothing about freshness leaves alone: the lifetime of the entry.
+    /// The `Cache-Control` of a `304` is the field of the stored response from then on, as a whole
+    /// (RFC 9111 §4.3.4): what it does not repeat is not kept.
     @Test
-    func revalidation_whenA304CarriesOnlyPublic_theEntryKeepsItsFreshness() async throws {
+    func revalidation_whenA304CarriesOnlyPublic_itReplacesTheCacheControlAsAWhole() async throws {
         // Given
         let dataCache = makeCache()
         let configuration = makeConfiguration(strategy: .reloadAndValidateCachedData)
@@ -429,11 +441,100 @@ struct CacheRevalidationTests {
         )
 
         // Then
-        let stored = await storedCacheControl(configuration, in: dataCache)
-        #expect(stored.contains("public"), "\(stored)")
-        #expect(stored.contains("max-age=3600"), "\(stored)")
-        #expect(stored.contains("immutable"), "\(stored)")
-        #expect(!stored.contains("no-cache"), "\(stored)")
+        #expect(await storedCacheControl(configuration, in: dataCache) == "public")
+    }
+
+    /// A `max-age` that stays outranks the `Expires` of the `304` (RFC 9111 §5.3), so the server
+    /// could shorten a lifetime only by repeating it: the review's probe, a day cut to a minute.
+    @Test(arguments: [DataCache.Policy.Set.memory, .disk, .all])
+    func revalidation_whenA304ShortensTheLifetimeWithExpires_theStoredMaxAgeDoesNotOutrankIt(
+        _ policy: DataCache.Policy.Set
+    ) async throws {
+        // Given
+        let dataCache = makeCache()
+        let configuration = makeConfiguration(strategy: .reloadAndValidateCachedData, policy: policy)
+
+        await store(
+            response([("ETag", "\"v1\""), ("Cache-Control", "max-age=86400")], policy: policy, age: 100),
+            key: configuration.url,
+            in: dataCache
+        )
+
+        let client = Client(
+            head: head(status: 304, [("Cache-Control", "public"), ("Expires", httpDate(-1))])
+        )
+
+        // When
+        _ = await decide(configuration, in: dataCache, client: client)
+
+        // Then: nothing of the day is left, so the entry is stale by the `Expires` it was given.
+        let stored = try #require(await dataCache.getCachedData(forKey: configuration.url, policy: policy))
+        #expect(stored.response.headers["Cache-Control"] == ["public"])
+        #expect(stored.response.headers["Expires"]?.count == 1)
+
+        // And it is stale, not fresh for the day that was left: it is not served without the network.
+        var again = configuration
+        again.cacheStrategy = .returnCachedDataElseLoad
+        let reused = await decide(again, in: dataCache, client: client)
+
+        #expect(isServed(reused) == false)
+    }
+
+    /// RFC 9111 §3.2: the validators and the date of the `304` are the ones the entry has from
+    /// then on, and the next conditional request carries them.
+    @Test(arguments: [DataCache.Policy.Set.memory, .disk, .all])
+    func revalidation_whenA304CarriesNewValidators_theEntryTakesThemAndTheNextRequestSendsThem(
+        _ policy: DataCache.Policy.Set
+    ) async throws {
+        // Given: an entry of a write that has an identity of its own, as the ones that are stored.
+        let dataCache = makeCache()
+        let configuration = makeConfiguration(strategy: .reloadAndValidateCachedData, policy: policy)
+        let id = UUID()
+
+        await store(
+            response(
+                [
+                    ("ETag", "\"v1\""), ("Last-Modified", "Mon, 01 Jan 2024 00:00:00 GMT"),
+                    ("Date", "Mon, 01 Jan 2024 00:00:00 GMT"), ("Cache-Control", "max-age=5"),
+                    ("Content-Type", "text/plain"), ("Content-Length", "4"),
+                ],
+                policy: policy,
+                age: 10,
+                entryID: id
+            ),
+            key: configuration.url,
+            in: dataCache
+        )
+
+        let retagged = Client(
+            head: head(
+                status: 304,
+                [
+                    ("ETag", "\"v2\""), ("Last-Modified", "Tue, 02 Jan 2024 00:00:00 GMT"),
+                    ("Date", "Tue, 02 Jan 2024 00:00:00 GMT"), ("Cache-Control", "max-age=7200"),
+                    // About the body, which a `304` does not carry: not taken.
+                    ("Content-Type", "application/json"), ("Content-Length", "0"),
+                ]
+            )
+        )
+
+        // When
+        let first = await decide(configuration, in: dataCache, client: retagged)
+        let second = await decide(configuration, in: dataCache, client: retagged)
+
+        // Then
+        #expect(sources(first) == [.revalidation, .cache])
+        #expect(sources(second) == [.revalidation, .cache])
+        #expect(retagged.ifNoneMatch == ["\"v1\"", "\"v2\""])
+
+        let stored = try #require(await dataCache.getCachedData(forKey: configuration.url, policy: policy))
+        #expect(stored.response.headers["ETag"] == ["\"v2\""])
+        #expect(stored.response.headers["Last-Modified"] == ["Tue, 02 Jan 2024 00:00:00 GMT"])
+        #expect(stored.response.headers["Date"] == ["Tue, 02 Jan 2024 00:00:00 GMT"])
+        #expect(stored.response.headers["Content-Type"] == ["text/plain"])
+        #expect(stored.response.headers["Content-Length"] == ["4"])
+        #expect(stored.cachedResponse.entryID == id)
+        #expect(await stored.data == Data("body".utf8))
     }
 
     @Test

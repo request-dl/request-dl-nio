@@ -893,10 +893,11 @@ struct CachedRequestTests {
         )
 
         // Then
-        // `public` is the 304's; the `max-age` it did not repeat is the entry's own, and stays.
+        // `Cache-Control` is the 304's, as a whole: its `public`, and no `max-age`, which it did not
+        // repeat. Its `Expires` is the lifetime.
         let cacheControl = updatedCachedData?.response.headers.first(name: "Cache-Control") ?? ""
         #expect(cacheControl.contains("public"))
-        #expect(cacheControl.contains("max-age"))
+        #expect(!cacheControl.contains("max-age"))
         #expect(updatedCachedData?.response.headers.first(name: "Expires") != nil)
         #expect(updatedCachedData?.response != cacheData.response)
         #expect(response.head.headers.first(name: "Cache-Control") == cacheControl)
