@@ -130,6 +130,63 @@ struct RedirectExecutorParityTests {
         }
     }
 
+    /// A host is the same origin in whatever case it is spelled (RFC 6454). AsyncHTTPClient compares
+    /// the URLs as written and took `Authorization` off this redirect; `URLSession` is handed a
+    /// normalized `Location` and kept it, so the same request was a 401 on one executor and a 200 on
+    /// another.
+    @Test(arguments: TransferTestExecutor.allCases, [Mode.standard, .follow, .strategy])
+    func dataTask_whenRedirectedToTheSameHostInAnotherCase_keepsTheCredentials(
+        executor: TransferTestExecutor,
+        mode: Mode
+    ) async throws {
+        // Given
+        let port = LockedValueBox("")
+
+        let server = try await ScriptedServer { received in
+            received.uri == "/start"
+                ? .redirect(to: "http://LOCALHOST:\(port.withLockedValue { $0 })/next")
+                : .ok()
+        }
+
+        port.withLockedValue { $0 = "\(server.port)" }
+        let seenByStrategy = LockedValueBox<String?>(nil)
+
+        // When
+        let result = try await DataTask {
+            BaseURL(.http, host: "localhost:\(server.port)")
+            Path("/start")
+            CustomHeader(name: "Authorization", value: "Bearer secret")
+            CustomHeader(name: "Proxy-Authorization", value: "Basic c2VjcmV0")
+
+            if mode == .strategy {
+                executor.pinnedSession.onRedirect { context in
+                    seenByStrategy.withLockedValue {
+                        $0 = context.redirectRequest.headers.first(name: "Authorization")
+                    }
+                    return .follow(context.redirectRequest)
+                }
+            } else {
+                mode.apply(to: executor.pinnedSession)
+            }
+        }
+        .result()
+
+        let requests = server.requests
+        await server.shutdown()
+
+        // Then
+        #expect(result.head.status.code == 200)
+        #expect(requests.map(\.uri) == ["/start", "/next"])
+
+        let last = try #require(requests.last)
+        #expect(last.header("Authorization") == "Bearer secret")
+        #expect(last.header("Proxy-Authorization") == "Basic c2VjcmV0")
+
+        if mode == .strategy {
+            #expect(seenByStrategy.withLockedValue { $0 } == "Bearer secret")
+        }
+    }
+
     /// Control for the test above: what the redirect keeps within its origin it still drops on the
     /// way to another one.
     @Test(arguments: TransferTestExecutor.allCases, [Mode.standard, .follow, .strategy])

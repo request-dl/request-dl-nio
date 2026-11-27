@@ -55,6 +55,18 @@ extension Internals {
             try urlOverrides.rewritingRedirect(&candidate, previous: history.last?.request)
             let rewrittenURL = candidate.url
 
+            // AsyncHTTPClient compared the URLs as written, so a `Location` that spells the host in
+            // another case, or names the scheme's default port, lost the credentials it keeps for the
+            // same origin. Given back before the strategy sees the candidate, which is what is sent.
+            if let previous = history.last?.request {
+                Internals.RedirectSanitizer.restoreCredentials(
+                    in: &candidate.headers,
+                    from: previous.headers,
+                    previousURL: previous.url,
+                    newURL: candidate.url
+                )
+            }
+
             // AsyncHTTPClient has already stripped what it knows to strip for a redirect to
             // another origin, which does not include an explicit `Host`.
             sanitize(&candidate, from: previousURL)

@@ -78,8 +78,21 @@ extension Internals {
             // it compared the previous hop with the `Location`, and a rule can map a `Location` on
             // the same origin to another one. This takes off everything a redirect to another
             // origin must not carry, `Host` included.
-            if let previousURL = context.history.last?.request.url {
+            if let previous = context.history.last?.request {
+                let previousURL = previous.url
                 var headers = Internals.HTTPHeaders(request.headers)
+
+                // AsyncHTTPClient compared the URLs as written, so a `Location` that spells the host
+                // in another case, or names the scheme's default port, lost the credentials it
+                // keeps for the same origin. The origins are compared as they are here, and
+                // `URLSession` agrees.
+                Internals.RedirectSanitizer.restoreCredentials(
+                    in: &headers,
+                    from: Internals.HTTPHeaders(previous.headers),
+                    previousURL: previousURL,
+                    newURL: request.url
+                )
+
                 Internals.RedirectSanitizer.sanitize(
                     &headers,
                     from: previousURL,

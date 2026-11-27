@@ -172,6 +172,95 @@ struct InternalsNIOFollowRedirectStrategyTests {
         #expect(request.headers.first(name: "Host") == "api.internal")
     }
 
+    /// AsyncHTTPClient compares the URLs as written, so its candidate for a `Location` that spells
+    /// the origin another way has lost the credentials the previous hop was sent. It is one origin
+    /// (RFC 6454), and `URLSession` keeps them, so they are given back.
+    @Test(
+        arguments: [
+            ("http://localhost:8080/a", "http://LOCALHOST:8080/b"),
+            ("https://example.com/a", "https://example.com:443/b"),
+            ("http://example.com:80/a", "HTTP://example.com/b"),
+        ]
+    )
+    func redirectDecision_whenTheLocationSpellsTheSameOriginAnotherWay_keepsTheCredentials(
+        previous: String,
+        next: String
+    ) throws {
+        // Given
+        let strategy = Internals.NIOFollowRedirectStrategy(max: 5, allowCycles: false)
+
+        // When
+        let decision = try strategy.redirectDecision(
+            for: context(
+                to: next,
+                history: [previous],
+                headers: ["X-Custom": "kept"],
+                previousHeaders: ["Authorization": "Bearer secret", "Cookie": "session=abc", "X-Custom": "old"]
+            )
+        )
+
+        // Then
+        guard case .follow(let request) = decision else {
+            Issue.record("Expected .follow, got \(decision)")
+            return
+        }
+
+        #expect(request.headers.first(name: "Authorization") == "Bearer secret")
+        #expect(request.headers.first(name: "Cookie") == "session=abc")
+        #expect(request.headers.first(name: "X-Custom") == "kept")
+    }
+
+    @Test
+    func redirectDecision_whenTheCredentialsAreHiddenOnRedirect_doesNotGiveThemBackForTheSameOrigin() throws {
+        // Given
+        var hidden = Internals.RedirectHiddenHeaders()
+        hidden.insert(name: "Authorization", onAnyRedirect: true)
+
+        let strategy = Internals.NIOFollowRedirectStrategy(max: 5, allowCycles: false, hiddenHeaders: hidden)
+
+        // When
+        let decision = try strategy.redirectDecision(
+            for: context(
+                to: "http://LOCALHOST:8080/b",
+                history: ["http://localhost:8080/a"],
+                previousHeaders: ["Authorization": "Bearer secret", "Cookie": "session=abc"]
+            )
+        )
+
+        // Then
+        guard case .follow(let request) = decision else {
+            Issue.record("Expected .follow, got \(decision)")
+            return
+        }
+
+        #expect(!request.headers.contains(name: "Authorization"))
+        #expect(request.headers.first(name: "Cookie") == "session=abc")
+    }
+
+    @Test
+    func redirectDecision_whenTheLocationIsAnotherOrigin_doesNotGiveTheCredentialsBack() throws {
+        // Given
+        let strategy = Internals.NIOFollowRedirectStrategy(max: 5, allowCycles: false)
+
+        // When
+        let decision = try strategy.redirectDecision(
+            for: context(
+                to: "http://LOCALHOST:9090/b",
+                history: ["http://localhost:8080/a"],
+                previousHeaders: ["Authorization": "Bearer secret", "Cookie": "session=abc"]
+            )
+        )
+
+        // Then
+        guard case .follow(let request) = decision else {
+            Issue.record("Expected .follow, got \(decision)")
+            return
+        }
+
+        #expect(!request.headers.contains(name: "Authorization"))
+        #expect(!request.headers.contains(name: "Cookie"))
+    }
+
     /// The leak behind the credential headers: a `Location` on the origin the previous hop went
     /// to keeps every credential in AsyncHTTPClient's own rewrite, and a path-scoped rule then maps
     /// it to another origin. What goes there must be what any redirect to another origin carries.
@@ -305,7 +394,8 @@ struct InternalsNIOFollowRedirectStrategyTests {
     private func context(
         to url: String,
         history: [String],
-        headers: HTTPHeaders = [:]
+        headers: HTTPHeaders = [:],
+        previousHeaders: HTTPHeaders = [:]
     ) -> HTTPClientRedirectContext {
         var candidate = HTTPClientRequest(url: url)
         candidate.headers = headers
@@ -314,8 +404,11 @@ struct InternalsNIOFollowRedirectStrategyTests {
             redirectRequest: candidate,
             response: .init(version: .http1_1, status: .found),
             history: history.map {
-                HTTPClientRequestResponse(
-                    request: HTTPClientRequest(url: $0),
+                var request = HTTPClientRequest(url: $0)
+                request.headers = previousHeaders
+
+                return HTTPClientRequestResponse(
+                    request: request,
                     responseHead: .init(version: .http1_1, status: .found)
                 )
             },
