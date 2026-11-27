@@ -158,7 +158,7 @@ struct CURLTaskCapabilitiesTests {
 
         // Then
         #expect(error?.context == .malformedArgument)
-        #expect(error?.token == "nofield")
+        #expect(error?.token == "-F")
     }
 
     // MARK: - Refused before anything is opened

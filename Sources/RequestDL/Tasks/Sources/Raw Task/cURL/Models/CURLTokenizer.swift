@@ -53,7 +53,7 @@ enum CURLTokenizer {
                 }
 
                 guard index < characters.endIndex else {
-                    throw CURLParsingError(.unterminatedQuote, token: current)
+                    throw CURLParsingError(.unterminatedQuote)
                 }
 
                 index += 1
@@ -76,7 +76,7 @@ enum CURLTokenizer {
                 }
 
                 guard index < characters.endIndex else {
-                    throw CURLParsingError(.unterminatedQuote, token: current)
+                    throw CURLParsingError(.unterminatedQuote)
                 }
 
                 index += 1
@@ -229,7 +229,7 @@ enum CURLTokenizer {
         flushPendingBytes()
 
         guard index < characters.endIndex else {
-            throw CURLParsingError(.unterminatedQuote, token: current)
+            throw CURLParsingError(.unterminatedQuote)
         }
 
         index += 1

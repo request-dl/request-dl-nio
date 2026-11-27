@@ -100,7 +100,7 @@ enum CURLCommandParser {
                 explicitMethod = try value(for: token)
 
             case "-H", "--header":
-                let (name, headerValue) = try splitOnce(try value(for: token), separator: ":")
+                let (name, headerValue) = try splitOnce(try value(for: token), separator: ":", token: token)
 
                 // curl removes the header when the value is empty (`-H 'Accept:'`).
                 if headerValue.isEmpty {
@@ -138,17 +138,17 @@ enum CURLCommandParser {
                     throw CURLParsingError(.unsupportedFlag, token: token)
                 }
 
-                formItems.append(try makeFormItem(field))
+                formItems.append(try makeFormItem(field, flag: token))
 
             // Text only: curl reads no `@file`, no `<file` and no `;type=` here, so the value is
             // what it says. It is what the descriptor writes for a text field, and what keeps one
             // that starts with `@` or `<` from being read as a file.
             case "--form-string":
                 let field = try value(for: token)
-                formItems.append(try makeFormString(field))
+                formItems.append(try makeFormString(field, flag: token))
 
             case "-u", "--user":
-                let (username, password) = try splitOnce(try value(for: token), separator: ":")
+                let (username, password) = try splitOnce(try value(for: token), separator: ":", token: token)
                 let credentialToken = Data("\(username):\(password)".utf8).base64EncodedString()
                 configuration.headers.set(name: "Authorization", value: "Basic \(credentialToken)")
 
@@ -158,7 +158,7 @@ enum CURLCommandParser {
                 // Same rule as a second bare trailing URL below: only one URL total, from whichever
                 // form names it. A repeated `--url` is rejected, just like a bare argument.
                 guard url == nil else {
-                    throw CURLParsingError(.unsupportedFlag, token: urlValue)
+                    throw CURLParsingError(.unsupportedFlag, token: token)
                 }
 
                 url = urlValue
@@ -174,7 +174,7 @@ enum CURLCommandParser {
 
                 // `-1` is curl's "no limit". Any other negative number is not a count.
                 guard let count = Int(rawValue), count >= -1 else {
-                    throw CURLParsingError(.malformedArgument, token: rawValue)
+                    throw CURLParsingError(.malformedArgument, token: token)
                 }
 
                 maxRedirects = count < 0 ? .max : count
@@ -221,7 +221,7 @@ enum CURLCommandParser {
 
             case "--resolve":
                 try require(.dnsOverrides, for: token)
-                let (host, address) = try makeDNSOverride(try value(for: token))
+                let (host, address) = try makeDNSOverride(try value(for: token), flag: token)
                 dnsOverrides[host] = address
 
             case "--compressed":
@@ -260,8 +260,9 @@ enum CURLCommandParser {
                     throw CURLParsingError(.unsupportedFlag, token: token)
                 }
 
+                // A second URL: the error names no token, since a URL can carry credentials.
                 guard url == nil else {
-                    throw CURLParsingError(.unsupportedFlag, token: token)
+                    throw CURLParsingError(.unsupportedFlag, token: "URL")
                 }
 
                 url = token
@@ -536,7 +537,7 @@ enum CURLCommandParser {
     /// validated) but then dropped: `Internals.Session.Configuration.dnsOverride` is a plain
     /// `[hostname: address]` dictionary with no port dimension to carry it in, so a `--resolve`
     /// override applies to every port on that host, not only the one named.
-    private static func makeDNSOverride(_ value: String) throws -> (host: String, address: String) {
+    private static func makeDNSOverride(_ value: String, flag: String) throws -> (host: String, address: String) {
         let components = value.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
 
         guard
@@ -546,7 +547,7 @@ enum CURLCommandParser {
             (0...65_535).contains(port),
             !components[2].isEmpty
         else {
-            throw CURLParsingError(.malformedArgument, token: value)
+            throw CURLParsingError(.malformedArgument, token: flag)
         }
 
         return (String(components[0]), String(components[2]))
@@ -674,10 +675,10 @@ enum CURLCommandParser {
     }
 
     /// Parses one `--form-string` field: `name=value`, the value as it is.
-    private static func makeFormString(_ field: String) throws -> FormItem {
+    private static func makeFormString(_ field: String, flag: String) throws -> FormItem {
         // Not `splitOnce`: it trims the value, and this one is taken literally.
         guard let separator = field.firstIndex(of: "=") else {
-            throw CURLParsingError(.malformedArgument, token: field)
+            throw CURLParsingError(.malformedArgument, token: flag)
         }
 
         return FormItem(
@@ -694,8 +695,8 @@ enum CURLCommandParser {
     }
 
     /// Parses one `-F`/`--form` field: `name=value`, or `name=@path;type=mime` for a file.
-    private static func makeFormItem(_ field: String) throws -> FormItem {
-        let (name, rawValue) = try splitOnce(field, separator: "=", context: field)
+    private static func makeFormItem(_ field: String, flag: String) throws -> FormItem {
+        let (name, rawValue) = try splitOnce(field, separator: "=", token: flag)
 
         guard rawValue.hasPrefix("@") else {
             let (verbatim, contentType) = splittingParameter(rawValue, prefix: "type=")
@@ -752,10 +753,10 @@ enum CURLCommandParser {
     private static func splitOnce(
         _ string: String,
         separator: Character,
-        context: String? = nil
+        token: String
     ) throws -> (String, String) {
         guard let separatorIndex = string.firstIndex(of: separator) else {
-            throw CURLParsingError(.malformedArgument, token: context ?? string)
+            throw CURLParsingError(.malformedArgument, token: token)
         }
 
         let head = String(string[string.startIndex..<separatorIndex])

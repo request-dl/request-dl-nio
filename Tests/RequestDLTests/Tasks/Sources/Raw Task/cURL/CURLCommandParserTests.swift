@@ -346,6 +346,56 @@ struct CURLCommandParserTests {
         #expect(error?.token?.contains("s3cret") != true)
     }
 
+    /// A command is pasted from somewhere that holds secrets, and an error is what callers log: it
+    /// names the flag that was wrong and never the value that was typed after it.
+    @Test(arguments: [
+        ("curl -H 'Authorization Bearer s3cr3t' https://example.com", "-H", CURLParsingError.Context.malformedArgument),
+        ("curl --header 'Authorization Bearer s3cr3t' https://example.com", "--header", .malformedArgument),
+        ("curl -u s3cr3t https://example.com", "-u", .malformedArgument),
+        ("curl -F s3cr3t https://example.com", "-F", .malformedArgument),
+        ("curl --form-string s3cr3t https://example.com", "--form-string", .malformedArgument),
+        ("curl --max-redirs s3cr3t https://example.com", "--max-redirs", .malformedArgument),
+        ("curl --url https://a.example --url https://user:s3cr3t@b.example", "--url", .unsupportedFlag),
+        ("curl https://a.example https://user:s3cr3t@b.example", "URL", .unsupportedFlag),
+    ])
+    func errorsNameTheFlagAndNeverTheValue(
+        _ command: String,
+        _ token: String,
+        _ context: CURLParsingError.Context
+    ) async {
+        let error = await #expect(throws: CURLParsingError.self) {
+            try await CURLCommandParser.parseCommand(command)
+        }
+
+        #expect(error?.context == context)
+        #expect(error?.token == token)
+        #expect(error?.description.contains("s3cr3t") == false)
+    }
+
+    @Test
+    func resolveErrorNamesTheFlagAndNeverTheValue() async {
+        let error = await #expect(throws: CURLParsingError.self) {
+            try await CURLCommandParser.parseCommand("curl --resolve s3cr3t https://example.com")
+        }
+
+        #expect(error?.token == "--resolve")
+    }
+
+    @Test(arguments: [
+        "curl -H 'Authorization: Bearer s3cr3t https://example.com",
+        "curl -H \"Authorization: Bearer s3cr3t https://example.com",
+        "curl -H $'Authorization: Bearer s3cr3t https://example.com",
+    ])
+    func unterminatedQuoteDoesNotKeepTheTextAfterIt(_ command: String) async {
+        let error = await #expect(throws: CURLParsingError.self) {
+            try await CURLCommandParser.parseCommand(command)
+        }
+
+        #expect(error?.context == .unterminatedQuote)
+        #expect(error?.token == nil)
+        #expect(error?.description.contains("s3cr3t") == false)
+    }
+
     @Test(arguments: [
         "http://example.com/a",
         "https://example.com:8443/a?b=1",
