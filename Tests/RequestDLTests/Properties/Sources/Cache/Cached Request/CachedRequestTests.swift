@@ -64,7 +64,7 @@ struct CachedRequestTests {
         defer { _ = testState }
 
         // Given
-        let cacheKey = "https://localhost:8888" + testState.uri
+        let cacheKey = "https://" + testState.localServer.baseURL + testState.uri
 
         // When
         let response = try await performCacheRequest(
@@ -90,7 +90,7 @@ struct CachedRequestTests {
         let testState = try await TestState()
         // Given
         let cacheData = await mockCachedData(makeHeaders(eTag: UUID()))
-        let cacheKey = "https://localhost:8888" + testState.uri
+        let cacheKey = "https://" + testState.localServer.baseURL + testState.uri
 
         // When
         await testState.dataCache.setCachedData(cacheData, forKey: cacheKey)
@@ -142,7 +142,7 @@ struct CachedRequestTests {
         // sleeps, so its window only has to outlast the actual request/response round trip below,
         // which on a loaded CI simulator alone can exceed a couple of seconds.
         let cacheData = await mockCachedData(makeHeaders(maxAgeSeconds: 3_600))
-        let cacheKey = "https://localhost:8888" + testState.uri
+        let cacheKey = "https://" + testState.localServer.baseURL + testState.uri
 
         // When
         await testState.dataCache.setCachedData(cacheData, forKey: cacheKey)
@@ -169,7 +169,7 @@ struct CachedRequestTests {
     func cache_whenUseCachedDataOnlyStrategyWithExpiredMaxAge_servesItAnyway() async throws {
         let testState = try await TestState()
         let cacheData = await mockCachedData(makeHeaders())
-        let cacheKey = "https://localhost:8888" + testState.uri
+        let cacheKey = "https://" + testState.localServer.baseURL + testState.uri
 
         // When
         await testState.dataCache.setCachedData(cacheData, forKey: cacheKey)
@@ -197,7 +197,7 @@ struct CachedRequestTests {
     func cache_whenUseCachedDataOnlyStrategyWithMaxAgeZero_servesItAnyway() async throws {
         let testState = try await TestState()
         let cacheData = await mockCachedData(makeHeaders(maxAgeSeconds: 0))
-        let cacheKey = "https://localhost:8888" + testState.uri
+        let cacheKey = "https://" + testState.localServer.baseURL + testState.uri
 
         // When
         await testState.dataCache.setCachedData(cacheData, forKey: cacheKey)
@@ -222,7 +222,7 @@ struct CachedRequestTests {
             ("Cache-Control", "public"),
             ("Expires", "Sun, 06 Nov 400000000000 08:49:37 GMT"),
         ])
-        let cacheKey = "https://localhost:8888" + testState.uri
+        let cacheKey = "https://" + testState.localServer.baseURL + testState.uri
 
         // When
         await testState.dataCache.setCachedData(cacheData, forKey: cacheKey)
@@ -245,7 +245,7 @@ struct CachedRequestTests {
         // sleeps, so its window only has to outlast the actual request/response round trip below,
         // which on a loaded CI simulator alone can exceed a couple of seconds.
         let cacheData = await mockCachedData(makeHeaders(maxAge: false, expiresOffsetSeconds: 3_600))
-        let cacheKey = "https://localhost:8888" + testState.uri
+        let cacheKey = "https://" + testState.localServer.baseURL + testState.uri
 
         // When
         await testState.dataCache.setCachedData(cacheData, forKey: cacheKey)
@@ -272,7 +272,7 @@ struct CachedRequestTests {
     func cache_whenUseCachedDataOnlyStrategyWithExpiredExpires_servesItAnyway() async throws {
         let testState = try await TestState()
         let cacheData = await mockCachedData(makeHeaders(maxAge: false))
-        let cacheKey = "https://localhost:8888" + testState.uri
+        let cacheKey = "https://" + testState.localServer.baseURL + testState.uri
 
         // When
         await testState.dataCache.setCachedData(cacheData, forKey: cacheKey)
@@ -296,7 +296,7 @@ struct CachedRequestTests {
         // actual request/response round trip below, not a fixed couple of seconds. See the
         // identical reasoning on `cache_whenUseCachedDataOnlyStrategyWithValidCacheMaxAge`.
         let cacheData = await mockCachedData(makeHeaders(maxAgeSeconds: 3_600))
-        let cacheKey = "https://localhost:8888" + testState.uri
+        let cacheKey = "https://" + testState.localServer.baseURL + testState.uri
 
         // When
         await testState.dataCache.setCachedData(cacheData, forKey: cacheKey)
@@ -332,7 +332,7 @@ struct CachedRequestTests {
         // to fall back on, so a wide `max-age` matters here too: see the reasoning on
         // `cache_whenUseCachedDataOnlyStrategyWithValidCacheMaxAge`.
         let cacheData = await mockCachedData(makeHeaders(maxAgeSeconds: 3_600), policy: .disk)
-        let cacheKey = "https://localhost:8888" + testState.uri
+        let cacheKey = "https://" + testState.localServer.baseURL + testState.uri
 
         // When: seeded through the real encrypted disk tier: `setCachedData` routes through
         // `DiskStorage.allocateBuffer`, honoring whatever key is set on the shared `Storage` this
@@ -381,7 +381,7 @@ struct CachedRequestTests {
         // Given: a valid entry on disk, whose last byte is then flipped. The size is the same, so
         // the lookup still judges it complete, and only reading it back can tell.
         let cacheData = await mockCachedData(makeHeaders(maxAgeSeconds: 3_600), policy: .disk)
-        let cacheKey = "https://localhost:8888" + testState.uri
+        let cacheKey = "https://" + testState.localServer.baseURL + testState.uri
 
         await testState.dataCache.setCachedData(cacheData, forKey: cacheKey)
         await testState.dataCache.waitUntilIdle()
@@ -415,7 +415,7 @@ struct CachedRequestTests {
             policy: .disk,
             body: Data(repeating: 0x5A, count: size)
         )
-        let cacheKey = "https://localhost:8888" + testState.uri
+        let cacheKey = "https://" + testState.localServer.baseURL + testState.uri
 
         await testState.dataCache.setCachedData(cacheData, forKey: cacheKey)
         await testState.dataCache.waitUntilIdle()
@@ -452,7 +452,7 @@ struct CachedRequestTests {
             policy: .disk,
             body: Data(repeating: 0x5A, count: chunkSize * 2 + 100_000)
         )
-        let cacheKey = "https://localhost:8888" + testState.uri
+        let cacheKey = "https://" + testState.localServer.baseURL + testState.uri
 
         await testState.dataCache.setCachedData(cacheData, forKey: cacheKey)
         await testState.dataCache.waitUntilIdle()
@@ -490,7 +490,7 @@ struct CachedRequestTests {
             policy: .disk,
             body: Data(repeating: 0x5A, count: size)
         )
-        let cacheKey = "https://localhost:8888" + testState.uri
+        let cacheKey = "https://" + testState.localServer.baseURL + testState.uri
 
         await testState.dataCache.setCachedData(cacheData, forKey: cacheKey)
         await testState.dataCache.waitUntilIdle()
@@ -533,7 +533,7 @@ struct CachedRequestTests {
     func cache_whenReturnCachedDataElseLoadWithInvalidCache() async throws {
         let testState = try await TestState()
         let cacheData = await mockCachedData(makeHeaders())
-        let cacheKey = "https://localhost:8888" + testState.uri
+        let cacheKey = "https://" + testState.localServer.baseURL + testState.uri
 
         // When
         await testState.dataCache.setCachedData(cacheData, forKey: cacheKey)
@@ -570,7 +570,7 @@ struct CachedRequestTests {
         // the entry expired: the revalidation `HEAD` had already used up the server's one
         // response, so the refetch got the server's default one instead.
         let cacheData = await mockCachedData(makeHeaders(eTag: eTag, maxAgeSeconds: 3_600))
-        let cacheKey = "https://localhost:8888" + testState.uri
+        let cacheKey = "https://" + testState.localServer.baseURL + testState.uri
 
         // When
         await testState.dataCache.setCachedData(cacheData, forKey: cacheKey)
@@ -598,7 +598,7 @@ struct CachedRequestTests {
         let testState = try await TestState()
         let eTag = UUID()
         let cacheData = await mockCachedData(makeHeaders())
-        let cacheKey = "https://localhost:8888" + testState.uri
+        let cacheKey = "https://" + testState.localServer.baseURL + testState.uri
 
         // When
         await testState.dataCache.setCachedData(cacheData, forKey: cacheKey)
@@ -631,7 +631,7 @@ struct CachedRequestTests {
     func cache_whenServedFromTheCache_reportsACacheTransaction() async throws {
         // Given
         let testState = try await TestState()
-        let cacheKey = "https://localhost:8888" + testState.uri
+        let cacheKey = "https://" + testState.localServer.baseURL + testState.uri
 
         await testState.dataCache.setCachedData(
             await mockCachedData(makeHeaders(maxAgeSeconds: 3_600)),
@@ -679,7 +679,7 @@ struct CachedRequestTests {
         // Given
         let testState = try await TestState()
         let eTag = UUID()
-        let cacheKey = "https://localhost:8888" + testState.uri
+        let cacheKey = "https://" + testState.localServer.baseURL + testState.uri
 
         await testState.dataCache.setCachedData(
             await mockCachedData(makeHeaders(eTag: eTag, maxAgeSeconds: 3_600)),
@@ -710,7 +710,7 @@ struct CachedRequestTests {
         // Given
         let testState = try await TestState()
         let eTag = UUID()
-        let cacheKey = "https://localhost:8888" + testState.uri
+        let cacheKey = "https://" + testState.localServer.baseURL + testState.uri
 
         await testState.dataCache.setCachedData(
             await mockCachedData(makeHeaders()),
@@ -755,7 +755,7 @@ struct CachedRequestTests {
         // Given
         let testState = try await TestState()
         let eTag = UUID()
-        let cacheKey = "https://localhost:8888" + testState.uri
+        let cacheKey = "https://" + testState.localServer.baseURL + testState.uri
 
         await testState.dataCache.setCachedData(
             await mockCachedData(makeHeaders(eTag: eTag, maxAgeSeconds: 3_600)),
@@ -783,7 +783,7 @@ struct CachedRequestTests {
     ) async throws {
         // Given
         let testState = try await TestState()
-        let cacheKey = "https://localhost:8888" + testState.uri
+        let cacheKey = "https://" + testState.localServer.baseURL + testState.uri
 
         await testState.dataCache.setCachedData(
             await mockCachedData(makeHeaders()),
@@ -835,7 +835,7 @@ struct CachedRequestTests {
     @Test
     func cache_whenResponseIsTransientServerError_isNotStored() async throws {
         let testState = try await TestState()
-        let cacheKey = "https://localhost:8888" + testState.uri
+        let cacheKey = "https://" + testState.localServer.baseURL + testState.uri
 
         // When
         _ = try await performCacheRequest(
@@ -870,7 +870,7 @@ struct CachedRequestTests {
         let testState = try await TestState()
         let eTag = UUID()
         let cacheData = await mockCachedData(makeHeaders(eTag: eTag))
-        let cacheKey = "https://localhost:8888" + testState.uri
+        let cacheKey = "https://" + testState.localServer.baseURL + testState.uri
 
         // When
         await testState.dataCache.setCachedData(cacheData, forKey: cacheKey)
@@ -907,7 +907,7 @@ struct CachedRequestTests {
         let testState = try await TestState()
         let eTag = UUID()
         let cacheData = await mockCachedData(makeHeaders(eTag: eTag))
-        let cacheKey = "https://localhost:8888" + testState.uri
+        let cacheKey = "https://" + testState.localServer.baseURL + testState.uri
 
         // When
         await testState.dataCache.setCachedData(cacheData, forKey: cacheKey)
@@ -949,7 +949,7 @@ struct CachedRequestTests {
             makeHeaders(eTag: eTag),
             contentLengthOverride: 999_999
         )
-        let cacheKey = "https://localhost:8888" + testState.uri
+        let cacheKey = "https://" + testState.localServer.baseURL + testState.uri
 
         // When
         await testState.dataCache.setCachedData(cacheData, forKey: cacheKey)
@@ -984,7 +984,7 @@ struct CachedRequestTests {
             makeHeaders(eTag: eTag, maxAgeSeconds: 3_600),
             includeContentLength: false
         )
-        let cacheKey = "https://localhost:8888" + testState.uri
+        let cacheKey = "https://" + testState.localServer.baseURL + testState.uri
 
         // When
         await testState.dataCache.setCachedData(cacheData, forKey: cacheKey)
@@ -1022,7 +1022,7 @@ struct CachedRequestTests {
             makeHeaders(eTag: eTag, maxAgeSeconds: 3_600) + [("Content-Encoding", "gzip")],
             contentLengthOverride: 1
         )
-        let cacheKey = "https://localhost:8888" + testState.uri
+        let cacheKey = "https://" + testState.localServer.baseURL + testState.uri
 
         // When
         await testState.dataCache.setCachedData(cacheData, forKey: cacheKey)
@@ -1050,7 +1050,7 @@ struct CachedRequestTests {
         let testState = try await TestState()
         defer { _ = testState }
 
-        let cacheKey = "https://localhost:8888" + testState.uri
+        let cacheKey = "https://" + testState.localServer.baseURL + testState.uri
 
         // When
         // A capacity smaller than any real response makes `MemoryStorage`/`DiskStorage`
@@ -1176,7 +1176,7 @@ struct CachedRequestTests {
         let staleETag = UUID()
         let freshETag = UUID()
         let cacheData = await mockCachedData(makeHeaders(eTag: staleETag))
-        let cacheKey = "https://localhost:8888" + testState.uri
+        let cacheKey = "https://" + testState.localServer.baseURL + testState.uri
 
         // When
         await testState.dataCache.setCachedData(cacheData, forKey: cacheKey)
@@ -1209,7 +1209,7 @@ struct CachedRequestTests {
         defer { _ = testState }
 
         // Given
-        let cacheKey = "https://localhost:8888" + testState.uri
+        let cacheKey = "https://" + testState.localServer.baseURL + testState.uri
 
         // When
         // The response is cacheable (`public, max-age=...`), but `CacheHeader().stored(false)`
@@ -1243,7 +1243,7 @@ struct CachedRequestTests {
         defer { _ = testState }
 
         // Given
-        let cacheKey = "https://localhost:8888" + testState.uri
+        let cacheKey = "https://" + testState.localServer.baseURL + testState.uri
 
         // When: `max-age` alone, without `public`, `must-revalidate` or `s-maxage`.
         _ = try await performCacheRequest(
@@ -1392,7 +1392,7 @@ struct CachedRequestTests {
         defer { _ = testState }
 
         // Given
-        let cacheKey = "https://localhost:8888" + testState.uri
+        let cacheKey = "https://" + testState.localServer.baseURL + testState.uri
 
         // When
         _ = try await performCacheRequest(
@@ -1586,7 +1586,7 @@ struct CachedRequestTests {
         defer { _ = testState }
 
         // Given
-        let cacheKey = "https://localhost:8888" + testState.uri
+        let cacheKey = "https://" + testState.localServer.baseURL + testState.uri
 
         // When
         _ = try await performCacheRequest(
@@ -1608,7 +1608,7 @@ struct CachedRequestTests {
         defer { _ = testState }
 
         // Given
-        let cacheKey = "https://localhost:8888" + testState.uri
+        let cacheKey = "https://" + testState.localServer.baseURL + testState.uri
         let legacy = await mockCachedData(makeHeaders(maxAgeSeconds: 3_600) + [("Vary", "Accept-Language")])
         await testState.dataCache.setCachedData(legacy, forKey: cacheKey)
 
@@ -1691,7 +1691,7 @@ struct CachedRequestTests {
         defer { _ = testState }
 
         // Given
-        let cacheKey = "https://localhost:8888" + testState.uri
+        let cacheKey = "https://" + testState.localServer.baseURL + testState.uri
 
         // When
         _ = try await performCacheRequest(
@@ -1821,7 +1821,7 @@ extension CachedRequestTests {
     func cache_whenServedFromTheCache_aMonitorHearsTheCacheTransaction() async throws {
         // Given
         let testState = try await TestState()
-        let cacheKey = "https://localhost:8888" + testState.uri
+        let cacheKey = "https://" + testState.localServer.baseURL + testState.uri
         let monitor = RecordingMonitor()
 
         await testState.dataCache.setCachedData(
@@ -1849,7 +1849,7 @@ extension CachedRequestTests {
         // Given
         let testState = try await TestState()
         let eTag = UUID()
-        let cacheKey = "https://localhost:8888" + testState.uri
+        let cacheKey = "https://" + testState.localServer.baseURL + testState.uri
         let monitor = RecordingMonitor()
 
         await testState.dataCache.setCachedData(
@@ -1878,7 +1878,7 @@ extension CachedRequestTests {
         // Given
         let testState = try await TestState()
         let eTag = UUID()
-        let cacheKey = "https://localhost:8888" + testState.uri
+        let cacheKey = "https://" + testState.localServer.baseURL + testState.uri
         let monitor = RecordingMonitor()
 
         await testState.dataCache.setCachedData(

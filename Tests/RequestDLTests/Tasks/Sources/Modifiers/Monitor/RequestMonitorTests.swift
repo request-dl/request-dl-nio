@@ -672,7 +672,7 @@ struct RequestMonitorTests {
                 policy: .all,
                 data: body
             ),
-            forKey: "https://localhost:8888" + uri
+            forKey: "https://" + localServer.baseURL + uri
         )
 
         let monitor = RecordingMonitor()

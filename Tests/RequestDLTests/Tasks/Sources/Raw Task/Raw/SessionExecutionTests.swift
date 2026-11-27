@@ -113,7 +113,7 @@ struct SessionExecutionTests {
         let session = testState.session
 
         var requestConfiguration = RequestConfiguration()
-        requestConfiguration.baseURL = "https://localhost:8888"
+        requestConfiguration.baseURL = "https://" + testState.localServer.baseURL
         requestConfiguration.pathComponents = [testState.uri.trimmingCharacters(in: .init(charactersIn: "/"))]
 
         // When
@@ -138,7 +138,7 @@ struct SessionExecutionTests {
         let data = await Data.randomData(length: length)
 
         var requestConfiguration = RequestConfiguration()
-        requestConfiguration.baseURL = "https://localhost:8888"
+        requestConfiguration.baseURL = "https://" + testState.localServer.baseURL
         requestConfiguration.pathComponents = [testState.uri.trimmingCharacters(in: .init(charactersIn: "/"))]
         requestConfiguration.method = "POST"
         requestConfiguration.body = await RequestBody(buffers: [
@@ -184,7 +184,7 @@ struct SessionExecutionTests {
         let data = await Data.randomData(length: 1_023)
 
         var requestConfiguration = RequestConfiguration()
-        requestConfiguration.baseURL = "https://localhost:8888"
+        requestConfiguration.baseURL = "https://" + testState.localServer.baseURL
         requestConfiguration.pathComponents = [testState.uri.trimmingCharacters(in: .init(charactersIn: "/"))]
         requestConfiguration.method = "POST"
         requestConfiguration.body = await RequestBody(buffers: [
@@ -220,7 +220,7 @@ struct SessionExecutionTests {
         let session = testState.session
 
         var requestConfiguration = RequestConfiguration()
-        requestConfiguration.baseURL = "https://localhost:8888"
+        requestConfiguration.baseURL = "https://" + testState.localServer.baseURL
         requestConfiguration.pathComponents = [testState.uri.trimmingCharacters(in: .init(charactersIn: "/"))]
         requestConfiguration.method = "POST"
         requestConfiguration.body = RequestBody(buffers: [])

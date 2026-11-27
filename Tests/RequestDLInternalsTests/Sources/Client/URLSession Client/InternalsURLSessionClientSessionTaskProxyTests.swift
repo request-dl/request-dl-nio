@@ -92,7 +92,7 @@ struct InternalsURLSessionClientSessionTaskProxyTests {
 
             try await withAuthenticatingProxy(
                 requiredAuthorization: Self.expectedAuthorization,
-                upstreamPort: Int(LocalServer.Configuration.standard.port)
+                upstreamPort: Int(localServer.port)
             ) { proxy in
                 // Given
                 let client = try Self.client(
@@ -232,9 +232,11 @@ struct InternalsURLSessionClientSessionTaskProxyTests {
     /// than this is allowed to take.
     @Test(arguments: [RequestPath.sessionTask, .buffered])
     func connectTunnel_withWrongCredentials_failsFastWithoutRetrying(path: RequestPath) async throws {
+        let localServer = try await LocalServer(.standard)
+
         try await withAuthenticatingProxy(
             requiredAuthorization: Self.expectedAuthorization,
-            upstreamPort: Int(LocalServer.Configuration.standard.port)
+            upstreamPort: Int(localServer.port)
         ) { proxy in
             // Given
             let client = try Self.client(
@@ -296,9 +298,11 @@ struct InternalsURLSessionClientSessionTaskProxyTests {
     /// destination.
     @Test
     func connectTunnel_withoutConfiguredAuthorization_endsByTheRequestTimeout() async throws {
+        let localServer = try await LocalServer(.standard)
+
         try await withAuthenticatingProxy(
             requiredAuthorization: Self.expectedAuthorization,
-            upstreamPort: Int(LocalServer.Configuration.standard.port)
+            upstreamPort: Int(localServer.port)
         ) { proxy in
             // Given
             let client = try Self.client(through: proxy, authorization: nil, requestTimeout: 3)
@@ -427,7 +431,7 @@ struct InternalsURLSessionClientSessionTaskProxyTests {
 
         try await withAuthenticatingProxy(
             requiredAuthorization: Self.expectedAuthorization,
-            upstreamPort: Int(LocalServer.Configuration.standard.port)
+            upstreamPort: Int(localServer.port)
         ) { proxy in
             // Given
             let client = try Self.client(through: proxy, authorization: authorization)
