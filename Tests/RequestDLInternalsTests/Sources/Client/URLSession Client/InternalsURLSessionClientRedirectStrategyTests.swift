@@ -358,6 +358,45 @@ struct InternalsURLSessionClientRedirectMethodTests {
         #expect(request.httpMethod == "GET")
         #expect(request.url?.absoluteString == "https://example.com/next")
     }
+
+    /// A field the strategy answered with on two lines reaches the request with both of them, as it
+    /// does on `.nio`: `setValue` kept only the last.
+    @Test
+    func applyingRedirectDecision_whenAHeaderIsRepeated_keepsEveryValue() throws {
+        let redirect = Internals.RedirectRequest(
+            url: "https://example.com/next",
+            method: "GET",
+            headers: Internals.HTTPHeaders([
+                ("Accept", "application/json"),
+                ("X-Custom", "one"),
+                ("accept", "text/plain;q=0.5"),
+                ("X-Custom", "two"),
+                ("X-Single", "only"),
+            ]),
+            hasBody: false
+        )
+
+        // What the candidate had is replaced by the answer, not added to it
+        var candidate = URLRequest(url: URL(string: "https://example.com")!)
+        candidate.setValue("text/html", forHTTPHeaderField: "Accept")
+        candidate.setValue("one", forHTTPHeaderField: "X-Custom")
+        candidate.setValue("dropped", forHTTPHeaderField: "X-Dropped")
+
+        let request = try candidate.applyingRedirectDecision(redirect)
+
+        #expect(request.value(forHTTPHeaderField: "X-Dropped") == nil)
+
+        // Joined with a comma, with or without a space after it: how Foundation writes it is its own.
+        func lines(_ name: String) -> [String] {
+            (request.value(forHTTPHeaderField: name) ?? "")
+                .split(separator: ",")
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+        }
+
+        #expect(lines("Accept") == ["application/json", "text/plain;q=0.5"])
+        #expect(lines("X-Custom") == ["one", "two"])
+        #expect(lines("X-Single") == ["only"])
+    }
 }
 
 private struct DoNotFollowRedirectStrategy: Internals.RedirectStrategy {

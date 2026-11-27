@@ -53,10 +53,19 @@ extension URLRequest {
         request.url = url
 
         request.httpMethod = redirectRequest.method
-        request.allHTTPHeaderFields = nil
 
+        // One by one: `allHTTPHeaderFields = nil` leaves the existing fields where they are, and
+        // `addValue` below would then append to them instead of replacing them.
+        for name in (request.allHTTPHeaderFields ?? [:]).keys {
+            request.setValue(nil, forHTTPHeaderField: name)
+        }
+
+        // `addValue`, not `setValue`: a field the strategy answered with twice (two `Accept`
+        // lines, say) keeps both, as `HTTPHeaders.build()` does on the NIO side. `URLRequest` has
+        // one value per name, so the lines are joined with a comma, which is what the same field
+        // lines mean on the wire.
         for (name, value) in redirectRequest.headers {
-            request.setValue(value, forHTTPHeaderField: name)
+            request.addValue(value, forHTTPHeaderField: name)
         }
 
         return request
