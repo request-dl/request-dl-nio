@@ -363,6 +363,10 @@ struct RawTask<Content: Property>: RequestTask {
             throw ProxyAuthorizationError(error)
         } catch let error as Internals.RequestBodyPartUnreadableError {
             throw RequestBodyUnreadableError(error)
+        } catch let error as Internals.InvalidHeaderError {
+            throw InvalidHeaderError(error)
+        } catch let error as Internals.InvalidMethodError {
+            throw InvalidMethodError(error)
         }
     }
 

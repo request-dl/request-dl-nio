@@ -87,7 +87,9 @@ struct RequestConfigurationHeaderValidationTests {
         }
 
         // Then
-        #expect(error as? Internals.InvalidHeaderError == Internals.InvalidHeaderError(.name, count: 1))
+        let invalid = try #require(error as? InvalidHeaderError)
+        #expect(invalid.kind == .name)
+        #expect(invalid.count == 1)
     }
 
     @Test(arguments: executors)
@@ -118,10 +120,10 @@ struct RequestConfigurationHeaderValidationTests {
         }
 
         // Then
-        #expect(
-            error as? Internals.InvalidHeaderError
-                == Internals.InvalidHeaderError(.value, count: 1, headerNames: ["X-A"])
-        )
+        let invalid = try #require(error as? InvalidHeaderError)
+        #expect(invalid.kind == .value)
+        #expect(invalid.count == 1)
+        #expect(invalid.headerNames == ["X-A"])
     }
 
     /// A token read from a file or the environment with a stray control character is a likely way to
