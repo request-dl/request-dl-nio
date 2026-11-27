@@ -401,6 +401,22 @@ struct InternalsBodySequenceTests {
 
 extension InternalsBodySequenceTests {
 
+    /// On a 32-bit platform two files of 1.5 GiB add up to more than an `Int` holds, and a plain sum
+    /// of them traps. The same sums are made here with the sizes that a 64-bit `Int` overflows on.
+    @Test
+    func totalSize_whenTheSizesAddUpToMoreThanAnIntCounts_isNil() {
+        #expect(Internals.BodySequence.totalSize(of: [Int.max, 1]) == nil)
+        #expect(Internals.BodySequence.totalSize(of: [Int.max / 2 + 1, Int.max / 2 + 1]) == nil)
+        #expect(Internals.BodySequence.totalSize(of: [Int.max - 1, 1, 1]) == nil)
+    }
+
+    @Test
+    func totalSize_whenTheSizesFit_isTheirSum() {
+        #expect(Internals.BodySequence.totalSize(of: [Int]()) == 0)
+        #expect(Internals.BodySequence.totalSize(of: [3, 4, 5]) == 12)
+        #expect(Internals.BodySequence.totalSize(of: [Int.max - 1, 1]) == Int.max)
+    }
+
     func makeBodySequence(
         chunkSize: Int? = nil,
         _ buffers: [Internals.AnyBuffer]

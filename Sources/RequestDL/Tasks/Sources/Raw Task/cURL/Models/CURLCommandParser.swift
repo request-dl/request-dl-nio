@@ -581,7 +581,7 @@ enum CURLCommandParser {
                 value: "multipart/form-data; boundary=\"\(builder.boundary)\""
             )
 
-            let body = RequestBody(buffers: await builder())
+            let body = try RequestBody.checked(buffers: await builder())
 
             configuration.headers.set(name: "Content-Length", value: String(body.totalSize))
             configuration.body = body
