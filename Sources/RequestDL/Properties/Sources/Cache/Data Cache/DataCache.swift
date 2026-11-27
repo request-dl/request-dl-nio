@@ -863,6 +863,9 @@ public struct DataCache: Sendable, Equatable {
     ///
     /// Removes all cached data from the cache.
     ///
+    /// A response that is being written when this is called is not kept either: the write is
+    /// discarded when it ends, and nothing of it is in the cache afterwards.
+    ///
     public func removeAll() async {
         storage.supersedeWrites()
         storage.invalidateAllPromotions()
@@ -875,7 +878,8 @@ public struct DataCache: Sendable, Equatable {
     ///
     /// - Parameter date: The cut-off: entries whose response is dated at or before it are removed,
     ///   and later ones are kept. The name is `since` for historical reasons, the comparison
-    ///   has always been this one.
+    ///   has always been this one. A response that is being written, dated at or before it, is
+    ///   discarded when it ends.
     ///
     public func removeAll(since date: Date) async {
         storage.supersedeWrites(dated: date)
