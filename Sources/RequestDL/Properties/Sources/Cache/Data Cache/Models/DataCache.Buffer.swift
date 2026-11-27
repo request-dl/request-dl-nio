@@ -185,16 +185,26 @@ extension DataCache {
         /// opened by the first write, so without one an encrypted `data.record` stayed a file
         /// with no bytes at all, which cannot be told from a write that was killed before its
         /// first chunk: every read of it waited for the whole retry budget and then missed.
-        func closeDiskBuffer() async {
+        ///
+        /// - Returns: `false` when closing failed. With an encryption key the final chunk is
+        /// written here, and often the whole body with it (what fits in one chunk is held until
+        /// then), so a record whose close failed is not a response, and must not be taken for one.
+        /// `true` when it closed, and when there is no disk buffer to close.
+        func closeDiskBuffer() async -> Bool {
             guard var diskBuffer else {
-                return
+                return true
             }
 
             if diskBuffer.readableBytes == .zero {
                 await diskBuffer.writeData(Data())
             }
 
-            try? await diskBuffer.close()
+            do {
+                try await diskBuffer.close()
+                return true
+            } catch {
+                return false
+            }
         }
     }
 }

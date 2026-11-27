@@ -33,7 +33,7 @@ struct DataCacheWriteInProgressTests {
         return (dataCache, "https://example.com/" + UUID().uuidString)
     }
 
-    private func response(_ key: String, policy: DataCache.Policy.Set) -> CachedResponse {
+    private func response(_ key: String, policy: DataCache.Policy.Set, date: Date = Date()) -> CachedResponse {
         .init(
             response: .init(
                 url: key,
@@ -42,7 +42,8 @@ struct DataCacheWriteInProgressTests {
                 headers: [],
                 isKeepAlive: true
             ),
-            policy: policy
+            policy: policy,
+            date: date
         )
     }
 
@@ -103,6 +104,60 @@ struct DataCacheWriteInProgressTests {
         // Then
         let cached = try #require(await dataCache.getCachedData(forKey: key, policy: .disk))
         #expect(await cached.data.count == 1_000)
+    }
+
+    /// With an encryption key a body that fits in a chunk is written by `close()`, so a close
+    /// that fails (a full disk, a cancelled write) leaves a record with a header and nothing else.
+    /// That is not a response, and finishing it removed the generation before it, which was.
+    @Test
+    func finalizeWrite_whenTheEncryptedDiskBufferCannotBeClosed_keepsThePreviousGeneration() async throws {
+        // Given: an entry that is whole, and a newer write of the key with its body not yet sealed.
+        let (dataCache, key) = makeCache(policy: .disk)
+        dataCache.encryptionKey = DataCache.EncryptionKey(SymmetricKey(size: .bits256))
+
+        var first = try #require(
+            await dataCache.allocateBuffer(
+                key: key,
+                cachedResponse: response(key, policy: .disk, date: Date().addingTimeInterval(-10)),
+                contentLength: 100
+            )
+        )
+
+        await first.writeBuffer(bytes(100))
+        await dataCache.finalizeWrite(first, contentLengthHint: 100)
+
+        var second = try #require(
+            await dataCache.allocateBuffer(
+                key: key,
+                cachedResponse: response(key, policy: .disk),
+                contentLength: 50
+            )
+        )
+
+        await second.writeBuffer(bytes(50))
+
+        // When: it is finished by a task that was cancelled, where the file system refuses work.
+        let written = second
+
+        let task = _Concurrency.Task {
+            while !_Concurrency.Task.isCancelled {
+                await _Concurrency.Task.yield()
+            }
+
+            await dataCache.finalizeWrite(written, contentLengthHint: 50)
+        }
+
+        task.cancel()
+        await task.value
+
+        // Then: the record that could not be sealed is gone, and the previous generation answers.
+        let cached = try #require(await dataCache.getCachedData(forKey: key, policy: .disk))
+        #expect(await cached.data == Data(repeating: 0x61, count: 100))
+        #expect(
+            try await dataCache.storage.diskStorage.directories(
+                forKey: dataCache.storage.diskStorage.entryName(for: dataCache.base64EncodedKey(key))
+            ).count == 1
+        )
     }
 
     /// A response with an empty body and no `Content-Length: 0` (chunked, or HTTP/2) writes no

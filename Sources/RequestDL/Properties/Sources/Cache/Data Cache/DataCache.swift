@@ -1055,13 +1055,21 @@ public struct DataCache: Sendable, Equatable {
     func finalizeWrite(_ buffer: Buffer, contentLengthHint: Int64) async {
         // Closed here, before the entry can be read: the disk buffer is otherwise closed when it is
         // released, and an encrypted file has no final chunk until then.
-        await buffer.closeDiskBuffer()
+        let diskClosed = await buffer.closeDiskBuffer()
 
         defer { buffer.writeToken?.end() }
 
+        // A disk record that could not be closed is not a response, and finishing it would remove
+        // the generations before it, the last good ones. It goes, as a write that failed does.
+        let diskFailed = !diskClosed
+
+        if diskFailed, let diskRecordURL = buffer.diskRecordURL {
+            await storage.diskStorage.removeRecord(at: diskRecordURL)
+        }
+
         // The write is whole now: the record stops being an unfinished one, and the generations
         // of the key before it are no longer needed. A tier the body outgrew has no record left.
-        if let diskRecordURL = buffer.diskRecordURL, !buffer.diskOverflowed {
+        if let diskRecordURL = buffer.diskRecordURL, !buffer.diskOverflowed, !diskFailed {
             await storage.diskStorage.finishRecord(at: diskRecordURL)
         }
 
@@ -1085,7 +1093,7 @@ public struct DataCache: Sendable, Equatable {
         if buffer.diskRecordURL != nil {
             storage.reconcileDiskUsage(
                 contentLengthHint: contentLengthHint,
-                actualSize: buffer.diskOverflowed ? 0 : actualSize
+                actualSize: buffer.diskOverflowed || diskFailed ? 0 : actualSize
             )
         }
     }
