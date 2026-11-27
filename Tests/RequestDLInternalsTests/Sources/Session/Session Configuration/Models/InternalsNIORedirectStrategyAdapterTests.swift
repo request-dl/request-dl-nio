@@ -251,6 +251,41 @@ struct InternalsNIORedirectStrategyAdapterTests {
         #expect(!resultingRequest.headers.contains(name: "Authorization"))
     }
 
+    /// A `Location` can carry a user and password, and the URL of the hop it produced is what a
+    /// strategy gets of the response (and of every one before it). `URLSession`'s are stripped;
+    /// they are here too, so a strategy that logs them leaks nothing on one executor only.
+    @Test
+    func redirectDecision_whenAHopWasRequestedWithUserInfo_doesNotHandItToTheStrategy() throws {
+        // Given
+        let strategy = RecordingStrategy { context in .follow(context.redirectRequest) }
+        let adapter = Internals.NIORedirectStrategyAdapter(strategy: strategy)
+
+        let context = HTTPClientRedirectContext(
+            redirectRequest: HTTPClientRequest(url: "https://user:s3cret@example.com/c"),
+            response: .init(version: .http1_1, status: .found),
+            history: [
+                HTTPClientRequestResponse(
+                    request: HTTPClientRequest(url: "https://example.com/a"),
+                    responseHead: .init(version: .http1_1, status: .found)
+                ),
+                HTTPClientRequestResponse(
+                    request: HTTPClientRequest(url: "https://user:s3cret@example.com/b?q=1"),
+                    responseHead: .init(version: .http1_1, status: .found)
+                ),
+            ],
+            redirectCount: 1
+        )
+
+        // When
+        _ = try adapter.redirectDecision(for: context)
+
+        // Then
+        let seen = try #require(strategy.seenContext)
+        #expect(seen.response.url == "https://example.com/b?q=1")
+        #expect(seen.history.map(\.response.url) == ["https://example.com/a", "https://example.com/b?q=1"])
+        #expect(!seen.history.map(\.response.url).joined().contains("s3cret"))
+    }
+
     // MARK: - Private methods
 
     private func context(_ candidate: HTTPClientRequest, from previousURL: String) -> HTTPClientRedirectContext {

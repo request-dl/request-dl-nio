@@ -139,9 +139,12 @@ extension Internals.RedirectRequest {
 
 extension Internals.ResponseHead {
 
+    /// `url` is the one the response was requested at, without the user and password a `Location`
+    /// may have put in it: what a strategy is handed of a response is reported, not requested, and
+    /// `URLSession`'s `ResponseHead` is made the same way.
     init(_ head: HTTPResponseHead, url: String) {
         self.init(
-            url: url,
+            url: Internals.RedirectSanitizer.removingUserInfo(from: url),
             status: .init(code: UInt(head.status.code), reason: head.status.reasonPhrase),
             version: .init(minor: Int(head.version.minor), major: Int(head.version.major)),
             headers: head.headers.map { .init(name: $0.name, value: $0.value) },
