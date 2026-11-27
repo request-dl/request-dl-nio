@@ -293,15 +293,16 @@ struct InternalsCookieManagementTests {
         #expect(storage.cookies(for: url("https://example.com/"), now: now.addingTimeInterval(20)).isEmpty)
     }
 
-    /// `c0` is the only cookie a plaintext request matches, and the least recently used of all. If
-    /// reading it counted as a use, `c1` would be evicted in its place.
+    /// `c0` is the only cookie a request for `/` matches, and the least recently used of all. If
+    /// reading it counted as a use, `c1` would be evicted in its place. None has `Secure`, which
+    /// would decide the order before use does.
     private func fullStorageWhereOnlyTheOldestMatchesPlaintext() throws -> Internals.CookieStorage {
         let storage = Internals.CookieStorage()
         let limit = Internals.CookieStorage.maximumCookiesPerDomain
 
         for index in 0..<limit {
             try storage.insert(
-                cookie("c\(index)", secure: index != 0),
+                cookie("c\(index)", path: index == 0 ? "/" : "/other"),
                 now: now.addingTimeInterval(TimeInterval(index))
             )
         }
@@ -486,6 +487,21 @@ struct InternalsCookieManagementTests {
         // The oldest are the ones that go.
         #expect(!names.contains("c0"))
         #expect(names.contains("c\(perDomain + 9)"))
+    }
+
+    @Test
+    func restore_whenCookiesExceedTheLimits_keepsTheSecureOnesBeforeTheOthers() {
+        let storage = Internals.CookieStorage()
+        let perDomain = Internals.CookieStorage.maximumCookiesPerDomain
+
+        var cookies = [cookie("sid", secure: true, creation: now)]
+        cookies += (0..<perDomain).map { cookie("c\($0)", creation: now.addingTimeInterval(TimeInterval($0 + 1))) }
+        storage.restore(cookies, now: now)
+
+        let names = storage.snapshot(now: now).map(\.name)
+        #expect(names.count == perDomain)
+        #expect(names.contains("sid"))
+        #expect(!names.contains("c0"))
     }
 
     @Test
