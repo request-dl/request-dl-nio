@@ -361,6 +361,45 @@ struct InternalsSystemProxyResolverEnvironmentTests {
         #expect(try isProxied(url, noProxy: noProxy) == expectedProxied)
     }
 
+    /// An address is not a name: `1.2.3` is not a domain that `10.1.2.3` belongs to.
+    @Test(arguments: [
+        ("http://10.1.2.3", "1.2.3", true),
+        ("http://10.1.2.3", ".1.2.3", true),
+        ("http://10.1.2.3", "*.1.2.3", true),
+        ("http://10.1.2.3", "2.3", true),
+        ("http://10.1.2.3", "10.1.2.3", false),
+        ("http://10.1.2.3", "10.1.2.3:80", false),
+        ("http://10.1.2.3", "10.1.2.3:81", true),
+        ("http://10.1.2.3", "example.com", true),
+        ("http://example.com", "1.2.3.4", true),
+        ("http://[::1]/", "::1", false),
+        ("http://[::1]/", "[::1]", false),
+        ("http://[::1]:8080/", "[::1]:8080", false),
+        ("http://[::1]:8080/", "[::1]:80", true),
+        ("http://[0:0:0:0:0:0:0:1]/", "::1", false),
+        ("http://[::1]/", "0:0:0:0:0:0:0:1", false),
+        ("http://[2001:db8::1]/", "2001:0db8:0:0:0:0:0:1", false),
+        ("http://[2001:db8::2]/", "2001:db8::1", true),
+        ("http://[::1]/", "1", true),
+    ])
+    func noProxy_anAddressHost_isMatchedAsAnAddress(_ url: String, _ noProxy: String, _ expectedProxied: Bool) throws {
+        #expect(try isProxied(url, noProxy: noProxy) == expectedProxied)
+    }
+
+    @Test(arguments: [
+        ("http://internal.corp.", "internal.corp", false),
+        ("http://internal.corp", "internal.corp.", false),
+        ("http://internal.corp.", "internal.corp.", false),
+        ("http://www.internal.corp.", ".internal.corp", false),
+        ("http://www.internal.corp.", "*.internal.corp.", false),
+        ("http://internal.corp.:8080", "internal.corp:8080", false),
+        ("http://notinternal.corp.", "internal.corp", true),
+        ("http://internal.corp.", "other.corp", true),
+    ])
+    func noProxy_aTrailingDotOnANameChangesNothing(_ url: String, _ noProxy: String, _ expectedProxied: Bool) throws {
+        #expect(try isProxied(url, noProxy: noProxy) == expectedProxied)
+    }
+
     @Test
     func noProxy_readsTheUpperCaseVariable() throws {
         let environment = ["http_proxy": "http://proxy.example:1", "NO_PROXY": "example.com"]

@@ -24,7 +24,9 @@ extension Internals.SystemProxyResolver {
     ///   request's `Proxy:` header into that variable (httpoxy), and the request would then pick
     ///   the proxy for the server's own outgoing connections.
     /// - `no_proxy` entries are names, suffixes, `host:port`, `*`, and address ranges in CIDR
-    ///   notation.
+    ///   notation. A host that is an IP address is only matched as an address, by a range or by
+    ///   the same address written either way, never as the end of a name; a trailing dot on a
+    ///   name is ignored.
     /// - The proxy's scheme is `http`, or one of `socks`, `socks4`, `socks4a`, `socks5` and
     ///   `socks5h`. Any other, `https` included, throws ``Internals/UnsupportedProxySchemeError``:
     ///   the connection to the proxy is plaintext here, so an `https` proxy would get its
@@ -146,7 +148,8 @@ extension Internals.SystemProxyResolver {
             return false
         }
 
-        let host = unbracketed(host.lowercased())
+        // `example.com.` is `example.com`: a trailing dot makes a name absolute, and nothing else.
+        let host = withoutTrailingDot(unbracketed(host.lowercased()))
         let address = IPAddress(host)
 
         return
@@ -181,7 +184,18 @@ extension Internals.SystemProxyResolver {
             return false
         }
 
-        var bare = name
+        // An address is matched as an address, whichever way either side is written: `::1` is
+        // `[0:0:0:0:0:0:0:1]`, and the entry `1.2.3` is not the end of `10.1.2.3`, which a suffix
+        // of names would make it. curl does the same.
+        if let address {
+            guard let entryAddress = IPAddress(unbracketed(name)) else {
+                return false
+            }
+
+            return entryAddress.bytes == address.bytes
+        }
+
+        var bare = withoutTrailingDot(name)
 
         if bare.hasPrefix("*.") {
             bare = String(bare.dropFirst())
@@ -212,6 +226,10 @@ extension Internals.SystemProxyResolver {
         }
 
         return (String(entry[..<colon]), port)
+    }
+
+    private static func withoutTrailingDot(_ name: String) -> String {
+        name.hasSuffix(".") ? String(name.dropLast()) : name
     }
 
     private static func unbracketed(_ host: String) -> String {
