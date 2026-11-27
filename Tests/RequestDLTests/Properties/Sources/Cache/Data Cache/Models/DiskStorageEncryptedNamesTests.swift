@@ -388,4 +388,57 @@ struct DiskStorageEncryptedNamesTests {
             #expect(await plain["legacy"] != nil)
         }
     }
+
+    // MARK: - A key too short to write with
+
+    /// What a Keychain read that found nothing gives is a key of no bytes. The cache is refused
+    /// for that launch, and must not, in the meantime, lose what the real key wrote before.
+    @Test(arguments: [0, 8, 15])
+    func aWriteUnderAKeyThatIsTooShort_evictsAndSweepsNothing(size: Int) async throws {
+        try await withTemporaryFileURL(createPath: false) { directoryURL in
+            // Given: an entry of the real key, one with an old name, and a cache that is nearly full.
+            let real = makeStorage(directoryURL, key: Self.key(1))
+            try await write("kept", body: 5_000, to: real)
+            try await write("legacy", body: 100, to: makeStorage(directoryURL, key: nil))
+
+            let capacity: Int64 = 6_000
+
+            // When: the key that came back is empty, and a write that would need the room is tried.
+            let weak = makeStorage(directoryURL, key: Self.key(0, size: size))
+
+            let (buffer, usage, recordURL) = await weak.allocateBuffer(
+                key: "another",
+                cachedResponse: response(),
+                contentLength: 1_500,
+                maximumCapacity: capacity
+            )
+
+            // Then: there is no write, and what was on disk is as it was.
+            #expect(buffer == nil)
+            #expect(usage == nil)
+            #expect(recordURL == nil)
+            #expect(try await recordNames(in: directoryURL).count == 2)
+            #expect(await makeStorage(directoryURL, key: Self.key(1))["kept"] != nil)
+        }
+    }
+
+    @Test
+    func makingRoomUnderAKeyThatIsTooShort_evictsAndSweepsNothing_butClearingStillWorks() async throws {
+        try await withTemporaryFileURL(createPath: false) { directoryURL in
+            // Given
+            try await write("kept", body: 5_000, to: makeStorage(directoryURL, key: Self.key(1)))
+            try await write("legacy", body: 100, to: makeStorage(directoryURL, key: nil))
+            let weak = makeStorage(directoryURL, key: Self.key(0, size: 0))
+
+            // When: the capacity shrinks under it.
+            await weak.freeSpace(10)
+
+            // Then
+            #expect(try await recordNames(in: directoryURL).count == 2)
+
+            // And removing everything is still what it was asked to do.
+            await weak.removeAll()
+            #expect(try await recordNames(in: directoryURL).isEmpty)
+        }
+    }
 }

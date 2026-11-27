@@ -146,7 +146,7 @@ struct DataCacheEncryptedEntryTests {
 
             var opened: [Data] = []
 
-            for name in try await Internals.directoryEntryNames(atPath: directoryURL.filePath.string) {
+            for name in (try? await Internals.directoryEntryNames(atPath: directoryURL.filePath.string)) ?? [] {
                 let url = directoryURL.appendingPathComponent(name).appendingPathComponent("response.record")
                 let raw = await Internals.FileBuffer(url).getBytes() ?? []
 
@@ -172,7 +172,9 @@ struct DataCacheEncryptedEntryTests {
     private static func contents(of directory: URL) async throws -> [UInt8] {
         var all: [UInt8] = []
 
-        for name in try await Internals.directoryEntryNames(atPath: directory.filePath.string) {
+        // A directory that was never made holds nothing, which is what a cache that wrote nothing
+        // has.
+        for name in (try? await Internals.directoryEntryNames(atPath: directory.filePath.string)) ?? [] {
             let record = directory.appendingPathComponent(name)
 
             for file in ["data.record", "response.record"] {
