@@ -12,6 +12,7 @@ import Testing
 #if canImport(FoundationEssentials)
 import FoundationEssentials
 #else
+import class Foundation.JSONEncoder
 import struct Foundation.Data
 import struct Foundation.UUID
 import struct Foundation.URL
@@ -78,6 +79,124 @@ struct DataCacheWriteInProgressTests {
         // Then: now it is, whole.
         let cached = try #require(await dataCache.getCachedData(forKey: key, policy: policy))
         #expect(await cached.data == Data(repeating: 0x61, count: 7))
+    }
+
+    // MARK: - Clearing the cache while a write is going on
+
+    /// A logout clears the cache while the last authenticated response is still being stored. What
+    /// was being written is not in the cache it emptied once the write finishes.
+    @Test(arguments: [DataCache.Policy.Set.memory, .disk, .all])
+    func removeAll_whileAWriteIsInProgress_leavesNothingOfThatWrite(_ policy: DataCache.Policy.Set) async throws {
+        // Given: a write that has begun and put part of its body in.
+        let (dataCache, key) = makeCache(policy: policy)
+
+        var buffer = try #require(
+            await dataCache.allocateBuffer(
+                key: key,
+                cachedResponse: response(key, policy: policy),
+                contentLength: 0
+            )
+        )
+
+        await buffer.writeBuffer(await bytes(3))
+
+        // When: everything is removed, and the write then finishes.
+        await dataCache.removeAll()
+
+        await buffer.writeBuffer(await bytes(4))
+        await dataCache.finalizeWrite(buffer, contentLengthHint: 0)
+
+        // Then
+        #expect(await dataCache.getCachedData(forKey: key, policy: policy) == nil)
+
+        if policy.contains(.disk) {
+            let name = dataCache.storage.diskStorage.entryName(for: dataCache.base64EncodedKey(key))
+            #expect(await dataCache.storage.diskStorage.directories(forKey: name).isEmpty)
+        }
+
+        // And a write that begins afterwards is an entry like any other.
+        var later = try #require(
+            await dataCache.allocateBuffer(key: key, cachedResponse: response(key, policy: policy), contentLength: 0)
+        )
+
+        await later.writeBuffer(await bytes(2))
+        await dataCache.finalizeWrite(later, contentLengthHint: 0)
+
+        let cached = try #require(await dataCache.getCachedData(forKey: key, policy: policy))
+        #expect(await cached.data == Data(repeating: 0x61, count: 2))
+    }
+
+    /// The state a write is in for a moment of its allocation: the directory of its record is made,
+    /// and nothing is in it yet. The removal leaves it, as it leaves any that is younger than the
+    /// time a killed write is given.
+    private func finish(
+        _ dataCache: DataCache,
+        key: String,
+        date: Date,
+        removing removal: () async -> Void
+    ) async throws -> Int {
+        let encoded = dataCache.base64EncodedKey(key)
+        let name = dataCache.storage.diskStorage.entryName(for: encoded)
+
+        // As `allocateBuffer(key:cachedResponse:contentLength:)` begins.
+        let token = dataCache.storage.beginWrite(key: encoded, date: date)
+        let record = await DiskStorage.Record(directory: dataCache.directoryURL, key: name, at: date)
+
+        await removal()
+
+        // And as it goes on from there: the files of the record, and the end of the write.
+        let cachedResponse = response(key, policy: .disk, date: date)
+        try JSONEncoder().encode(cachedResponse).write(to: record.responseURL)
+        try Data(repeating: 0x61, count: 3).write(to: record.dataURL)
+
+        let buffer = DataCache.Buffer(
+            memoryBuffer: nil,
+            diskBuffer: nil,
+            key: encoded,
+            diskRecordURL: record.url,
+            writeToken: token
+        )
+
+        await dataCache.finalizeWrite(buffer, contentLengthHint: 0)
+
+        return try await Internals.directoryEntryNames(atPath: dataCache.directoryURL.filePath.string)
+            .filter { $0.hasSuffix(".cached") }
+            .count
+    }
+
+    /// The record that a removal left because its write was starting is not an entry once the
+    /// write is over: the caller asked for everything to go.
+    @Test
+    func removeAll_whenItComesBetweenTheStartOfAWriteAndItsFiles_leavesNoEntryOfThatWrite() async throws {
+        // Given
+        let (dataCache, key) = makeCache(policy: .disk)
+
+        // When
+        let entries = try await finish(dataCache, key: key, date: Date()) {
+            await dataCache.removeAll()
+        }
+
+        // Then
+        #expect(entries == 0)
+    }
+
+    /// A removal by date covers the writes of responses up to that date, as it does the entries.
+    @Test(arguments: [(-10.0, 0), (10.0, 1)])
+    func removeAllSince_whenItComesBetweenTheStartOfAWriteAndItsFiles_coversOnlyWhatItWouldHaveRemoved(
+        offset: Double,
+        remaining: Int
+    ) async throws {
+        // Given: a write of a response dated before or after the cut-off.
+        let (dataCache, key) = makeCache(policy: .disk)
+        let cutoff = Date()
+
+        // When
+        let entries = try await finish(dataCache, key: key, date: cutoff.addingTimeInterval(offset)) {
+            await dataCache.removeAll(since: cutoff)
+        }
+
+        // Then
+        #expect(entries == remaining)
     }
 
     /// With an encryption key the final chunk is sealed only when the buffer is closed, so the
