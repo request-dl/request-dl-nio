@@ -130,6 +130,25 @@ extension Internals {
                 return nil
             }
 
+            // What a redirect led to is not what this URL answers (see `cacheIfNeeded`), and the
+            // releases before this one stored it under the URL that was requested: `.urlSession`
+            // kept the final URL as the response's, so `/latest` went on answering with `/v1` for
+            // as long as the entry was fresh. Not served, and not kept either, since nothing
+            // will ever find it right.
+            if Self.isRedirected(cachedData.cachedResponse.response, from: requestConfiguration.url) {
+                logger?.log(
+                    level: .info,
+                    "Cache entry ignored - it answered a redirect, not the URL that was requested"
+                )
+
+                await dataCache.remove(
+                    forKey: requestConfiguration.url,
+                    ifDated: cachedData.cachedResponse.date
+                )
+
+                return nil
+            }
+
             return cachedData
         }
 

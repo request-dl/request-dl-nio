@@ -171,7 +171,7 @@ struct CacheRevalidationTests {
     ) -> CachedResponse {
         CachedResponse(
             response: .init(
-                url: "https://example.com",
+                url: "",
                 status: .init(code: status, reason: ""),
                 version: .init(minor: 1, major: 1),
                 headers: headers.map { .init(name: $0.0, value: $0.1) },
@@ -197,7 +197,7 @@ struct CacheRevalidationTests {
 
     private func head(status: UInt, _ headers: [(String, String)]) -> Internals.ResponseHead {
         .init(
-            url: "https://example.com",
+            url: "",
             status: .init(code: status, reason: ""),
             version: .init(minor: 1, major: 1),
             headers: headers.map { .init(name: $0.0, value: $0.1) },

@@ -96,7 +96,7 @@ struct CacheFreshnessTests {
 
     private func head(
         status: UInt = 200,
-        url: String = "https://example.com",
+        url: String = "",
         _ headers: [(String, String)]
     ) -> Internals.ResponseHead {
         .init(

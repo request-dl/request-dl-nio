@@ -660,7 +660,7 @@ struct RequestMonitorTests {
         await dataCache.setCachedData(
             await CachedData(
                 response: ResponseHead(
-                    url: URL(string: "https://localhost:8888"),
+                    url: nil,
                     status: .init(code: 200, reason: "Ok"),
                     version: .init(minor: 1, major: 2),
                     headers: HTTPHeaders([

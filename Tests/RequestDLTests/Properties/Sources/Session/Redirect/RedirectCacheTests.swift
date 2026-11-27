@@ -134,6 +134,54 @@ struct RedirectCacheTests {
         #expect(wire == ["/latest", "/v1", "/v1"])
     }
 
+    /// An entry the releases before this one stored under the URL that was requested, with the URL
+    /// the redirect led to as the response's, is not served: it has the target's body, not the
+    /// answer of `/latest`. It is removed, and the response of the request replaces it.
+    @Test(arguments: TransferTestExecutor.allCases)
+    func anEntryThatAnsweredARedirect_isNotServedFromTheURLThatRedirected(
+        executor: TransferTestExecutor
+    ) async throws {
+        // Given
+        let server = try await ScriptedServer { _ in
+            .init(status: 200, headers: [("Cache-Control", "public, max-age=3600")], body: "fresh")
+        }
+
+        let cache = await makeCache()
+        let url = "http://127.0.0.1:\(server.port)/latest"
+
+        await cache.setCachedData(
+            CachedData(
+                cachedResponse: CachedResponse(
+                    response: .init(
+                        url: "http://127.0.0.1:\(server.port)/v1",
+                        status: .init(code: 200, reason: "OK"),
+                        version: .init(minor: 1, major: 1),
+                        headers: [.init(name: "Cache-Control", value: "public, max-age=31536000, immutable")],
+                        isKeepAlive: true
+                    ),
+                    policy: .all
+                ),
+                buffer: await Internals.DataBuffer(Data("stale".utf8))
+            ),
+            forKey: url
+        )
+
+        // When
+        let body = try await fetch("/latest", from: server, cache: cache, executor: executor)
+        let wire = server.requests.map(\.uri)
+
+        // Then: the request went out, and its answer is what is stored from then on.
+        #expect(body == "fresh")
+        #expect(wire == ["/latest"])
+
+        let again = try await fetch("/latest", from: server, cache: cache, executor: executor)
+        let afterwards = server.requests.map(\.uri)
+        await server.shutdown()
+
+        #expect(again == "fresh")
+        #expect(afterwards == ["/latest"])
+    }
+
     /// A response that did not go through a redirect is stored as before.
     @Test(arguments: TransferTestExecutor.allCases)
     func aResponseThatWasNotRedirected_isStoredAndServed(executor: TransferTestExecutor) async throws {
