@@ -1467,7 +1467,7 @@ struct DiskStorage: Sendable {
     }
 
     /// Every directory of `key`, by name alone, whatever its state.
-    private func directories(forKey key: String) async -> [(url: URL, date: Date)] {
+    func directories(forKey key: String) async -> [(url: URL, date: Date)] {
         guard let names = try? await Internals.directoryEntryNames(atPath: directory.filePath.string) else {
             return []
         }

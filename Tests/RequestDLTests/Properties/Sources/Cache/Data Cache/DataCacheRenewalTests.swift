@@ -59,6 +59,45 @@ struct DataCacheRenewalTests {
         cached?.cachedResponse.response.headers.first { $0.name == "ETag" }?.value
     }
 
+    // MARK: - A renewal while the key is being written
+
+    /// A write that is starting will replace the entry. A renewal that moves the entry's body to a
+    /// directory dated by the 304 meanwhile leaves two whole generations of the key, and a scan
+    /// after a restart takes the newest: the old body, renewed.
+    @Test(arguments: [DataCache.Policy.Set.memory, .disk, .all])
+    func renewingAnEntry_whileItsKeyIsBeingWritten_leavesItAlone(_ policy: DataCache.Policy.Set) async throws {
+        // Given
+        let cache = DataCache(memoryCapacity: 8_000_000, diskCapacity: 8_000_000, suiteName: UUID().uuidString)
+        let key = "https://example.com/" + UUID().uuidString
+
+        let original = response("\"v1\"", date: Date().addingTimeInterval(-10), policy: policy)
+        await store(original, key: key, in: cache)
+
+        // A write of the key that has begun and not finished.
+        let token = cache.storage.beginWrite(key: cache.base64EncodedKey(key))
+
+        // When
+        await cache.updateCached(
+            key: key,
+            cachedResponse: response("\"v1\"", date: Date(), policy: policy),
+            expecting: original
+        )
+
+        token.end()
+
+        // Then: nothing was renewed, and there is one generation of the key on disk.
+        let stored = try #require(await cache.getCachedData(forKey: key, policy: policy))
+        #expect(stored.cachedResponse.date == original.date)
+
+        if policy.contains(.disk) {
+            let directories = await cache.storage.diskStorage.directories(
+                forKey: cache.storage.diskStorage.entryName(for: cache.base64EncodedKey(key))
+            )
+
+            #expect(directories.count == 1)
+        }
+    }
+
     // MARK: - A renewal under a reader
 
     @Test

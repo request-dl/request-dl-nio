@@ -854,6 +854,15 @@ public struct DataCache: Sendable, Equatable {
 
         let key = base64EncodedKey(key)
 
+        // A key that is being written is about to hold another response, and a renewal that moves
+        // the body of the entry in place meanwhile makes a second whole generation of the key,
+        // dated by the 304 and not by the write: the write's `finishRecord(at:)` only removes the
+        // generations that are older than it, and a scan after a restart takes the newest, which
+        // would be the old body.
+        guard !storage.isWriting(key: key) else {
+            return
+        }
+
         storage.invalidatePromotion(key: key)
 
         // Read before entering the critical section below: the lock is not reentrant, and
