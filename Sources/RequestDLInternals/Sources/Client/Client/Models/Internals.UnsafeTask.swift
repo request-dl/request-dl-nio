@@ -71,9 +71,9 @@ extension Internals {
                     //
                     // A shut down loop drops the closure rather than running it. That releases
                     // `completion`, and with it the operation, whose `deinit` completes it, so
-                    // the client is not left counted as busy. That is all a drop gives back: the
-                    // throttle permit that `completion` returns is not released by any `deinit`,
-                    // so it is not returned in this case.
+                    // the client is not left counted as busy, and the `ThrottlePermit`, whose
+                    // `deinit` gives the throttle's slot back, so the session's limit is not left
+                    // short of one for good.
                     task.eventLoop.execute {
                         guard state.finish() else {
                             return
