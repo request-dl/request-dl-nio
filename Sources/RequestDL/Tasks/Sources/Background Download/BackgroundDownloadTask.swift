@@ -61,6 +61,17 @@ import struct Foundation.URL
 /// - ``URLOverride`` rewrites the request that starts the download, but not the hops of a redirect
 ///   the system follows: a `Location` naming the host an override stands in for reaches the real one.
 ///
+/// ## Cookies and proxy
+///
+/// The download runs in the system's own process, which uses the cookie storage and the proxy
+/// settings the system gives a background session. A ``CookieJar`` given with
+/// ``Session/cookieJar(_:)`` and a ``Proxy`` (or a ``SystemProxy`` that finds one) can't be
+/// honored, so ``result()`` refuses them with ``BackgroundDownloadUnsupportedConfigurationError``
+/// (``BackgroundDownloadUnsupportedConfigurationError/Reason/cookieJar`` and
+/// ``BackgroundDownloadUnsupportedConfigurationError/Reason/proxy``) instead of ignoring them.
+/// Without them the system's own storage and settings apply, so a background download is not the
+/// "no cookies" a foreground request is.
+///
 /// ## Request body
 ///
 /// The request body is not sent. A background download is handed to the system as a download
@@ -184,9 +195,9 @@ public struct BackgroundDownloadTask<Content: Property> {
     /// - Throws: `CocoaError.fileWriteUnsupportedScheme` if `destination` is not a file URL.
     ///   ``BackgroundDownloadUnsupportedConfigurationError`` if `content` configures a
     ///   client certificate or SPKI pin this executor can't rebuild after a relaunch, lists a
-    ///   system-decoded algorithm next to one of your own, or marks a header with
-    ///   `hiddenOnRedirect(_:)` (see its own documentation for the
-    ///   specific cases), or any error `content` itself throws while being
+    ///   system-decoded algorithm next to one of your own, marks a header with
+    ///   `hiddenOnRedirect(_:)`, or declares a ``CookieJar`` or a ``Proxy`` (see its own
+    ///   documentation for the specific cases). Any error `content` itself throws while being
     ///   resolved into a request (an invalid URL, a certificate file that can't be read, etc.),
     ///   the same errors any other task can throw at this stage.
     public func result() async throws {
@@ -207,6 +218,18 @@ public struct BackgroundDownloadTask<Content: Property> {
         // rather than ignored.
         guard resolved.session.configuration.redirectHiddenHeaders.isEmpty else {
             throw BackgroundDownloadUnsupportedConfigurationError(reason: .hiddenOnRedirectHeaders)
+        }
+
+        // The download runs in the system's own process, with the cookie storage and the proxy
+        // settings the system has, neither of which is the jar nor the proxy of `content`. A
+        // download that went out without them would send or keep cookies the app never gave it, or
+        // go through the wrong proxy. Refused rather than ignored.
+        guard resolved.session.configuration.cookieStorage == nil else {
+            throw BackgroundDownloadUnsupportedConfigurationError(reason: .cookieJar)
+        }
+
+        guard resolved.session.configuration.proxy == nil else {
+            throw BackgroundDownloadUnsupportedConfigurationError(reason: .proxy)
         }
 
         let serverTrust: Internals.ServerTrustPolicy.Descriptor?

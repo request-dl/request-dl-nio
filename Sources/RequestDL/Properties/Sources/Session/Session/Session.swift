@@ -560,6 +560,10 @@ public struct Session: Property {
     /// added, on every executor. Cookies are opt-in, and owned by the ``CookieJar`` you pass, not
     /// by the session.
     ///
+    /// A ``BackgroundDownloadTask`` is the exception: it runs in the system's own process, which
+    /// has a cookie storage of its own and never uses the jar, so it refuses a session that has one
+    /// instead of ignoring it, and without a jar that storage still applies there.
+    ///
     /// Two sessions given the same jar share their cookies, and two given different jars never do,
     /// whatever else they have in common.
     ///

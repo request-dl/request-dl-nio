@@ -137,6 +137,59 @@ struct BackgroundDownloadTaskTests {
         }
     }
 
+    /// The system's process has its own cookie storage and never the jar, so a jar would be
+    /// ignored. Refused before anything is scheduled.
+    @Test
+    func result_whenACookieJarIsGiven_throwsUnsupportedConfigurationError() async throws {
+        let task = BackgroundDownloadTask(
+            id: "episode-42",
+            destination: URL(fileURLWithPath: "/tmp/episode-42.mp3")
+        ) {
+            BaseURL("localhost")
+
+            Session()
+                .cookieJar(CookieJar())
+        }
+
+        do {
+            try await task.result()
+            Issue.record("Expected BackgroundDownloadUnsupportedConfigurationError")
+        } catch let error as BackgroundDownloadUnsupportedConfigurationError {
+            guard case .cookieJar = error.reason else {
+                Issue.record("Expected .cookieJar, got \(error.reason)")
+                return
+            }
+            #expect((error as any Error).localizedDescription == error.description)
+            #expect(error.description.contains("cookieJar"))
+        }
+    }
+
+    /// The system's process connects the way the system is configured to, not through the proxy
+    /// of `content`. Refused before anything is scheduled.
+    @Test
+    func result_whenAProxyIsDeclared_throwsUnsupportedConfigurationError() async throws {
+        let task = BackgroundDownloadTask(
+            id: "episode-42",
+            destination: URL(fileURLWithPath: "/tmp/episode-42.mp3")
+        ) {
+            BaseURL("localhost")
+
+            Proxy(host: "proxy.example.com", port: 8_080, connection: .http)
+        }
+
+        do {
+            try await task.result()
+            Issue.record("Expected BackgroundDownloadUnsupportedConfigurationError")
+        } catch let error as BackgroundDownloadUnsupportedConfigurationError {
+            guard case .proxy = error.reason else {
+                Issue.record("Expected .proxy, got \(error.reason)")
+                return
+            }
+            #expect((error as any Error).localizedDescription == error.description)
+            #expect(error.description.contains("proxy"))
+        }
+    }
+
     private struct UppercaseDecompressor: Decompressor {
         var contentEncodingValue: String { "upper" }
 
