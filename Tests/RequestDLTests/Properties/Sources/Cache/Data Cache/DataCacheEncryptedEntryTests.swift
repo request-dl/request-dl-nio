@@ -116,6 +116,24 @@ struct DataCacheEncryptedEntryTests {
         }
     }
 
+    /// Keys of the same bytes are the same key, short ones included: their name key is random, and
+    /// is not the value being compared.
+    @Test(arguments: [0, 1, 15, 16, 24, 32, 40])
+    func twoKeysOfTheSameBytes_areEqual(size: Int) {
+        #expect(
+            DataCache.EncryptionKey(Data(repeating: 0x07, count: size))
+                == DataCache.EncryptionKey(Data(repeating: 0x07, count: size))
+        )
+    }
+
+    @Test(arguments: [1, 15, 16, 32, 40])
+    func twoKeysOfDifferentBytes_areNotEqual(size: Int) {
+        #expect(
+            DataCache.EncryptionKey(Data(repeating: 0x07, count: size))
+                != DataCache.EncryptionKey(Data(repeating: 0x08, count: size))
+        )
+    }
+
     /// What anyone can do with a cache that was "encrypted" with an empty key (what a Keychain
     /// read that found nothing gives): derive the key from the constants of the package and the
     /// response record opens. Nothing may be on disk for that to work on.

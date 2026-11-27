@@ -101,5 +101,15 @@ extension DataCache {
                 )
             }
         }
+
+        // MARK: - Equatable
+
+        /// Two keys are equal when they are made of the same bytes. The name key of a key that is
+        /// too short is random, so it is not part of the comparison: it is not the key's value.
+        public static func == (lhs: EncryptionKey, rhs: EncryptionKey) -> Bool {
+            // An empty key is a key all the same, and `SymmetricKey` does not call two of them equal.
+            lhs.symmetricKey.bitCount == rhs.symmetricKey.bitCount
+                && (lhs.symmetricKey.bitCount == .zero || lhs.symmetricKey == rhs.symmetricKey)
+        }
     }
 }
