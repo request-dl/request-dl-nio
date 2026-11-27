@@ -233,8 +233,11 @@ extension Internals {
         }
 
         /// Where a stored response keeps the digest of the ``CacheIdentity`` it was stored for.
-        /// Not a header name, so it never collides with a `Vary` field.
-        private static let identityField = "x-request-dl-identity"
+        ///
+        /// Not a header name, so it never collides with a `Vary` field: the `:` is not a character
+        /// a field name can have. A name that was one made a response that varies on it a
+        /// permanent miss, since the record held the digest where it kept the request's value.
+        static let identityField = ":request-dl-identity"
 
         /// The digest of the identity this request declares, or `nil` when it declares none.
         ///
@@ -291,9 +294,9 @@ extension Internals {
         }
 
         /// Where a stored response keeps the digest of each cookie it was fetched with, comma
-        /// separated, next to the digest of the whole header. Not a header name, so it never
-        /// collides with a `Vary` field.
-        private static let cookiePairsField = "x-request-dl-cookie-pairs"
+        /// separated, next to the digest of the whole header. Not a header name (see
+        /// ``identityField``), so it never collides with a `Vary` field.
+        static let cookiePairsField = ":request-dl-cookie-pairs"
 
         /// Whether this request sends every cookie the stored response was fetched with, and
         /// maybe more.
