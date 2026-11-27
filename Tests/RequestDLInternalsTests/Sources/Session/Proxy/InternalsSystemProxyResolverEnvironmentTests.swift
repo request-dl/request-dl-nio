@@ -23,7 +23,7 @@ struct InternalsSystemProxyResolverEnvironmentTests {
         _ url: String,
         _ environment: [String: String]
     ) throws -> Internals.Proxy? {
-        Internals.SystemProxyResolver.proxy(forURL: try #require(URL(string: url)), environment: environment)
+        try Internals.SystemProxyResolver.proxy(forURL: try #require(URL(string: url)), environment: environment)
     }
 
     // MARK: - Which variable
@@ -113,8 +113,8 @@ struct InternalsSystemProxyResolverEnvironmentTests {
         let records = EnvironmentLogRecords()
         let url = try #require(URL(string: "http://example.com"))
 
-        let proxy = await Logger.withTestHandler(recorded: records.append) { logger in
-            Internals.SystemProxyResolver.proxy(forURL: url, environment: ["http_proxy": value], logger: logger)
+        let proxy = try await Logger.withTestHandler(recorded: records.append) { logger in
+            try Internals.SystemProxyResolver.proxy(forURL: url, environment: ["http_proxy": value], logger: logger)
         }
 
         #expect(proxy?.host == "h")
@@ -141,8 +141,8 @@ struct InternalsSystemProxyResolverEnvironmentTests {
         let records = EnvironmentLogRecords()
         let url = try #require(URL(string: "http://example.com"))
 
-        let proxy = await Logger.withTestHandler(recorded: records.append) { logger in
-            Internals.SystemProxyResolver.proxy(forURL: url, environment: ["http_proxy": value], logger: logger)
+        let proxy = try await Logger.withTestHandler(recorded: records.append) { logger in
+            try Internals.SystemProxyResolver.proxy(forURL: url, environment: ["http_proxy": value], logger: logger)
         }
 
         #expect(proxy?.host == "h")
@@ -165,8 +165,8 @@ struct InternalsSystemProxyResolverEnvironmentTests {
         let records = EnvironmentLogRecords()
         let url = try #require(URL(string: "http://example.com"))
 
-        await Logger.withTestHandler(recorded: records.append) { logger in
-            _ = Internals.SystemProxyResolver.proxy(
+        try await Logger.withTestHandler(recorded: records.append) { logger in
+            _ = try Internals.SystemProxyResolver.proxy(
                 forURL: url,
                 environment: ["http_proxy": "socks5://u:p@h"],
                 logger: logger
@@ -189,6 +189,104 @@ struct InternalsSystemProxyResolverEnvironmentTests {
         let proxy = try proxy("http://example.com", ["http_proxy": "socks5://socks.example"])
 
         #expect(proxy?.authorization == nil)
+    }
+
+    // MARK: - The scheme of the proxy
+
+    /// An `https` proxy would be spoken to in plaintext: `CONNECT` and `Proxy-Authorization: Basic`
+    /// would go to a port that expects a TLS handshake. Going direct would send the request around
+    /// a proxy the environment asks for, so the request fails instead.
+    @Test(arguments: [
+        ("https://proxy.example:443", "https"),
+        ("HTTPS://proxy.example:443", "https"),
+        ("https://us%40er:s3cr3t@proxy.example:443", "https"),
+        ("https://proxy.example", "https"),
+        ("ftp://proxy.example:21", "ftp"),
+        ("quic://proxy.example:1", "quic"),
+        ("socksify://proxy.example:1", "socksify"),
+    ])
+    func aProxyWithAnUnsupportedScheme_throwsAndNamesNoSecret(_ value: String, _ scheme: String) throws {
+        let error = #expect(throws: Internals.UnsupportedProxySchemeError.self) {
+            try proxy("http://example.com", ["http_proxy": value])
+        }
+
+        #expect(error == Internals.UnsupportedProxySchemeError(variable: "http_proxy", scheme: scheme))
+        #expect(error?.description.contains("s3cr3t") == false)
+        #expect(error?.description.contains("us%40er") == false)
+    }
+
+    @Test
+    func anHTTPSRequestWithAnHTTPSProxy_namesTheVariableItRead() throws {
+        let error = #expect(throws: Internals.UnsupportedProxySchemeError.self) {
+            try proxy("https://example.com", ["https_proxy": "https://proxy.example:443"])
+        }
+
+        #expect(error?.variable == "https_proxy")
+
+        let upper = #expect(throws: Internals.UnsupportedProxySchemeError.self) {
+            try proxy("https://example.com", ["HTTPS_PROXY": "https://proxy.example:443"])
+        }
+
+        #expect(upper?.variable == "HTTPS_PROXY")
+    }
+
+    /// The proxy is only refused when the request would use it.
+    @Test
+    func anHTTPSProxy_isNotReadForAnExcludedHost() throws {
+        let environment = ["http_proxy": "https://proxy.example:443", "no_proxy": "example.com"]
+
+        #expect(try proxy("http://example.com", environment) == nil)
+    }
+
+    @Test(arguments: ["socks", "socks4", "socks4a", "socks5", "socks5h", "SOCKS5"])
+    func everySocksScheme_isASocksProxy(_ scheme: String) throws {
+        let proxy = try proxy("http://example.com", ["http_proxy": "\(scheme)://proxy.example:1"])
+
+        #expect(proxy?.connectionProtocol == .socks)
+    }
+
+    @Test
+    func anIPv6Proxy_keepsItsAddressWithoutBrackets() throws {
+        let proxy = try proxy("http://example.com", ["http_proxy": "http://[::1]:3128"])
+
+        #expect(proxy?.host == "::1")
+        #expect(proxy?.port == 3_128)
+    }
+
+    // MARK: - Credentials as written
+
+    /// `URL(string:)` re-encodes the whole password when it holds a raw `:`, so the `%41` was read
+    /// back as `%2541` and decoded once to `%41`. curl, and `CURLTask` with `-x`, read `a:bA`.
+    @Test(arguments: [
+        ("http://user:a:b%41@proxy.example:3128", "user", "a:bA"),
+        ("http://user:a:b@proxy.example:3128", "user", "a:b"),
+        ("http://us%40er:p%40ss:w@proxy.example:3128", "us@er", "p@ss:w"),
+        ("http://user:50%25 off [a]@proxy.example:3128", "user", "50% off [a]"),
+    ])
+    func anHTTPProxy_decodesThePasswordOnceWhateverItContains(
+        _ value: String,
+        _ user: String,
+        _ password: String
+    ) throws {
+        let proxy = try proxy("http://example.com", ["http_proxy": value])
+
+        #expect(proxy?.host == "proxy.example")
+        #expect(proxy?.authorization == .basic(username: user, password: password))
+    }
+
+    @Test
+    func aSocksProxy_decodesThePasswordOnceWhateverItContains() throws {
+        let proxy = try proxy("http://example.com", ["http_proxy": "socks5://user:a:b%41@proxy.example"])
+
+        #expect(proxy?.authorization == .socks(username: "user", password: "a:bA"))
+    }
+
+    @Test
+    func theUserInfoEndsAtTheLastAtSign() throws {
+        let proxy = try proxy("http://example.com", ["http_proxy": "http://user:p@ss@proxy.example:3128"])
+
+        #expect(proxy?.host == "proxy.example")
+        #expect(proxy?.authorization == .basic(username: "user", password: "p@ss"))
     }
 
     // MARK: - no_proxy
@@ -322,8 +420,8 @@ struct InternalsSystemProxyResolverEnvironmentTests {
         let records = EnvironmentLogRecords()
         let url = try #require(URL(string: "http://example.com"))
 
-        let proxy = await Logger.withTestHandler(recorded: records.append) { logger in
-            Internals.SystemProxyResolver.proxy(forURL: url, environment: ["http_proxy": value], logger: logger)
+        let proxy = try await Logger.withTestHandler(recorded: records.append) { logger in
+            try Internals.SystemProxyResolver.proxy(forURL: url, environment: ["http_proxy": value], logger: logger)
         }
 
         #expect(proxy?.host == "h")
@@ -346,8 +444,8 @@ struct InternalsSystemProxyResolverEnvironmentTests {
         let records = EnvironmentLogRecords()
         let url = try #require(URL(string: "http://example.com"))
 
-        await Logger.withTestHandler(recorded: records.append) { logger in
-            _ = Internals.SystemProxyResolver.proxy(
+        try await Logger.withTestHandler(recorded: records.append) { logger in
+            _ = try Internals.SystemProxyResolver.proxy(
                 forURL: url,
                 environment: ["http_proxy": "http://us%40er:p%40ss@h"],
                 logger: logger

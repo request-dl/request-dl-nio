@@ -24,6 +24,13 @@ import RequestDLInternals
 /// TLS stack used here does not read the system keychain, so trusting the authority on the device
 /// is not enough on its own: point ``TrustRoots`` at the proxy's certificate as well.
 ///
+/// > Important: On the platforms that read the `http_proxy` family of environment variables
+/// (everything but Apple's), the proxy URL's scheme must be `http` or a SOCKS one (`socks`,
+/// `socks4`, `socks4a`, `socks5`, `socks5h`); the user name and the password in it are
+/// percent-decoded once, as curl does. An `https://` proxy, or any other scheme, fails the
+/// request instead of being spoken to in plaintext, with its `CONNECT` request and credentials
+/// unencrypted, or being skipped. Name a proxy that speaks `http`, or declare a ``Proxy``.
+///
 /// > Note: An explicit ``Proxy`` takes precedence. Declaring both leaves the explicit one in
 /// effect.
 ///

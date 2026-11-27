@@ -439,11 +439,18 @@ enum CURLCommandParser {
         return authorization
     }
 
-    /// Parses `[scheme://][user[:password]@]host[:port]` (curl's `-x`/`--proxy` argument) into
-    /// an `Internals.Proxy`. `socks`/`socks4`/`socks4a`/`socks5`/`socks5h` schemes all map to
-    /// `.socks`, since `Internals.Proxy.ConnectionProtocol` doesn't distinguish SOCKS versions.
-    /// Defaults to `.http` when no scheme is given, and to port 1080 when no port is given,
-    /// matching curl's own defaults.
+    /// Parses `[scheme://][user[:password]@]host[:port][/path]` (curl's `-x`/`--proxy` argument)
+    /// into an `Internals.Proxy`, through ``Internals/Proxy/Locator``, the same reader the
+    /// environment variables go through. `socks`/`socks4`/`socks4a`/`socks5`/`socks5h` schemes all
+    /// map to `.socks`, since `Internals.Proxy.ConnectionProtocol` doesn't distinguish SOCKS
+    /// versions. Defaults to `.http` when no scheme is given, and to port 1080 when no port is
+    /// given, matching curl's own defaults.
+    ///
+    /// Any other scheme is refused, `https://` included: curl opens TLS to such a proxy, and this
+    /// package would send `CONNECT` and the credentials to it in plaintext.
+    ///
+    /// A path after the host is dropped, as curl does (`http://proxy:8080/`), and an IPv6 host is
+    /// written in brackets (`http://[::1]:8080`).
     ///
     /// The user name and the password of a proxy are percent-decoded, as curl does for the
     /// credentials in a proxy URL (`socks5://us%40er:p%3Ass@host`, `http://us%40er:p%3Ass@host`),
@@ -451,48 +458,22 @@ enum CURLCommandParser {
     /// Credentials that do not decode (`%zz`, bytes that are not UTF-8) are an error.
     ///
     /// Every error names `flag` (the one the user typed) and never `value`, which can hold the
-    /// credentials.
+    /// credentials. The one exception is the scheme of a refused proxy, which is no secret.
     private static func makeProxy(_ value: String, flag: String) throws -> Internals.Proxy {
-        var remainder = Substring(value)
-        var connectionProtocol: Internals.Proxy.ConnectionProtocol = .http
+        guard let locator = Internals.Proxy.Locator(value) else {
+            throw CURLParsingError(.malformedArgument, token: flag)
+        }
 
-        // Neither `range(of:)` (Foundation, unavailable under `FoundationEssentials`/Linux) nor
-        // `firstRange(of:)` (stdlib, but gated to macOS 13/iOS 16, newer than this package's
-        // macOS 12/iOS 15 minimum; see `URLOverrideEndpoint.init?(baseURL:)` for the same
-        // constraint) is used here. A scheme, when present, is always at the very start, so the
-        // first `:` followed by `//` is unambiguous: an earlier `:` inside `user:pass@host:port`
-        // (no scheme) is never followed by `//`, so `hasPrefix("//")` alone tells the two apart.
-        if let colonIndex = remainder.firstIndex(of: ":"),
-            remainder[remainder.index(after: colonIndex)...].hasPrefix("//")
-        {
-            connectionProtocol =
-                remainder[remainder.startIndex..<colonIndex]
-                    .lowercased()
-                    .hasPrefix("socks") ? .socks : .http
-
-            remainder = remainder[remainder.index(colonIndex, offsetBy: 3)...]
+        guard let connectionProtocol = locator.connection else {
+            throw CURLParsingError(.unsupportedFlag, token: "\(flag) \(locator.scheme ?? "")://")
         }
 
         var authorization: Internals.Proxy.Authorization?
 
-        if let atIndex = remainder.lastIndex(of: "@") {
-            let credentials = remainder[remainder.startIndex..<atIndex]
-            remainder = remainder[remainder.index(after: atIndex)...]
-
-            let username: String
-            let password: String
-
-            if let colonIndex = credentials.firstIndex(of: ":") {
-                username = String(credentials[credentials.startIndex..<colonIndex])
-                password = String(credentials[credentials.index(after: colonIndex)...])
-            } else {
-                username = String(credentials)
-                password = ""
-            }
-
+        if let username = locator.encodedUsername {
             guard
                 let decodedUsername = username.removingPercentEscapes,
-                let decodedPassword = password.removingPercentEscapes
+                let decodedPassword = (locator.encodedPassword ?? "").removingPercentEscapes
             else {
                 throw CURLParsingError(.malformedArgument, token: flag)
             }
@@ -505,29 +486,9 @@ enum CURLCommandParser {
             )
         }
 
-        guard !remainder.isEmpty else {
-            throw CURLParsingError(.malformedArgument, token: flag)
-        }
-
-        guard
-            let colonIndex = remainder.lastIndex(of: ":"),
-            let port = Int(remainder[remainder.index(after: colonIndex)...])
-        else {
-            return Internals.Proxy(
-                host: String(remainder),
-                port: 1080,
-                connection: connectionProtocol,
-                authorization: authorization
-            )
-        }
-
-        guard (0...65_535).contains(port) else {
-            throw CURLParsingError(.malformedArgument, token: flag)
-        }
-
         return Internals.Proxy(
-            host: String(remainder[remainder.startIndex..<colonIndex]),
-            port: port,
+            host: locator.host,
+            port: locator.port ?? 1080,
             connection: connectionProtocol,
             authorization: authorization
         )

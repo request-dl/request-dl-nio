@@ -8,7 +8,6 @@ import Logging
 import FoundationEssentials
 #else
 import struct Foundation.URL
-import struct Foundation.URLComponents
 #endif
 
 extension Internals.SystemProxyResolver {
@@ -26,10 +25,18 @@ extension Internals.SystemProxyResolver {
     ///   the proxy for the server's own outgoing connections.
     /// - `no_proxy` entries are names, suffixes, `host:port`, `*`, and address ranges in CIDR
     ///   notation.
+    /// - The proxy's scheme is `http`, or one of `socks`, `socks4`, `socks4a`, `socks5` and
+    ///   `socks5h`. Any other, `https` included, throws ``Internals/UnsupportedProxySchemeError``:
+    ///   the connection to the proxy is plaintext here, so an `https` proxy would get its
+    ///   `CONNECT` request and its credentials unencrypted.
     ///
     /// SOCKS credentials that RFC 1929 cannot carry are dropped and reported through `logger`, see
     /// ``Internals/Proxy/droppingUnusableSOCKSCredentials(logger:)``.
-    static func proxy(forURL url: URL, environment: [String: String], logger: Logger? = nil) -> Internals.Proxy? {
+    static func proxy(
+        forURL url: URL,
+        environment: [String: String],
+        logger: Logger? = nil
+    ) throws -> Internals.Proxy? {
         guard let host = url.host else {
             return nil
         }
@@ -53,17 +60,18 @@ extension Internals.SystemProxyResolver {
         }
 
         guard
-            let value = names.lazy.compactMap({ environment[$0] }).first,
-            let proxy = URL(string: value),
-            let proxyHost = proxy.host
+            let (variable, value) = names.lazy.compactMap({ name in environment[name].map { (name, $0) } }).first,
+            let locator = Internals.Proxy.Locator(value),
+            let proxyScheme = locator.scheme
         else {
             return nil
         }
 
-        let connection: Internals.Proxy.ConnectionProtocol =
-            proxy.scheme?.lowercased().hasPrefix("socks") == true ? .socks : .http
+        guard let connection = locator.connection else {
+            throw Internals.UnsupportedProxySchemeError(variable: variable, scheme: proxyScheme)
+        }
 
-        let authorization = credentials(of: proxy, connection: connection, logger: logger).map {
+        let authorization = credentials(of: locator, connection: connection, logger: logger).map {
             switch connection {
             case .http:
                 return Internals.Proxy.Authorization.basic(username: $0.username, password: $0.password)
@@ -73,8 +81,8 @@ extension Internals.SystemProxyResolver {
         }
 
         return .init(
-            host: proxyHost,
-            port: proxy.port ?? (connection == .socks ? 1080 : 8080),
+            host: locator.host,
+            port: locator.port ?? (connection == .socks ? 1080 : 8080),
             connection: connection,
             authorization: authorization
         )
@@ -92,22 +100,20 @@ extension Internals.SystemProxyResolver {
     /// the user never configured. The credentials are dropped as a whole and reported through
     /// `logger`, like the ones RFC 1929 cannot carry.
     ///
-    /// Read from the percent-encoded components and decoded here: `URL.password` is not decoded
-    /// the same way on every platform, and a `@` or `:` in a credential can only be written
-    /// encoded.
+    /// Read from the text as it was written (see ``Internals/Proxy/Locator``) and decoded here,
+    /// once: `URL(string:)` re-encodes a whole component when it holds a character it does not
+    /// accept, a raw `:` in the password for one, and that would leave the `%XX` escapes of the
+    /// same password undecoded.
     private static func credentials(
-        of proxy: URL,
+        of locator: Internals.Proxy.Locator,
         connection: Internals.Proxy.ConnectionProtocol,
         logger: Logger?
     ) -> (username: String, password: String)? {
-        guard
-            let components = URLComponents(url: proxy, resolvingAgainstBaseURL: false),
-            let encodedUsername = components.percentEncodedUser
-        else {
+        guard let encodedUsername = locator.encodedUsername else {
             return nil
         }
 
-        let encodedPassword = components.percentEncodedPassword ?? ""
+        let encodedPassword = locator.encodedPassword ?? ""
 
         guard
             let username = encodedUsername.removingPercentEscapes,

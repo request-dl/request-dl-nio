@@ -391,12 +391,15 @@ extension Internals.SystemProxyResolver {
     /// only cover problem 2, so porting either here still leaves problem 1 completely unsolved.
     ///
     /// For the same reasons there is no PAC script to fail here, so `pac` has nothing to decide.
+    ///
+    /// - Throws: ``Internals/UnsupportedProxySchemeError`` when the variable names a proxy with a
+    /// scheme that is not supported, `https` included.
     private static func resolve(
         _ url: URL,
         pac: PACOptions,
         logger: Logger?
     ) async throws -> Internals.Proxy? {
-        proxy(forURL: url, environment: ProcessInfo.processInfo.environment, logger: logger)
+        try proxy(forURL: url, environment: ProcessInfo.processInfo.environment, logger: logger)
     }
 }
 
