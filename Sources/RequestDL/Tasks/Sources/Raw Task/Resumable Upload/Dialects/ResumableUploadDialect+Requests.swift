@@ -52,6 +52,9 @@ extension RequestConfiguration {
     /// When `url` is not on the origin of this request, which only happens when the server chose
     /// it, the headers that identify the caller stay behind too, unless the caller asked for them
     /// to be forwarded (`Host` stays behind regardless, see ``headersNeverSentToAnotherOrigin``).
+    /// So do the headers the caller marked `hiddenOnRedirect(_:)`, which the caller asked for
+    /// never to follow the server to another origin: forwarding the credentials does not undo
+    /// that. A request to the origin of this one is not a redirect, so those are kept there.
     ///
     /// `url` is kept exactly as it is, to the last character: a server that answers with
     /// `/files/abc/` has a resource at that URL, and not at `/files/abc`.
@@ -74,9 +77,9 @@ extension RequestConfiguration {
         if Self.isSameOrigin(self.url, url) {
             leftBehind = []
         } else if forwardsCredentialsToOtherOrigins {
-            leftBehind = Self.headersNeverSentToAnotherOrigin
+            leftBehind = Self.headersNeverSentToAnotherOrigin.union(headersHiddenAtOtherOrigins)
         } else {
-            leftBehind = Self.headersLeftBehindAtAnotherOrigin
+            leftBehind = Self.headersLeftBehindAtAnotherOrigin.union(headersHiddenAtOtherOrigins)
         }
 
         for name in headers.names {

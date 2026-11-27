@@ -45,6 +45,11 @@ extension Property {
     /// executor, with a ``RedirectStrategy`` included, which is handed the request already without
     /// the header and cannot add it back for a redirect that must not carry it.
     ///
+    /// A resumable upload (``RequestTask/resumingUploads(_:maximumAttemptsWithoutProgress:delay:onCancellation:forwardsCredentialsToOtherOrigins:)``)
+    /// puts the header in the same position: the requests that go to an upload the server placed on
+    /// another origin leave it behind, whichever the scope, even when the credentials are forwarded.
+    /// The ones to the origin of the request are not redirects, and keep it.
+    ///
     /// There are two exceptions. A ``BackgroundDownloadTask`` refuses a request with a marked
     /// header (``BackgroundDownloadUnsupportedConfigurationError``), since the system follows the
     /// redirects of a background download on its own and the header would reach whichever host

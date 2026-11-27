@@ -148,6 +148,12 @@ public struct RequestConfiguration: Sendable {
     /// from `forwardsCredentialsToOtherOrigins`, never by a node.
     var forwardsCredentialsToOtherOrigins = false
 
+    /// The lowercased names of the headers the caller marked `hiddenOnRedirect(_:)`, whichever
+    /// scope, for the requests of a resumable upload that go to another origin than this one. A
+    /// redirect to another origin removes them, and so does the server sending the upload there.
+    /// Set by the upload itself, from the session's configuration, never by a node.
+    var headersHiddenAtOtherOrigins: Set<String> = []
+
     /// A URL that is ``url`` exactly as it is, with none of the trimming and joining that builds
     /// it from ``baseURL``, ``pathComponents`` and ``queries``. Only a resumable upload sets it,
     /// for the URL a server gave it, where a trailing slash is part of the resource's name.

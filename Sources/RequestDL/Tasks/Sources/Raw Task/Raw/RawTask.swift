@@ -131,7 +131,13 @@ struct RawTask<Content: Property>: RequestTask {
         // An upload that asked to be resumable is sent by a client that does that on top of the
         // one picked for the executor, so every executor gets it the same way.
         let client: any RequestExecutingClient =
-            environment.resumableUploadSetup.map { ResumableUploadClient(base: resolvedClient, setup: $0) }
+            environment.resumableUploadSetup.map {
+                ResumableUploadClient(
+                    base: resolvedClient,
+                    setup: $0,
+                    redirectHiddenHeaders: resolved.session.configuration.redirectHiddenHeaders
+                )
+            }
             ?? resolvedClient
 
         warnIfConnectTimeoutIsIgnored(

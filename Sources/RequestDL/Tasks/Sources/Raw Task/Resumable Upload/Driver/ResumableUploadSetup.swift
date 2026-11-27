@@ -140,7 +140,9 @@ extension RequestTask {
     ///   moved from `https` to `http` or to a scheme that is not `http`. Pass `true` when the
     ///   uploads of a server you trust are served from another origin that expects the same
     ///   credentials. An explicit `Host` stays behind either way: it names the virtual host of the
-    ///   origin the request was written for.
+    ///   origin the request was written for. So do the headers marked with
+    ///   ``Property/hiddenOnRedirect(_:)``, whichever the scope: a redirect to another origin removes
+    ///   them, and so does the server sending the upload there, whatever this says.
     /// - Returns: A task that produces this task's actual result, exactly as ``result()`` would.
     ///
     /// - Important: Only a request with a body is an upload. A body that is compressed as it is

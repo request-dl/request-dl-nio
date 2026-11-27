@@ -1066,6 +1066,107 @@ struct ResumableUploadExecutionStubTests {
         #expect(sent.map(\.complete) == ["?1", "?1"])
     }
 
+    // MARK: - Headers the caller marked not to follow a redirect
+
+    @Test(arguments: [false, true], [false, true])
+    func anUploadTheServerPutsOnAnotherOrigin_leavesBehindWhatTheCallerMarkedNotToFollowARedirect(
+        _ forwards: Bool,
+        _ anyRedirect: Bool
+    ) async throws {
+        // Given: a key that must not follow the server to another origin, whichever the scope.
+        var hidden = Internals.RedirectHiddenHeaders()
+        hidden.insert(name: "X-Api-Key", onAnyRedirect: anyRedirect)
+
+        let sent = LockedValueBox<[String: [String: String]]>([:])
+        let patches = LockedValueBox(0)
+
+        let execution = try await Self.execution(
+            forwardsCredentialsToOtherOrigins: forwards,
+            headers: [("X-Api-Key", "secret"), ("X-Plain", "kept")],
+            redirectHiddenHeaders: hidden,
+            client: ScriptedClient { configuration in
+                let method = configuration.method ?? ""
+
+                sent.withLockedValue {
+                    $0[method, default: [:]]["key"] = configuration.headers.first(name: "X-Api-Key") ?? "absent"
+                    $0[method, default: [:]]["plain"] = configuration.headers.first(name: "X-Plain") ?? "absent"
+                    $0[method, default: [:]]["authorization"] =
+                        configuration.headers.first(name: "Authorization") ?? "absent"
+                }
+
+                switch method {
+                case "PATCH":
+                    let count = patches.withLockedValue { value -> Int in
+                        value += 1
+                        return value
+                    }
+
+                    return await Self.sessionTask(head: Self.head(status: count == 1 ? 503 : 200))
+                case "HEAD":
+                    return await Self.sessionTask(
+                        head: Self.head(status: 204, headers: [("Upload-Offset", "0"), ("Upload-Length", "1000")])
+                    )
+                default:
+                    return await Self.sessionTask(
+                        head: Self.head(status: 201, headers: [("Location", "https://uploads.example.net/u/1")])
+                    )
+                }
+            }
+        )
+
+        // When
+        execution.start()
+        _ = try await Self.response(of: execution)
+
+        // Then: the creation went to the origin the caller named, so it has the key. Nothing that
+        // went to the other one does, though the credentials do when the caller asked.
+        let requests = sent.withLockedValue { $0 }
+
+        #expect(requests["PUT"]?["key"] == "secret")
+
+        for method in ["HEAD", "PATCH"] {
+            #expect(requests[method]?["key"] == "absent")
+            #expect(requests[method]?["plain"] == "kept")
+            #expect(requests[method]?["authorization"] == (forwards ? "Bearer token" : "absent"))
+        }
+    }
+
+    @Test
+    func anUploadOnTheOriginOfTheRequest_keepsWhatTheCallerMarkedNotToFollowARedirect() async throws {
+        // Given: the upload is on the same origin, which is not a redirect to another one.
+        var hidden = Internals.RedirectHiddenHeaders()
+        hidden.insert(name: "X-Api-Key", onAnyRedirect: false)
+        hidden.insert(name: "X-Other-Key", onAnyRedirect: true)
+
+        let sent = LockedValueBox<[String?]>([])
+
+        let execution = try await Self.execution(
+            headers: [("X-Api-Key", "secret"), ("X-Other-Key", "secret")],
+            redirectHiddenHeaders: hidden,
+            client: ScriptedClient { configuration in
+                if configuration.method == "PATCH" {
+                    sent.withLockedValue {
+                        $0 = [
+                            configuration.headers.first(name: "X-Api-Key"),
+                            configuration.headers.first(name: "X-Other-Key"),
+                        ]
+                    }
+
+                    return await Self.sessionTask(head: Self.head(status: 200))
+                }
+
+                return await Self.sessionTask(head: Self.head(status: 201, headers: [("Location", "/uploads/1")]))
+            }
+        )
+
+        // When
+        execution.start()
+        _ = try await Self.response(of: execution)
+
+        // Then
+        #expect(sent.withLockedValue { $0 } == ["secret", "secret"])
+    }
+
     // MARK: - The client
 
     @Test
@@ -1297,6 +1398,8 @@ struct ResumableUploadExecutionStubTests {
         forwardsCredentialsToOtherOrigins: Bool = false,
         delay: UInt64 = 1_000_000,
         sleep: (@Sendable (UInt64) async throws -> Void)? = nil,
+        headers: [(String, String)] = [],
+        redirectHiddenHeaders: Internals.RedirectHiddenHeaders = .init(),
         client: ScriptedClient
     ) async throws -> ResumableUploadExecution {
         var request = RequestConfiguration()
@@ -1304,6 +1407,10 @@ struct ResumableUploadExecutionStubTests {
         request.pathComponents = ["files"]
         request.method = "PUT"
         request.headers.set(name: "Authorization", value: "Bearer token")
+
+        for (name, value) in headers {
+            request.headers.set(name: name, value: value)
+        }
 
         let source = try await ResumableUploadSource(
             RequestBody(buffers: [Internals.DataBuffer(Data(repeating: 1, count: 1_000))])
@@ -1322,7 +1429,8 @@ struct ResumableUploadExecutionStubTests {
             source: source,
             decompression: .disabled,
             logger: nil,
-            control: nil
+            control: nil,
+            redirectHiddenHeaders: redirectHiddenHeaders
         )
     }
 }

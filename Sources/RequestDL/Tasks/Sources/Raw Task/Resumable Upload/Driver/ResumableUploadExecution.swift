@@ -158,12 +158,15 @@ final class ResumableUploadExecution: @unchecked Sendable {
         source: ResumableUploadSource,
         decompression: Internals.Decompression,
         logger: Internals.TaskLogger?,
-        control: Internals.TransferControl?
+        control: Internals.TransferControl?,
+        redirectHiddenHeaders: Internals.RedirectHiddenHeaders = .init()
     ) async {
         self.client = client
         self.setup = setup
         var request = request
         request.forwardsCredentialsToOtherOrigins = setup.forwardsCredentialsToOtherOrigins
+        request.headersHiddenAtOtherOrigins =
+            redirectHiddenHeaders.otherOrigins.union(redirectHiddenHeaders.anyRedirect)
 
         self.request = request
         self.source = source
