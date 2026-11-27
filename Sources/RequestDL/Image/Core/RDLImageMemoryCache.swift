@@ -59,6 +59,9 @@ final class RDLImageMemoryCache: @unchecked Sendable {
 
     /// How long an entry is good for, in seconds, from when it was written. `nil` (or
     /// `.infinity`) for as long as it stays in memory. Applies to the entries already there.
+    ///
+    /// A negative value is the same as `0`: every entry is a miss. So is `nan`, which compares as
+    /// neither older nor younger than anything and would otherwise never expire.
     var timeToLive: TimeInterval? {
         get {
             lock.lock()
@@ -68,7 +71,7 @@ final class RDLImageMemoryCache: @unchecked Sendable {
         set {
             lock.lock()
             defer { lock.unlock() }
-            _timeToLive = newValue
+            _timeToLive = newValue.map { $0.isNaN ? 0 : $0 }
         }
     }
 

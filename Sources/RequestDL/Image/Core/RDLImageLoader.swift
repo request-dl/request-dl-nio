@@ -93,8 +93,13 @@ public actor RDLImageLoader {
     ///
     /// It is what bounds how old an image shown without a request can be, so it is short: an
     /// image that changes behind the same URL is seen again within this time. `0` makes every
-    /// image a miss. To force the request for one call, see `refreshing` in `setImage(with:)`, or
-    /// call ``removeCachedImage(url:)`` first.
+    /// image a miss, and so does a negative value or `.nan`. To force the request for one call, see
+    /// `refreshing` in `setImage(with:)`, or call ``removeCachedImage(url:)`` first.
+    ///
+    /// This time does not look at the response's `Cache-Control`: an image loaded by URL is
+    /// kept, and served without a request, for as long as this says even when the server sent
+    /// `no-store` or `no-cache`. For images that must not be held (a QR code, a live thumbnail),
+    /// set this to `0`, or turn the memory cache off with ``memoryCacheLimit``.
     public nonisolated var memoryCacheTimeToLive: TimeInterval? {
         get { memoryCache.timeToLive }
         set { memoryCache.timeToLive = newValue }

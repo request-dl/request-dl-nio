@@ -858,6 +858,26 @@ struct RDLImageLoaderTests {
         #expect(cache.image(for: "a", origin: .task) == nil)
     }
 
+    /// `nan` is neither before nor after any time, so as it came it never expired: the opposite
+    /// of what a value that is not a duration could mean. Like a negative one, it is a miss.
+    @Test(arguments: [TimeInterval.nan, -1, -TimeInterval.infinity] as [TimeInterval])
+    func timeToLive_whenItIsNotADuration_makesEveryImageAMiss(timeToLive: TimeInterval) throws {
+        let clock = LockedValueBox(Date(timeIntervalSince1970: 1_000))
+        let cache = RDLImageMemoryCache(limit: 1_024, timeToLive: timeToLive) { clock.withLockedValue { $0 } }
+        let image = try makeImage()
+
+        cache.insert(image, for: "a", origin: .task)
+        #expect(cache.image(for: "a") == nil)
+
+        cache.timeToLive = 10
+        cache.insert(image, for: "a", origin: .task)
+        #expect(cache.image(for: "a") === image)
+
+        cache.timeToLive = .nan
+        #expect(cache.image(for: "a") == nil)
+        #expect(cache.timeToLive == 0)
+    }
+
     @Test(arguments: [nil, TimeInterval.infinity] as [TimeInterval?])
     func timeToLive_neverExpiresWithoutOne(timeToLive: TimeInterval?) throws {
         let clock = LockedValueBox(Date(timeIntervalSince1970: 1_000))
