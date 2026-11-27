@@ -20,6 +20,24 @@ import struct Foundation.Data
 /// never read or written, so `nonisolated(unsafe)` is safe.
 private nonisolated(unsafe) var rdlLoadTaskKey: UInt8 = 0
 
+/// Same pattern, for the image from memory that `setImage(id:task:)` put on the view and the
+/// request has not confirmed yet.
+private nonisolated(unsafe) var rdlUnconfirmedImageKey: UInt8 = 0
+
+/// An image from memory shown while its request runs, and what the view showed before it. Kept
+/// on the view so that a second `setImage` call, which cancels that request, does not take the
+/// copy for what the view was showing.
+private final class RDLUnconfirmedImage {
+
+    let image: NSImage
+    let before: NSImage?
+
+    init(image: NSImage, before: NSImage?) {
+        self.image = image
+        self.before = before
+    }
+}
+
 extension NSImageView: RDLCompatible {}
 
 /// `@MainActor`-isolated because `NSImageView.image` is: setting it synchronously from
@@ -37,6 +55,13 @@ extension RDLWrapper where Base: NSImageView {
     private var loadTask: Task<Void, Never>? {
         get { objc_getAssociatedObject(base, &rdlLoadTaskKey) as? Task<Void, Never> }
         nonmutating set { objc_setAssociatedObject(base, &rdlLoadTaskKey, newValue, .OBJC_ASSOCIATION_RETAIN) }
+    }
+
+    /// The image from memory that the in-flight `setImage(id:task:)` has put on the view and not
+    /// confirmed yet.
+    private var unconfirmedImage: RDLUnconfirmedImage? {
+        get { objc_getAssociatedObject(base, &rdlUnconfirmedImageKey) as? RDLUnconfirmedImage }
+        nonmutating set { objc_setAssociatedObject(base, &rdlUnconfirmedImageKey, newValue, .OBJC_ASSOCIATION_RETAIN) }
     }
 
     ///
@@ -92,6 +117,7 @@ extension RDLWrapper where Base: NSImageView {
         completion: (@Sendable (Result<NSImage, Error>) -> Void)? = nil
     ) {
         cancel()
+        unconfirmedImage = nil
 
         // An image this loader already loaded is shown at once, in place of the placeholder or of
         // an empty view, and for a URL that is the whole answer: there is no request. Asking to
@@ -172,7 +198,21 @@ extension RDLWrapper where Base: NSImageView {
         // What the view shows while the load runs when the loader has nothing for `id`. Keeping the
         // current image only means something when there is one: an empty view has nothing to keep
         // and shows the placeholder, which is what the parameter's name promises.
-        let before = base.image
+        //
+        // When the view still shows a copy that an earlier call put there and its request has not
+        // confirmed (this call is cancelling that request), what the view showed is what that call
+        // saw, not the copy: the request that follows may fail, and the copy is the image of
+        // another account.
+        let before: NSImage?
+
+        if let unconfirmed = unconfirmedImage, unconfirmed.image === base.image {
+            before = unconfirmed.before
+        } else {
+            before = base.image
+        }
+
+        unconfirmedImage = nil
+
         let fallback = !keepsCurrentImageWhileLoading || before == nil ? placeholder : before
 
         // An image this loader already loaded is shown at once, in place of the placeholder or of
@@ -184,7 +224,8 @@ extension RDLWrapper where Base: NSImageView {
 
         if let cached = loader.cachedImage(id: id) {
             imageView.image = cached
-            restore = { imageView.image = fallback }
+            unconfirmedImage = RDLUnconfirmedImage(image: cached, before: before)
+            restore = { [weak imageView] in imageView?.image = fallback }
         } else {
             imageView.image = fallback
             restore = nil
@@ -203,14 +244,15 @@ extension RDLWrapper where Base: NSImageView {
         restoringOnFailure restore: (@MainActor () -> Void)?,
         completion: (@Sendable (Result<NSImage, Error>) -> Void)?
     ) {
-        let imageView = base
-
-        loadTask = Task { @MainActor in
+        // Weak: a view that leaves the screen while its image loads is not kept alive by the load,
+        // and the task only has an image to set while there is a view to set it on.
+        loadTask = Task { @MainActor [weak imageView = base] in
             do {
                 let image = try await load()
                 try Task.checkCancellation()
 
-                imageView.image = image
+                imageView?.image = image
+                imageView?.rdl.unconfirmedImage = nil
                 completion?(.success(image))
             } catch is CancellationError {
                 // A later `setImage`/`cancel()` call already replaced this load.
@@ -220,6 +262,7 @@ extension RDLWrapper where Base: NSImageView {
                 }
 
                 restore?()
+                imageView?.rdl.unconfirmedImage = nil
                 completion?(.failure(error))
             }
         }

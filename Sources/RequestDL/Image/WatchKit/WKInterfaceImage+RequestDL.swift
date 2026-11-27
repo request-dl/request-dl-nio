@@ -174,7 +174,7 @@ extension RDLWrapper where Base: WKInterfaceImage {
 
         if let cached = loader.cachedImage(id: id) {
             interfaceImage.setImage(cached)
-            restore = { interfaceImage.setImage(placeholder) }
+            restore = { [weak interfaceImage] in interfaceImage?.setImage(placeholder) }
         } else {
             if !keepsCurrentImageWhileLoading {
                 interfaceImage.setImage(placeholder)
@@ -196,14 +196,14 @@ extension RDLWrapper where Base: WKInterfaceImage {
         restoringOnFailure restore: (@MainActor () -> Void)?,
         completion: (@Sendable (Result<UIImage, Error>) -> Void)?
     ) {
-        let interfaceImage = base
-
-        loadTask = Task { @MainActor in
+        // Weak: an interface image that goes away while its image loads is not kept alive by the
+        // load, and the task only has an image to set while there is one to set it on.
+        loadTask = Task { @MainActor [weak interfaceImage = base] in
             do {
                 let image = try await load()
                 try Task.checkCancellation()
 
-                interfaceImage.setImage(image)
+                interfaceImage?.setImage(image)
                 completion?(.success(image))
             } catch is CancellationError {
                 // A later `setImage`/`cancel()` call already replaced this load.
