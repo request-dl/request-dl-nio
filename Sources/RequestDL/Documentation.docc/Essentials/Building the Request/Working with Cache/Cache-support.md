@@ -96,7 +96,7 @@ This is not what URLSession's `.returnCacheDataElseLoad` does, which serves a st
 
 > Important: A response that has an `ETag` and no `max-age`, `Expires` or `Last-Modified` has no freshness, so every ``RequestDL/CacheStrategy/returnCachedDataElseLoad`` request for it asks the server, and costs a `304` and no body when it has not changed. Releases before 4.6 treated such a response as fresh for ever and never asked; 4.6 asks, and the body is no longer downloaded again.
 
-A `304` that says `no-store` is used for the request that asked and the stored response is removed. A `304` that is not about the stored response (it came from the target of a redirect, which got the conditions too, or it names another `ETag`) is not given the stored response: the request is made again without conditions, and what it answers is the response.
+A `304` that says `no-store` is used for the request that asked and the stored response is removed. A `304` that is not about the stored response (it came from the target of a redirect, which got the conditions too, or it names another `ETag`) is not given the stored response: the request is made again without conditions, and what it answers is the response. That request is the same execution going on: its read timeout, the states a monitor is told, its progress and its transactions are those of the request, and it goes out with the headers the first one had, `Cookie` included as it was before the `304` arrived. A `304` from the target of a redirect also removes the stored response, which that URL no longer answers with, so the next request is a plain one.
 
 ### How a response is revalidated
 
