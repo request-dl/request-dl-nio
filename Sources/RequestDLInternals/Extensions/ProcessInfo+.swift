@@ -41,6 +41,11 @@ extension ProcessInfo {
     }
 
     /// A `User-Agent` in the `product/version` shape RFC 9110 describes.
+    ///
+    /// Without a version of the application (there is none off Apple's platforms, nor in a command
+    /// line tool with no bundle) the product is alone, `app Linux/6.8.0`: the version is optional in
+    /// the grammar (`product = token ["/" product-version]`), and a made up `1.0.0` would tell a
+    /// server something that is not true of the application.
     package var userAgent: String {
         let version = operatingSystemVersion
 
@@ -49,7 +54,9 @@ extension ProcessInfo {
         // and less checkable of the two anyway.
         let systemVersion = "\(version.majorVersion).\(version.minorVersion).\(version.patchVersion)"
 
-        return "\(applicationIdentifier)/\(applicationVersion ?? "1.0.0") \(Self.systemName)/\(systemVersion)"
+        let product = applicationVersion.map { "\(applicationIdentifier)/\($0)" } ?? applicationIdentifier
+
+        return "\(product) \(Self.systemName)/\(systemVersion)"
     }
 
     /// The operating system, not the machine.

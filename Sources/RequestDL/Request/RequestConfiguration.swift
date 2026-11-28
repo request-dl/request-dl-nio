@@ -5,6 +5,12 @@
 import RequestDLInternals
 import Tracing
 
+#if canImport(FoundationEssentials)
+import FoundationEssentials
+#else
+import class Foundation.ProcessInfo
+#endif
+
 #if canImport(NIOCore)
 import AsyncHTTPClient
 import NIOCore
@@ -200,6 +206,24 @@ public struct RequestConfiguration: Sendable {
         headers.remove(name: "User-Agent")
         hasDefaultUserAgent = false
     }
+
+    /// RequestDL's default `User-Agent` (what ``UserAgentHeader/init()`` writes), when the request
+    /// has none.
+    ///
+    /// For `.nio` and `.nioTransportServices`, which write no `User-Agent` of their own and are
+    /// refused by servers that want one (the GitHub API answers `403`), where `.urlSession` sends
+    /// the system's. A request that already has one keeps it, whatever it is, and so does an
+    /// explicit ``UserAgentHeader/init()``, which is that same value.
+    mutating func addDefaultUserAgentIfMissing() {
+        guard !headers.contains(name: "User-Agent") else {
+            return
+        }
+
+        headers.set(name: "User-Agent", value: Self.defaultUserAgent)
+    }
+
+    /// Computed once: none of its inputs change while the process is running.
+    private static let defaultUserAgent = ProcessInfo.processInfo.userAgent
 
     #if canImport(NIOCore)
     /// - Parameter eventLoop: Hosts the task that streams the body, when there is one. See

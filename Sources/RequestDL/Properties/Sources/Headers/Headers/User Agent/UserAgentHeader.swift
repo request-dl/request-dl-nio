@@ -20,14 +20,14 @@ import class Foundation.ProcessInfo
 /// UserAgentHeader("CustomAgent")
 /// ```
 ///
-/// A request that does not add this header is sent with none by `.nio` and `.nioTransportServices`,
-/// and with the system's own (`app/version CFNetwork/… Darwin/…`) by `.urlSession`. Some servers
-/// refuse a request with no `User-Agent` (the GitHub API answers `403`), so add it where the same
-/// code runs on Linux, where `.nio` is the only executor.
+/// A request with no `User-Agent` is sent with this default by `.nio` and `.nioTransportServices`,
+/// which write none of their own, so adding ``RequestDL/UserAgentHeader/init()`` changes nothing
+/// there. A `User-Agent` of your own, from ``RequestDL/UserAgentHeader/init(_:)``, is sent as
+/// written on every executor.
 ///
-/// > Note: On `.urlSession` the value of the empty initializer ``RequestDL/UserAgentHeader/init()``
-/// is not sent: the system's own is, because it names the app the way the system does. A value you
-/// give to ``RequestDL/UserAgentHeader/init(_:)`` is sent as written on every executor.
+/// > Note: `.urlSession` does not send the default value of the empty initializer
+/// ``RequestDL/UserAgentHeader/init()``: it replaces it with the system's own
+/// (`app/version CFNetwork/… Darwin/…`), which names the app the way the system does.
 ///
 /// > Important: Multiple specifications of ``RequestDL/UserAgentHeader`` are internally resolved by combining
 /// the values in the pattern `%@ %@`.
@@ -74,6 +74,12 @@ public struct UserAgentHeader: Property {
     }
 
     /// Initialize the `User-Agent` with **APP\_NAME/APP\_VERSION SYS\_NAME/SYS\_VERSION** value.
+    ///
+    /// Without a version of the application (there is none on Linux, nor in a command line tool with
+    /// no bundle) the value is **APP\_NAME SYS\_NAME/SYS\_VERSION**: a version is not made up.
+    ///
+    /// `.urlSession` does not send this value: it sends the system's own in its place. The other
+    /// executors send it, also when the request has no `User-Agent` at all.
     public init() {
         value = Self.defaultValue
         isDefault = true
