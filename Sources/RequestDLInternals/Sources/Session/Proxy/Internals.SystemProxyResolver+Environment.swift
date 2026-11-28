@@ -81,17 +81,24 @@ extension Internals.SystemProxyResolver {
             return nil
         }
 
+        // The scheme is judged before the rest is read, so that `https://` with nothing, or a port
+        // that is not one, after it is refused for its scheme and not skipped as an unusable value.
+        if let scheme = Internals.Proxy.Locator.scheme(of: value),
+            Internals.Proxy.Locator.connection(forScheme: scheme) == nil
+        {
+            throw Internals.UnsupportedProxySchemeError(variable: variable, scheme: scheme)
+        }
+
         // A value with no scheme (`proxy.corp:3128`, `user:pw@10.0.0.1:3128`) is an HTTP proxy, as
         // curl, Go and Python read it. Dropping it would send the request around the proxy the
         // environment asks for, and say nothing.
-        guard let locator = Internals.Proxy.Locator(value) else {
+        guard
+            let locator = Internals.Proxy.Locator(value),
+            let connection = locator.connection
+        else {
             Internals.Log.systemProxyValueUnusable(variable: variable).log(level: .warning, logger: logger)
 
             return nil
-        }
-
-        guard let connection = locator.connection else {
-            throw Internals.UnsupportedProxySchemeError(variable: variable, scheme: locator.scheme ?? "")
         }
 
         let authorization = credentials(of: locator, connection: connection, logger: logger).map {

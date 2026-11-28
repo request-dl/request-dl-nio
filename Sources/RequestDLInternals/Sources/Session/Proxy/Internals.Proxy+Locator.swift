@@ -106,6 +106,23 @@ extension Internals.Proxy {
             return Self.connection(forScheme: scheme)
         }
 
+        /// The scheme `value` starts with, in lower case, or `nil` when it has none. Read without
+        /// looking at what follows, so that a scheme can be judged before the rest is known to be
+        /// a proxy at all.
+        package static func scheme(of value: String) -> String? {
+            let value = Substring(value)
+
+            guard
+                let colon = value.firstIndex(of: ":"),
+                value[value.index(after: colon)...].hasPrefix("//"),
+                colon != value.startIndex
+            else {
+                return nil
+            }
+
+            return value[value.startIndex..<colon].lowercased()
+        }
+
         package static func connection(forScheme scheme: String) -> ConnectionProtocol? {
             switch scheme {
             case "http":
@@ -133,7 +150,7 @@ extension Internals.Proxy {
 
         /// `host`, `host:port` and `[v6]`, `[v6]:port`. An empty port (`host:`) is no port.
         private static func split(hostAndPort text: Substring) -> (String, Int?)? {
-            let host: Substring
+            let host: String
             var portText: Substring
 
             if text.hasPrefix("[") {
@@ -141,7 +158,7 @@ extension Internals.Proxy {
                     return nil
                 }
 
-                host = text[text.index(after: text.startIndex)..<close]
+                host = Self.decodingZoneSeparator(in: text[text.index(after: text.startIndex)..<close])
                 portText = text[text.index(after: close)...]
 
                 if !portText.isEmpty {
@@ -154,11 +171,11 @@ extension Internals.Proxy {
             } else {
                 switch text.filter({ $0 == ":" }).count {
                 case 0:
-                    host = text
+                    host = String(text)
                     portText = ""
                 case 1:
                     let colon = text.firstIndex(of: ":")!
-                    host = text[text.startIndex..<colon]
+                    host = String(text[text.startIndex..<colon])
                     portText = text[text.index(after: colon)...]
                 default:
                     return nil
@@ -166,7 +183,7 @@ extension Internals.Proxy {
             }
 
             guard !portText.isEmpty else {
-                return (String(host), nil)
+                return (host, nil)
             }
 
             guard
@@ -177,7 +194,26 @@ extension Internals.Proxy {
                 return nil
             }
 
-            return (String(host), port)
+            return (host, port)
+        }
+
+        /// An IPv6 literal writes the `%` that starts its zone as `%25` (RFC 6874), because the
+        /// literal sits in a URL: `[fe80::1%25en0]` is the address `fe80::1%en0`, which is what
+        /// can be resolved.
+        private static func decodingZoneSeparator(in literal: Substring) -> String {
+            var result = ""
+            var rest = literal[...]
+
+            while let percent = rest.firstIndex(of: "%") {
+                result += rest[rest.startIndex..<percent]
+
+                let afterPercent = rest[rest.index(after: percent)...]
+
+                result += "%"
+                rest = afterPercent.hasPrefix("25") ? afterPercent.dropFirst(2) : afterPercent
+            }
+
+            return result + rest
         }
     }
 }

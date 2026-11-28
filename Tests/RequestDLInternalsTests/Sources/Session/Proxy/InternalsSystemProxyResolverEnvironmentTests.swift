@@ -200,6 +200,9 @@ struct InternalsSystemProxyResolverEnvironmentTests {
         ("https://proxy.example:443", "https"),
         ("HTTPS://proxy.example:443", "https"),
         ("https://us%40er:s3cr3t@proxy.example:443", "https"),
+        ("https://", "https"),
+        ("https://proxy.example:99999", "https"),
+        ("https://s3cr3t@:80", "https"),
         ("https://proxy.example", "https"),
         ("ftp://proxy.example:21", "ftp"),
         ("quic://proxy.example:1", "quic"),
@@ -243,6 +246,14 @@ struct InternalsSystemProxyResolverEnvironmentTests {
         let proxy = try proxy("http://example.com", ["http_proxy": "\(scheme)://proxy.example:1"])
 
         #expect(proxy?.connectionProtocol == .socks)
+    }
+
+    @Test
+    func anIPv6ProxyWithAZone_hasTheZoneSeparatorDecoded() throws {
+        let proxy = try proxy("http://example.com", ["http_proxy": "http://[fe80::1%25en0]:3128"])
+
+        #expect(proxy?.host == "fe80::1%en0")
+        #expect(proxy?.port == 3_128)
     }
 
     @Test
