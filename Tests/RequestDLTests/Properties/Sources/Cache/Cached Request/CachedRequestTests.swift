@@ -1233,6 +1233,53 @@ struct CachedRequestTests {
         #expect(cachedData == nil)
     }
 
+    // MARK: - `no-cache` and `no-store` responses
+
+    /// RFC 9111 §5.2.2.4: `no-cache` may be stored, and is confirmed with the origin before every
+    /// use. Only `no-store` forbids writing it down.
+    @Test(arguments: ["no-cache", "no-cache, private", "no-cache=\"Set-Cookie\""])
+    func cache_whenTheResponseSaysNoCacheAndHasAValidator_isStoredForRevalidation(_ directive: String) async throws {
+        let testState = try await TestState()
+        defer { _ = testState }
+
+        // Given
+        let cacheKey = "https://localhost:8888" + testState.uri
+
+        // When
+        _ = try await performCacheRequest(
+            testState: testState,
+            headers: [("Cache-Control", directive), ("ETag", "\"v1\"")],
+            cacheStrategy: .returnCachedDataElseLoad
+        )
+
+        await testState.dataCache.waitUntilIdle()
+
+        // Then
+        let cachedData = await testState.dataCache.getCachedData(forKey: cacheKey, policy: .all)
+        #expect(cachedData?.response.headers.first(name: "ETag") == "\"v1\"")
+    }
+
+    @Test(arguments: ["no-store", "no-store, no-cache", "no-cache, no-store"])
+    func cache_whenTheResponseSaysNoStore_isNotStoredWhateverItsValidators(_ directive: String) async throws {
+        let testState = try await TestState()
+        defer { _ = testState }
+
+        // Given
+        let cacheKey = "https://localhost:8888" + testState.uri
+
+        // When
+        _ = try await performCacheRequest(
+            testState: testState,
+            headers: [("Cache-Control", directive), ("ETag", "\"v1\"")],
+            cacheStrategy: .returnCachedDataElseLoad
+        )
+
+        await testState.dataCache.waitUntilIdle()
+
+        // Then
+        #expect(await testState.dataCache.getCachedData(forKey: cacheKey, policy: .all) == nil)
+    }
+
     // MARK: - A response to a request with credentials
 
     /// A private cache may store a response to a request that carried `Authorization` (RFC 9111

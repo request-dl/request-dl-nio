@@ -1051,7 +1051,7 @@ extension Internals {
                     Self.isCacheableByDefault(statusCode: head.status.code),
                     // An error is only kept when it says for how long: see `isHeuristicallyFresh`.
                     head.status.code < 400 || declaresFreshnessLifetime(headHeaders),
-                    !containsNoCache(headers: headHeaders["Cache-Control"] ?? []),
+                    allowsStoring(headHeaders),
                     !requestForbidsStoring,
                     // `Vary: *` is a response that no later request can be said to match.
                     !isAny(vary)
@@ -1464,7 +1464,8 @@ extension Internals {
 
         // MARK: - Private methods, header parsing
 
-        /// Whether the response forbids being served from, or written to, the cache.
+        /// Whether the response asks not to be served without the origin's confirmation, or not to
+        /// be written down: `no-cache` and `no-store`. What may be stored is ``allowsStoring(_:)``.
         ///
         /// - Note: `no-store` is honoured as of 4.0. It was ignored, and it is the stronger of
         /// the two: `no-cache` allows storing as long as the entry is revalidated before reuse,
@@ -1473,6 +1474,35 @@ extension Internals {
         /// session cookie in the body is the exact case the directive exists to prevent.
         ///
         /// Compared lowercased, since cache directives are case insensitive.
+        /// Whether `Cache-Control` and the validators let the response be written down.
+        ///
+        /// Only `no-store` forbids it (RFC 9111 §3, §5.2.2.5). `no-cache` allows storing and
+        /// asks for the origin's confirmation before every use (§5.2.2.4): a response that says
+        /// `no-cache` and has an `ETag` or a `Last-Modified` is what ``CacheStrategy/reloadAndValidateCachedData``
+        /// and `.useCachedDataOnly` can use, and URLSession and OkHttp keep it. One with nothing to
+        /// confirm it with can never be used, so it is not stored.
+        private func allowsStoring(_ headers: RequestDL.HTTPHeaders) -> Bool {
+            var hasNoCache = false
+
+            for directive in directives(headers["Cache-Control"] ?? []) {
+                let directive = directive.lowercased()
+
+                if directive == "no-store" {
+                    return false
+                }
+
+                if directive == "no-cache" || directive.hasPrefix("no-cache=") {
+                    hasNoCache = true
+                }
+            }
+
+            guard hasNoCache else {
+                return true
+            }
+
+            return !(headers["ETag"] ?? []).isEmpty || !(headers["Last-Modified"] ?? []).isEmpty
+        }
+
         private func containsNoCache(headers: [String]) -> Bool {
             for directive in directives(headers) {
                 // Prefix, not equality: `no-cache` may carry a field list, as in
