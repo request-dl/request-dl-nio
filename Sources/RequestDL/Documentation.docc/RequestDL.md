@@ -13,7 +13,7 @@ A network layer written in Swift based on the declarative programming paradigm.
     @Available(macOS, introduced: "12.0")
     @Available(iOS, introduced: "15.0")
     @Available(tvOS, introduced: "15.0")
-    @Available(watchOS, introduced: "8.0")
+    @Available(watchOS, introduced: "9.0")
     @Available("Swift", introduced: "6.2")
 
     @SupportedLanguage(swift)
