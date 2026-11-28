@@ -14,7 +14,7 @@ extension LocalServer {
             )
         }
 
-        // Dedicated port for LocalServerConcurrencyTests, paired with `ServerManager.stress`
+        // Own configuration (so its own server) for LocalServerConcurrencyTests, paired with `ServerManager.stress`
         // (see LocalServer.swift) so its 200-connection burst binds its own server/event loop
         // group instead of competing with every other LocalServer-backed suite for `.standard`.
         static var stress: Configuration {

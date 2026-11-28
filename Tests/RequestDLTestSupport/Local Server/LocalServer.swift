@@ -18,6 +18,9 @@ import NIOTransportServices
 
 #endif
 
+/// The server was bound but has no local address to read the port from.
+struct UnboundServerError: Error {}
+
 struct LocalServer: Sendable {
 
     /// The resource one `ServerManager` entry keeps alive for a `Configuration`: a NIOSSL/
@@ -57,7 +60,7 @@ struct LocalServer: Sendable {
         // The thread count is a fixed headroom guess rather than a guarantee against arbitrarily
         // bad CI contention, so a connectTimeout recurring here should widen it further rather than
         // be treated as a new bug. `LocalServerConcurrencyTests` drives its 200-connection burst at
-        // its own instance (`.stress`, own group, `Configuration.stress`/port 8889), so this
+        // its own instance (`.stress`, own group, `Configuration.stress`), so this
         // group's exposure is the aggregate of every *other* LocalServer-backed suite's normal
         // (light) traffic.
         private let group = MultiThreadedEventLoopGroup(numberOfThreads: 8)
@@ -109,7 +112,9 @@ struct LocalServer: Sendable {
                     .bind(host: serverConfiguration.host, port: 0)
 
                 let handle = try await futureChannel.get()
-                let port = handle.localAddress?.port.map(UInt.init) ?? serverConfiguration.port
+                guard let port = handle.localAddress?.port.map(UInt.init) else {
+                    throw UnboundServerError()
+                }
                 #else
                 let handle = try await PortableServer(
                     configuration: serverConfiguration,

@@ -310,7 +310,9 @@ struct RawTaskExecutorDispatchTests {
     /// running.
     @Test
     func downloadTask_whenResponseDroppedMidFlight_actuallyCancelsTheUnderlyingURLSessionClient() async throws {
-        try await withPartialResponseServer { port in
+        let connections = RawServerConnections()
+
+        try await withPartialResponseServer(connections: connections) { port in
             // Given: plain HTTP. This server speaks raw bytes, not TLS, and `.urlSession`
             // reaches `127.0.0.1` over HTTP with no ATS issue in this test harness (confirmed by
             // running it, not assumed).
@@ -328,18 +330,8 @@ struct RawTaskExecutorDispatchTests {
                 ReadingMode(length: 4)
             }
 
-            let resolved = try await resolve(content)
-
-            guard case .urlSession(let client) = try await resolved.session.resolvedClient() else {
-                Issue.record("Expected .urlSession")
-                return
-            }
-
-            #expect(!client.isRunning)
-
             // When
-            var observedRunningMidFlight = false
-            var runningClient = client
+            var observedConnectionOpenMidFlight = false
 
             try await {
                 let result = try await DownloadTask { content }.result()
@@ -347,29 +339,20 @@ struct RawTaskExecutorDispatchTests {
                     // The server has already gone silent for good at this point, having declared
                     // far more `Content-Length` than it will ever actually send: genuinely
                     // mid-flight, not a download that happened to finish before this loop got
-                    // here.
-                    //
-                    // The client the request runs on is asked for again here, not taken from the
-                    // one resolved above: that one was idle when it was resolved, and with the
-                    // rest of the suite adding sessions to the same table, the table may drop an
-                    // idle client before the request arrives, and the request then makes a new one.
-                    // Looking at the dropped one reads `false` for as long as the request runs, and
-                    // later reads `false` for a request that was never cancelled.
-                    if case .urlSession(let current) = try await resolved.session.resolvedClient() {
-                        runningClient = current
-                    }
-
-                    observedRunningMidFlight = runningClient.isRunning
+                    // here. Asked of the server, which saw the connection open, and not of the
+                    // client: the table of clients can drop an idle one before the request
+                    // arrives, so which client runs the request is not known from out here.
+                    observedConnectionOpenMidFlight = connections.open > 0
                     break
                 }
             }()
 
-            #expect(observedRunningMidFlight)
-            let finalClient = runningClient
+            #expect(observedConnectionOpenMidFlight)
 
-            // Then: `didCompleteWithError:` releases the operation-queue slot asynchronously,
-            // so poll briefly rather than asserting immediately after the scope above ends.
-            try await eventually(timeout: 15) { !finalClient.isRunning }
+            // Then: the response is gone, so the request must have been cancelled, and the
+            // connection with it. Cancelling is asynchronous, so poll briefly rather than asserting
+            // immediately after the scope above ends.
+            try await eventually(timeout: 15) { connections.open == 0 }
         }
     }
 
@@ -384,7 +367,9 @@ struct RawTaskExecutorDispatchTests {
     /// response open, forever for an endless stream.
     @Test
     func downloadTask_whenResponseDroppedMidFlight_actuallyCancelsTheUnderlyingNIOClient() async throws {
-        try await withPartialResponseServer { port in
+        let connections = RawServerConnections()
+
+        try await withPartialResponseServer(connections: connections) { port in
             // Given
             let content = TestProperty {
                 BaseURL(.http, host: "127.0.0.1:\(port)")
@@ -396,38 +381,22 @@ struct RawTaskExecutorDispatchTests {
                 ReadingMode(length: 4)
             }
 
-            let resolved = try await resolve(content)
-
-            guard case .nio(let client) = try await resolved.session.resolvedClient() else {
-                Issue.record("Expected .nio")
-                return
-            }
-
-            #expect(!client.isRunning)
-
             // When
-            var observedRunningMidFlight = false
-            var runningClient = client
+            var observedConnectionOpenMidFlight = false
 
             try await {
                 let result = try await DownloadTask { content }.result()
                 for try await _ in result.payload {
-                    // Asked for again, as in the test above: the client resolved before the
-                    // request may no longer be the one in the table.
-                    if case .nio(let current) = try await resolved.session.resolvedClient() {
-                        runningClient = current
-                    }
-
-                    observedRunningMidFlight = runningClient.isRunning
+                    // Asked of the server, as in the test above.
+                    observedConnectionOpenMidFlight = connections.open > 0
                     break
                 }
             }()
 
-            #expect(observedRunningMidFlight)
-            let finalClient = runningClient
+            #expect(observedConnectionOpenMidFlight)
 
             // Then: the release hops onto the request's event loop, so poll briefly.
-            try await eventually(timeout: 15) { !finalClient.isRunning }
+            try await eventually(timeout: 15) { connections.open == 0 }
         }
     }
     #endif
@@ -591,6 +560,7 @@ private actor SecondRequestState {
 /// client cancels it or the test closes the server. `LocalServer` always answers a request fully
 /// and immediately, so it cannot produce this state on its own.
 private func withPartialResponseServer<Result>(
+    connections: RawServerConnections? = nil,
     _ body: (Int) async throws -> Result
 ) async throws -> Result {
     let responseString =
@@ -600,7 +570,26 @@ private func withPartialResponseServer<Result>(
         + "\r\n"
         + "partial-body-bytes"
 
-    return try await withRawServer(response: Data(responseString.utf8), body)
+    return try await withRawServer(response: Data(responseString.utf8), connections: connections, body)
+}
+
+/// How many connections a raw server has open: what the test can ask of the server instead of the
+/// client, whose identity it cannot be sure of.
+private final class RawServerConnections: Sendable {
+
+    private let count = LockedValueBox(0)
+
+    var open: Int {
+        count.withLockedValue { $0 }
+    }
+
+    func opened() {
+        count.withLockedValue { $0 += 1 }
+    }
+
+    func closed() {
+        count.withLockedValue { $0 -= 1 }
+    }
 }
 
 /// A server that answers a request fully and immediately, over plain HTTP: the throttle test's
@@ -630,13 +619,14 @@ import NIOPosix
 /// `Content-Length` leaves the connection genuinely open rather than closing it.
 private func withRawServer<Result>(
     response: Data,
+    connections: RawServerConnections? = nil,
     _ body: (Int) async throws -> Result
 ) async throws -> Result {
     let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
 
     let bootstrap = ServerBootstrap(group: group)
         .childChannelInitializer { channel in
-            channel.pipeline.addHandler(CannedResponseHandler(response: response))
+            channel.pipeline.addHandler(CannedResponseHandler(response: response, connections: connections))
         }
 
     let serverChannel = try await bootstrap.bind(host: "127.0.0.1", port: 0).get()
@@ -659,9 +649,21 @@ private final class CannedResponseHandler: ChannelInboundHandler, @unchecked Sen
     typealias OutboundOut = ByteBuffer
 
     private let response: Data
+    private let connections: RawServerConnections?
 
-    init(response: Data) {
+    init(response: Data, connections: RawServerConnections?) {
         self.response = response
+        self.connections = connections
+    }
+
+    func channelActive(context: ChannelHandlerContext) {
+        connections?.opened()
+        context.fireChannelActive()
+    }
+
+    func channelInactive(context: ChannelHandlerContext) {
+        connections?.closed()
+        context.fireChannelInactive()
     }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
@@ -686,6 +688,7 @@ import SwiftAsyncStream
 /// backend above.
 private func withRawServer<Result>(
     response: Data,
+    connections: RawServerConnections? = nil,
     _ body: (Int) async throws -> Result
 ) async throws -> Result {
     let listener = try NWListener(using: .tcp, on: .any)
@@ -695,11 +698,14 @@ private func withRawServer<Result>(
         connection.stateUpdateHandler = { state in
             guard case .ready = state else { return }
 
+            connections?.opened()
+
             connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { _, _, _, _ in
                 connection.send(content: response, completion: .contentProcessed { _ in })
-                // Deliberately writes nothing further, and never receives again; see
-                // `withPartialResponseServer`'s own doc comment for why a short response against
-                // a much larger declared `Content-Length` needs the connection to stay open.
+                // Deliberately writes nothing further; see `withPartialResponseServer`'s own doc
+                // comment for why a short response against a much larger declared `Content-Length`
+                // needs the connection to stay open. It reads on only to see the client close.
+                readUntilClosed(connection) { connections?.closed() }
             }
         }
 
@@ -734,6 +740,18 @@ private func withRawServer<Result>(
     } catch {
         listener.cancel()
         throw error
+    }
+}
+
+/// Reads and drops whatever the client sends, until it closes the connection or the connection
+/// fails, and then calls `onClosed` once.
+private func readUntilClosed(_ connection: NWConnection, onClosed: @escaping @Sendable () -> Void) {
+    connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { _, _, isComplete, error in
+        if isComplete || error != nil {
+            onClosed()
+        } else {
+            readUntilClosed(connection, onClosed: onClosed)
+        }
     }
 }
 
