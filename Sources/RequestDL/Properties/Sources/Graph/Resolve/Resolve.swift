@@ -2,6 +2,7 @@
 // See LICENSE for this package's licensing information.
 //
 
+import Logging
 import RequestDLInternals
 
 struct Resolve<Root: Property>: Sendable {
@@ -175,10 +176,10 @@ struct Resolve<Root: Property>: Sendable {
         var configuration = make.sessionConfiguration
 
         do {
-            configuration.proxy = try await Internals.SystemProxyResolver.proxy(
-                forURL: make.requestConfiguration.url,
-                pac: make.systemProxyPAC,
-                logger: environment.logger
+            configuration.proxy = try await SystemProxyLookup.resolver(
+                make.requestConfiguration.url,
+                make.systemProxyPAC,
+                environment.logger
             )
         } catch let failure as Internals.PACEvaluationFailure {
             throw ProxyAutoConfigurationError(failure)
@@ -301,5 +302,22 @@ extension Node {
         for child in children {
             try await child._make(&make)
         }
+    }
+}
+
+/// Where the system's proxy is asked for. A task local so that a test can answer in place of the
+/// machine it runs on: which proxy the system has is not something a test controls, and a build
+/// that does not ask for it at all cannot be told apart from one that asked and was told "none".
+enum SystemProxyLookup {
+
+    typealias Resolver =
+        @Sendable (
+            _ url: String,
+            _ pac: Internals.SystemProxyResolver.PACOptions,
+            _ logger: Logger?
+        ) async throws -> Internals.Proxy?
+
+    @TaskLocal static var resolver: Resolver = { url, pac, logger in
+        try await Internals.SystemProxyResolver.proxy(forURL: url, pac: pac, logger: logger)
     }
 }

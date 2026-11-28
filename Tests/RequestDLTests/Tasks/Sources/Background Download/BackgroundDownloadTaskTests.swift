@@ -8,6 +8,7 @@ import Crypto
 import Testing
 
 @testable import RequestDL
+@testable import RequestDLInternals
 @testable import RequestDLTestSupport
 
 #if canImport(FoundationEssentials)
@@ -188,6 +189,51 @@ struct BackgroundDownloadTaskTests {
             #expect((error as any Error).localizedDescription == error.description)
             #expect(error.description.contains("proxy"))
         }
+    }
+
+    /// A system that has a proxy (a corporate network, Proxyman) must not change what the same code
+    /// does: the download is not asked about it, and so is not refused for it. The jar is what is
+    /// refused here, and it is checked after the proxy would have been, so a `.proxy` instead
+    /// would show.
+    @Test
+    func result_whenASystemProxyIsDeclaredAndTheSystemHasOne_doesNotAskForItNorRefuseIt() async throws {
+        let asked = LockedValueBox(0)
+
+        let resolver: SystemProxyLookup.Resolver = { _, _, _ in
+            asked.withLockedValue { $0 += 1 }
+
+            return Internals.Proxy(
+                host: "system-proxy.example.test",
+                port: 3_128,
+                connection: .http,
+                authorization: nil
+            )
+        }
+
+        let task = BackgroundDownloadTask(
+            id: "episode-42",
+            destination: URL(fileURLWithPath: "/tmp/episode-42.mp3")
+        ) {
+            BaseURL("localhost")
+
+            SystemProxy()
+
+            Session()
+                .cookieJar(CookieJar())
+        }
+
+        var reason: BackgroundDownloadUnsupportedConfigurationError.Reason?
+
+        do {
+            try await SystemProxyLookup.$resolver.withValue(resolver) {
+                try await task.result()
+            }
+        } catch let error as BackgroundDownloadUnsupportedConfigurationError {
+            reason = error.reason
+        }
+
+        #expect(reason == .cookieJar)
+        #expect(asked.withLockedValue { $0 } == 0)
     }
 
     /// The system decodes `br` whoever's decompressor is named so, and a download continued later
