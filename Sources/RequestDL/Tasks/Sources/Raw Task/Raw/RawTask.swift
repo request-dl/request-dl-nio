@@ -713,6 +713,11 @@ struct RawTask<Content: Property>: RequestTask {
                 configuration.headers.add(name: header.name, value: header.value)
             }
 
+            // The end of a `304` is kept back until what stands in for it is decided: if it has to be
+            // made again, it is the same execution going on, with its deadline and its observer.
+            let observer = conditional == nil ? nil : transferControl?.observer
+            observer?.holdEndOfNotModified()
+
             var task = try await client.execute(
                 configuration: configuration,
                 decompression: resolved.session.configuration.decompression,
@@ -730,13 +735,17 @@ struct RawTask<Content: Property>: RequestTask {
                 // stood in for its `304`, for as long as the caller reads. Held by the closure
                 // below alone, a replay ended with the response that was handed out and not
                 // with the bytes taken from it.
+                //
+                // A response that goes away before its `304` was read ends what was held back.
                 let seed = Internals.TaskSeed(
                     cancel: {
                         network()
                         replays.cancel()
+                        observer?.resolveNotModified(isServed: true)
                     },
                     release: {
-                        replays.cancel()
+                        replays.drop()
+                        observer?.resolveNotModified(isServed: true)
                     }
                 )
 
@@ -746,12 +755,17 @@ struct RawTask<Content: Property>: RequestTask {
                         do {
                             let (response, seed) = try await conditional.notModified(head, metrics)
                             replays.hold(seed)
+                            observer?.resolveNotModified(isServed: true)
                             return response
                         } catch is CachedResponseUnavailableError {
                             // The `304` is not about anything that can be given (it came from
                             // where the request was sent on to, or from another entity, or the
                             // stored response is gone): the request is made again, as the caller
-                            // made it.
+                            // made it, and goes on where this one was. It goes out with the headers
+                            // the first one had, a `Cookie` included as it was worked out before the
+                            // `304` could change what the jar holds.
+                            observer?.resolveNotModified(isServed: false)
+
                             let retry = try await client.execute(
                                 configuration: unconditional,
                                 decompression: resolved.session.configuration.decompression,
@@ -760,12 +774,15 @@ struct RawTask<Content: Property>: RequestTask {
                                 transferControl: transferControl
                             )
 
-                            for transaction in retry.metrics?.transactions() ?? [] {
-                                metrics?.append(transaction)
+                            if let metrics, let retried = retry.metrics {
+                                metrics.follow(retried)
                             }
 
                             replays.hold(retry.seed)
                             return retry.response
+                        } catch {
+                            observer?.resolveNotModified(isServed: true)
+                            throw error
                         }
                     },
                     metrics: metrics
@@ -790,6 +807,11 @@ struct RawTask<Content: Property>: RequestTask {
 
         func hold(_ seed: Internals.TaskSeed) {
             lock.withLock { seeds.append(seed) }
+        }
+
+        /// Lets go of what is held, which ends it the way letting go of a response does.
+        func drop() {
+            lock.withLock { seeds = [] }
         }
 
         func cancel() {

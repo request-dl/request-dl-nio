@@ -3,6 +3,7 @@
 //
 
 import RequestDLInternals
+import SwiftAsyncStream
 import Testing
 
 @testable import RequestDL
@@ -71,8 +72,10 @@ struct CacheConditionalRequestTests {
         executor: TransferTestExecutor,
         strategy: CacheStrategy = .returnCachedDataElseLoad,
         encryptionKey: DataCache.EncryptionKey? = nil,
-        headers: [(String, String)] = []
-    ) async throws -> (status: UInt, body: String, headers: HTTPHeaders) {
+        headers: [(String, String)] = [],
+        monitor: RecordingMonitor = RecordingMonitor(),
+        readTimeout: Int64 = 900
+    ) async throws -> (status: UInt, body: String, headers: HTTPHeaders, metrics: [RequestMetrics.Transaction]) {
         let result = try await completing(within: 30) {
             try await DataTask {
                 BaseURL(.http, host: "127.0.0.1:\(server.port)")
@@ -86,7 +89,10 @@ struct CacheConditionalRequestTests {
                     .cachePolicy(.all)
                     .cacheStrategy(strategy)
                     .cache(memoryCapacity: 0, diskCapacity: 0, url: cache.directoryURL, encryptionKey: encryptionKey)
+
+                Timeout(.seconds(readTimeout), for: .read)
             }
+            .monitor(monitor)
             .result()
         }
 
@@ -95,7 +101,8 @@ struct CacheConditionalRequestTests {
         return (
             result.head.status.code,
             String(decoding: result.payload, as: UTF8.self),
-            result.head.headers
+            result.head.headers,
+            result.metrics?.transactions ?? []
         )
     }
 
@@ -379,21 +386,26 @@ struct CacheConditionalRequestTests {
     /// stored is still there for the next request.
     @Test(arguments: TransferTestExecutor.allCases)
     func cancellingTheReadOfAStoredBody_endsItAndLeavesTheEntryUsable(executor: TransferTestExecutor) async throws {
-        // Given
-        let server = try await ScriptedServer { _ in .init(status: 304, headers: [], body: "") }
+        // Given: a stale entry, which the first request asks the server about.
+        let server = try await ScriptedServer { _ in
+            .init(status: 304, headers: [("Cache-Control", "max-age=600")], body: "")
+        }
+
         let cache = await makeCache()
         let body = String(repeating: "y", count: 3_000_000)
 
         await store(
             body,
             path: "/a",
-            headers: [("ETag", "\"v1\""), ("Cache-Control", "max-age=600")],
+            headers: [("ETag", "\"v1\""), ("Cache-Control", "max-age=1")],
             age: 100,
             server: server,
             cache: cache
         )
 
         // When: the first chunk is read, and the reader then stops.
+        let firstChunk = FirstChunk()
+
         let reading = _Concurrency.Task { () -> Int in
             let result = try await DownloadTask {
                 BaseURL(.http, host: "127.0.0.1:\(server.port)")
@@ -410,26 +422,45 @@ struct CacheConditionalRequestTests {
 
             for try await chunk in result.payload {
                 count += chunk.count
+                firstChunk.set()
                 try await _Concurrency.Task.sleep(nanoseconds: 30_000_000_000)
             }
 
             return count
         }
 
-        try await _Concurrency.Task.sleep(nanoseconds: 500_000_000)
+        try await eventually(timeout: 10) { firstChunk.isSet }
         reading.cancel()
 
         let outcome = try await completing(within: 10) { await reading.result }
 
-        // Then
-        if case .success(let count) = outcome {
-            #expect(count < body.utf8.count)
+        // Then: the server was asked once, the read was cut and not finished, and the entry, renewed
+        // by that answer, is served whole to the next request without asking again.
+        guard case .failure = outcome else {
+            Issue.record("The read was not ended")
+            return
         }
 
         let again = try await download("/a", from: server, cache: cache, executor: executor)
+        let asked = server.requests.count
         await server.shutdown()
 
+        #expect(asked == 1)
         #expect(again.count == body.utf8.count)
+    }
+
+    private final class FirstChunk: @unchecked Sendable {
+
+        var isSet: Bool {
+            lock.withLock { _isSet }
+        }
+
+        private let lock = SwiftAsyncStream.Lock()
+        private var _isSet = false
+
+        func set() {
+            lock.withLock { _isSet = true }
+        }
     }
 
     // MARK: - A 304 that is not about the stored response
@@ -478,13 +509,64 @@ struct CacheConditionalRequestTests {
 
     /// A `304` that names another entity than the one that was asked about confirms nothing that
     /// is stored, and does not relabel it: the request is made again.
-    @Test(arguments: TransferTestExecutor.allCases)
-    func a304ThatNamesAnotherEntity_isNotTheStoredResponse(executor: TransferTestExecutor) async throws {
+    @Test(arguments: TransferTestExecutor.allCases, [("\"v1\"", "\"v2\""), ("\"a,b\"", "\"a,c\"")])
+    func a304ThatNamesAnotherEntity_isNotTheStoredResponse(
+        executor: TransferTestExecutor,
+        tags: (stored: String, named: String)
+    ) async throws {
         // Given
+        let named = tags.named
+
         let server = try await ScriptedServer { received in
             received.header("If-None-Match") != nil
-                ? .init(status: 304, headers: [("ETag", "\"v2\"")], body: "")
-                : .init(status: 200, headers: [("ETag", "\"v2\""), ("Cache-Control", "max-age=60")], body: "new")
+                ? .init(status: 304, headers: [("ETag", named)], body: "")
+                : .init(status: 200, headers: [("ETag", named), ("Cache-Control", "max-age=60")], body: "new")
+        }
+
+        let cache = await makeCache()
+
+        await store(
+            "stored",
+            path: "/a",
+            headers: [("ETag", tags.stored), ("Cache-Control", "max-age=1")],
+            age: 100,
+            server: server,
+            cache: cache
+        )
+
+        // When
+        let result = try await fetch("/a", from: server, cache: cache, executor: executor)
+        await server.shutdown()
+
+        // Then
+        #expect(result.body == "new")
+        #expect(result.headers["ETag"] == [tags.named])
+    }
+
+    // MARK: - The request that is made again is the execution going on
+
+    /// What the target of the redirect says is a `304`, and the request is made again. The `.finished`
+    /// of the first exchange is held back, so the request made again has the deadline of the
+    /// execution and not none: here a server that stalls it.
+    @Test(arguments: TransferTestExecutor.allCases)
+    func aRequestMadeAgainAfterA304_isBoundedByTheReadTimeout(executor: TransferTestExecutor) async throws {
+        // Given
+        let first = Counter()
+
+        let server = try await ScriptedServer { received in
+            switch received.uri {
+            case "/a":
+                // The one that is made again stalls the server's only thread.
+                if first.next() > 1 {
+                    Thread.sleep(forTimeInterval: 8)
+                }
+
+                return .redirect(301, to: "/b")
+            default:
+                return received.header("If-None-Match") != nil
+                    ? .init(status: 304, headers: [], body: "")
+                    : .init(status: 200, headers: [], body: "late")
+            }
         }
 
         let cache = await makeCache()
@@ -499,12 +581,168 @@ struct CacheConditionalRequestTests {
         )
 
         // When
-        let result = try await fetch("/a", from: server, cache: cache, executor: executor)
+        let clock = ContinuousClock()
+        var failure: (any Error)?
+
+        let elapsed = await clock.measure {
+            do {
+                _ = try await fetch("/a", from: server, cache: cache, executor: executor, readTimeout: 1)
+            } catch {
+                failure = error
+            }
+        }
+
         await server.shutdown()
 
+        // Then: it ended at the timeout, not when the server was done.
+        #expect(failure != nil)
+        #expect(elapsed < .seconds(6))
+    }
+
+    /// A request that is made again and fails is the failure of the execution, which a monitor is told.
+    @Test(arguments: TransferTestExecutor.allCases)
+    func aRequestMadeAgainAfterA304_thatFails_isReportedAsFailed(executor: TransferTestExecutor) async throws {
+        // Given
+        let first = Counter()
+
+        let server = try await ScriptedServer { received in
+            switch received.uri {
+            case "/a":
+                return first.next() > 1 ? .redirect(301, to: "http://127.0.0.1:1/") : .redirect(301, to: "/b")
+            default:
+                return .init(status: 304, headers: [], body: "")
+            }
+        }
+
+        let cache = await makeCache()
+
+        await store(
+            "stored",
+            path: "/a",
+            headers: [("ETag", "\"v1\""), ("Cache-Control", "max-age=1")],
+            age: 100,
+            server: server,
+            cache: cache
+        )
+
+        let monitor = RecordingMonitor()
+
+        // When
+        var failure: (any Error)?
+
+        do {
+            _ = try await fetch("/a", from: server, cache: cache, executor: executor, monitor: monitor)
+        } catch {
+            failure = error
+        }
+
+        await server.shutdown()
+        try await eventually(timeout: 10) { monitor.hasEnded }
+
         // Then
-        #expect(result.body == "new")
-        #expect(result.headers["ETag"] == ["\"v2\""])
+        #expect(failure != nil)
+        #expect(monitor.states() == ["started", "failed"])
+    }
+
+    /// The answer of the request made again is what the monitor counts and what the result measures.
+    @Test(arguments: TransferTestExecutor.allCases)
+    func aRequestMadeAgainAfterA304_isCountedAndMeasured(executor: TransferTestExecutor) async throws {
+        // Given
+        let body = String(repeating: "z", count: 200_000)
+        let first = Counter()
+
+        let server = try await ScriptedServer { received in
+            switch received.uri {
+            case "/a":
+                _ = first.next()
+                return .redirect(301, to: "/b")
+            default:
+                return received.header("If-None-Match") != nil
+                    ? .init(status: 304, headers: [], body: "")
+                    : .init(status: 200, headers: [], body: body)
+            }
+        }
+
+        let cache = await makeCache()
+
+        await store(
+            "stored",
+            path: "/a",
+            headers: [("ETag", "\"v1\""), ("Cache-Control", "max-age=1")],
+            age: 100,
+            server: server,
+            cache: cache
+        )
+
+        let monitor = RecordingMonitor()
+
+        // When
+        let result = try await fetch("/a", from: server, cache: cache, executor: executor, monitor: monitor)
+        try await eventually(timeout: 10) { monitor.hasEnded }
+
+        let wire = server.requests.map { $0.uri }
+        await server.shutdown()
+
+        // Then: four exchanges on the wire, in the result and with the monitor, and the body counted.
+        #expect(result.body == body)
+        #expect(wire == ["/a", "/b", "/a", "/b"])
+        #expect(result.metrics.count == 4)
+        #expect(monitor.transactions.count == 4)
+        #expect(monitor.downloads.last?.total == body.utf8.count)
+        #expect(monitor.states() == ["started", "finished"])
+    }
+
+    /// The stored response no longer is what the URL answers, and the next request does not ask
+    /// the target about it again: it is removed.
+    @Test(arguments: TransferTestExecutor.allCases)
+    func a304FromARedirectTarget_removesTheStoredResponse(executor: TransferTestExecutor) async throws {
+        // Given
+        let server = try await ScriptedServer { received in
+            switch received.uri {
+            case "/a":
+                return .redirect(301, to: "/b")
+            default:
+                return received.header("If-None-Match") != nil
+                    ? .init(status: 304, headers: [], body: "")
+                    : .init(status: 200, headers: [], body: "the target")
+            }
+        }
+
+        let cache = await makeCache()
+
+        await store(
+            "stored",
+            path: "/a",
+            headers: [("ETag", "\"v1\""), ("Cache-Control", "max-age=1")],
+            age: 100,
+            server: server,
+            cache: cache
+        )
+
+        // When
+        _ = try await fetch("/a", from: server, cache: cache, executor: executor)
+        let afterwards = server.requests.count
+        _ = try await fetch("/a", from: server, cache: cache, executor: executor)
+
+        let second = server.requests.dropFirst(afterwards).map { "\($0.uri) \(conditions(of: $0))" }
+        await server.shutdown()
+
+        // Then: the first took four exchanges, and the second two, with no conditions.
+        #expect(afterwards == 4)
+        #expect(second == ["/a ", "/b "])
+    }
+
+    private final class Counter: @unchecked Sendable {
+
+        private let lock = SwiftAsyncStream.Lock()
+        private var value = 0
+
+        func next() -> Int {
+            lock.withLock {
+                value += 1
+                return value
+            }
+        }
     }
 
     // MARK: - What a 304 is not allowed to put in the entry

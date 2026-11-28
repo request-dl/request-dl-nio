@@ -71,6 +71,18 @@ extension Internals {
             case metrics(TransactionMetrics)
         }
 
+        /// What is done with the ending of an exchange that asked a question of the origin whose
+        /// answer may be to make the request again, see ``holdEndOfNotModified()``.
+        private enum Hold {
+            case none
+            /// Waiting for the head that says whether the answer is a `304`.
+            case armed
+            /// The answer is a `304`: whether its end was reported already, and was kept back.
+            case notModified(isEndPending: Bool)
+            /// The request is made again, and the end of the `304` has not been reported yet.
+            case skippingNextEnd
+        }
+
         /// The deadline this execution's activity feeds, if it has one.
         package let idle: Internals.IdleDeadline?
 
@@ -92,6 +104,7 @@ extension Internals {
         private var _isDelivering = false
         private var _isClosed = false
         private var _isSuspended = false
+        private var _hold = Hold.none
 
         // MARK: - Inits
 
@@ -156,6 +169,22 @@ extension Internals {
         package func didReceiveHead(_ head: Internals.ResponseHead) {
             idle?.touch()
 
+            lock.withLock {
+                guard case .armed = _hold else {
+                    return
+                }
+
+                switch head.status.code {
+                case 304:
+                    _hold = .notModified(isEndPending: false)
+                case 300..<400:
+                    // A redirect the request is following: what answers it is further on.
+                    break
+                default:
+                    _hold = .none
+                }
+            }
+
             guard hasDelivery else {
                 return
             }
@@ -199,6 +228,32 @@ extension Internals {
         }
 
         package func didChange(_ state: State) {
+            let isHeldBack = lock.withLock { () -> Bool in
+                guard case .finished = state else {
+                    // A failure, or a cancellation, is the end whatever the hold was waiting for.
+                    if state.isTerminal {
+                        _hold = .none
+                    }
+
+                    return false
+                }
+
+                switch _hold {
+                case .notModified(false):
+                    _hold = .notModified(isEndPending: true)
+                    return true
+                case .skippingNextEnd:
+                    _hold = .none
+                    return true
+                default:
+                    return false
+                }
+            }
+
+            guard !isHeldBack else {
+                return
+            }
+
             if state.isTerminal {
                 idle?.finish()
             } else {
@@ -250,6 +305,50 @@ extension Internals {
 
             if shouldStart {
                 spawn()
+            }
+        }
+
+        /// Keeps back the end of the next exchange that answers `304`, until ``resolveNotModified(isServed:)``.
+        ///
+        /// For a request that asks the origin whether a stored response is still the answer, and
+        /// whose `304` may turn out not to be about it, so that the request is made again. That
+        /// `304` ends on its own the moment its head is in, and its ending closes this observer and
+        /// stops the idle deadline: what the request that follows does would then happen after the
+        /// execution reported it was over. A head that is not a `304` ends the hold, and what it
+        /// held back was nothing.
+        package func holdEndOfNotModified() {
+            lock.withLock { _hold = .armed }
+        }
+
+        /// Says what became of the `304` that ``holdEndOfNotModified()`` held back.
+        ///
+        /// - Parameter isServed: The `304` was answered, with what was stored: its ending is the
+        ///   ending of the execution and is reported now, or when it comes. Otherwise the request
+        ///   is made again, through this same observer, and the ending of the `304` is dropped.
+        package func resolveNotModified(isServed: Bool) {
+            let isEndPending = lock.withLock { () -> Bool in
+                switch _hold {
+                case .none, .skippingNextEnd:
+                    return false
+
+                case .armed:
+                    _hold = .none
+                    return false
+
+                case .notModified(let isEndPending):
+                    if isServed {
+                        _hold = .none
+                        return isEndPending
+                    }
+
+                    // Dropped when it was reported, skipped when it has yet to be.
+                    _hold = isEndPending ? .none : .skippingNextEnd
+                    return false
+                }
+            }
+
+            if isEndPending {
+                didChange(.finished)
             }
         }
 

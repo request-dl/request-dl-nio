@@ -116,9 +116,10 @@ extension Internals {
         /// What stands in for a `304` that answers a conditional request: the response that was
         /// held back to be used when the origin confirmed it.
         ///
-        /// Called with the `304`'s head, once, when the head arrives. What it throws is what the
-        /// caller gets instead of a response, for the case where the response that was held back
-        /// can no longer be given.
+        /// Called with the `304`'s head, once, when the head arrives. The response it returns is the
+        /// one the caller gets, whatever it is: the stored one, or the answer to the request made
+        /// again when the stored one could not be given. What it throws is what the caller gets
+        /// instead of a response.
         package typealias NotModified = @Sendable (Internals.ResponseHead) async throws -> AsyncResponse
 
         // MARK: - Internal properties

@@ -49,8 +49,10 @@ extension Internals {
             /// The seed that comes with the response is what ends it, and has to live as long as
             /// the response does.
             ///
-            /// - Throws: ``CachedResponseUnavailableError`` when the stored response can no longer
-            /// be given: it was removed or replaced while the request was out.
+            /// - Throws: ``CachedResponseUnavailableError`` when the stored response cannot be
+            /// given for this `304`: it came from the target of a redirect, or names another
+            /// entity, or the stored response cannot be read. The caller makes the request again
+            /// without conditions.
             let notModified:
                 @Sendable (Internals.ResponseHead, Internals.RequestMetricsCollector?) async throws
                     -> (response: Internals.AsyncResponse, seed: Internals.TaskSeed)
@@ -826,10 +828,10 @@ extension Internals {
         /// `If-None-Match` is, RFC 9110 §8.8.3.2). A `304` that names another one confirms nothing
         /// that is stored, and must not relabel the stored body with it.
         private static func confirms(_ headers: RequestDL.HTTPHeaders, _ stored: CachedResponse) -> Bool {
+            // One entity tag to a header, whatever it holds: a comma can be part of the tag.
             func opaque(_ values: [String]) -> Set<String> {
                 Set(
                     values
-                        .flatMap { $0.split(separator: ",") }
                         .map { $0.trimming(where: \.isWhitespace) }
                         .map { $0.hasPrefix("W/") ? String($0.dropFirst(2)) : $0 }
                 )
@@ -854,7 +856,11 @@ extension Internals {
             let startedAt = Date()
 
             // A `304` from somewhere the request was sent on to is not about the stored response.
+            // The URL answers with a redirect now, and what is stored under it is not one: it is
+            // removed, or every request would send its validators on to the target and be made
+            // again.
             guard !Self.isRedirected(head, from: requestConfiguration.url) else {
+                await dataCache.remove(forKey: requestConfiguration.url, ifDated: cachedData.cachedResponse.date)
                 throw CachedResponseUnavailableError()
             }
 
