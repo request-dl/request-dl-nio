@@ -178,7 +178,7 @@ public struct Proxy<Headers: Property>: Property {
     /// - Parameters:
     ///    - host: The hostname or IP address of the proxy server.
     ///    - port: The port number on which the proxy server is listening.
-    ///    - connectionProtocol: The protocol used by the proxy (e.g., HTTP, HTTPS, SOCKS).
+    ///    - connectionProtocol: The protocol used by the proxy (HTTP or SOCKS). The connection to an HTTP proxy is plaintext: there is no TLS to the proxy itself.
     ///
     /// - Returns: A new instance of `Proxy`.
     ///

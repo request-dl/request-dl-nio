@@ -28,9 +28,12 @@ import RequestDLInternals
 /// (everything but Apple's), the proxy URL's scheme must be `http` or a SOCKS one (`socks`,
 /// `socks4`, `socks4a`, `socks5`, `socks5h`); the user name and the password in it are
 /// percent-decoded once, as curl does. An `https://` proxy, or any other scheme, fails the
-/// request instead of being spoken to in plaintext, with its `CONNECT` request and credentials
-/// unencrypted, or being skipped. Name a proxy that speaks `http`, or declare a ``Proxy``. A
-/// value with no scheme (`proxy.corp:3128`) is an HTTP proxy, as in curl.
+/// request with an ``UnsupportedProxySchemeError`` instead of being spoken to in plaintext, with
+/// its `CONNECT` request and credentials unencrypted, or being skipped. There is no TLS
+/// connection to a proxy here, and a declared ``Proxy`` has none either, so the remedy is a
+/// proxy that listens for plain HTTP, named with `http://` (`https_proxy=http://proxy.corp:3128`).
+/// A value with no scheme (`proxy.corp:3128`) is an HTTP proxy, as in curl, with the port
+/// `http://` gets when there is none.
 ///
 /// > Note: Which environment variables are read is close to curl's, with these differences, for
 /// the platforms that read them: `https` URLs read `https_proxy` (or `HTTPS_PROXY`) and every

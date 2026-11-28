@@ -166,7 +166,9 @@ struct Resolve<Root: Property>: Sendable {
     /// same way it does for an explicit one.
     ///
     /// - Throws: ``ProxyAutoConfigurationError`` when the system's proxy is a PAC script that
-    /// cannot be asked and the request declared ``SystemProxy/PACFailurePolicy/fail``.
+    /// cannot be asked and the request declared ``SystemProxy/PACFailurePolicy/fail``, and
+    /// ``UnsupportedProxySchemeError`` when an environment variable names a proxy with a scheme
+    /// that is not supported.
     private func sessionConfiguration(for make: Make) async throws -> Internals.Session.Configuration {
         guard resolvesSystemProxy, make.resolvesSystemProxy, make.sessionConfiguration.proxy == nil else {
             // An explicit `Proxy` wins. Declaring both leaves the explicit one in effect.
@@ -183,6 +185,8 @@ struct Resolve<Root: Property>: Sendable {
             )
         } catch let failure as Internals.PACEvaluationFailure {
             throw ProxyAutoConfigurationError(failure)
+        } catch let failure as Internals.UnsupportedProxySchemeError {
+            throw UnsupportedProxySchemeError(failure)
         }
 
         return configuration

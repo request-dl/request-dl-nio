@@ -10,7 +10,8 @@ extension Internals {
     ///
     /// Going on would send `CONNECT` and the `Proxy-Authorization` header in plaintext to a port
     /// that expects a TLS handshake, and going direct would send around a proxy that the
-    /// environment asks for. The request fails instead.
+    /// environment asks for. The request fails instead, with the public
+    /// `UnsupportedProxySchemeError`.
     ///
     /// Holds the name of the variable and the scheme, never the value: the value can carry
     /// credentials.
@@ -23,19 +24,26 @@ extension Internals {
         package let scheme: String
 
         package var description: String {
-            """
-            The proxy named by the environment variable \(variable) uses the scheme "\(scheme)", \
-            which is not supported: RequestDL speaks to a proxy in plaintext, over http, or through \
-            SOCKS (socks, socks4, socks4a, socks5 or socks5h), and an https proxy would receive its \
-            CONNECT request and its credentials unencrypted. The request was not sent. Name a \
-            proxy that speaks http or SOCKS, declare a Proxy for it, or remove the \
-            variable.
-            """
+            Self.message(variable: variable, scheme: scheme)
         }
 
         package init(variable: String, scheme: String) {
             self.variable = variable
             self.scheme = scheme
+        }
+
+        /// What the error says, shared with the public error that wraps this one.
+        package static func message(variable: String, scheme: String) -> String {
+            """
+            The proxy named by the environment variable \(variable) uses the scheme "\(scheme)", \
+            which is not supported: RequestDL speaks to a proxy in plaintext, over http, or through \
+            SOCKS (socks, socks4, socks4a, socks5 or socks5h), and has no TLS connection to a proxy, \
+            so an https proxy would receive its CONNECT request and its credentials unencrypted. \
+            The request was not sent. If the proxy listens for plain HTTP, write the variable as \
+            http://host:port (for example \(variable)=http://host:port); a proxy that only speaks \
+            TLS cannot be used. Declaring a Proxy does not get around this: it has no TLS mode \
+            either.
+            """
         }
     }
 }
