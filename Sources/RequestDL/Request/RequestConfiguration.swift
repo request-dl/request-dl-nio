@@ -216,6 +216,10 @@ public struct RequestConfiguration: Sendable {
         // AsyncHTTPClient lets an empty header name through; the rule is the one `.urlSession` has.
         try Internals.HeaderValidation.validate(headers)
 
+        // A port that does not fit in 16 bits is not an error for `HTTPClient.Request`: NIOCore
+        // traps on it when the connection target is made, and the process ends.
+        try Internals.URLPortValidation.validate(url: url)
+
         return try HTTPClient.Request(
             url: url,
             method: method.map { .init(rawValue: $0) } ?? .GET,
@@ -280,6 +284,9 @@ extension RequestConfiguration {
         guard let requestURL = URL(string: url) else {
             throw InvalidRequestURLError(url: url)
         }
+
+        // `URLSession` answers it with a connection error: the same one the other executor gives.
+        try Internals.URLPortValidation.validate(url: url)
 
         // Before anything is added: `URLRequest` checks nothing, so a name of `X-A: injected` would
         // go out as the line `X-A: injected: v` and a NUL in a value as a NUL. `.nio` refuses both

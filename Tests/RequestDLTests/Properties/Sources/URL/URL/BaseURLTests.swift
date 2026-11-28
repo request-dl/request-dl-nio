@@ -211,6 +211,35 @@ struct BaseURLTests {
         }
     }
 
+    /// A port above 65535 ended the process on `.nio` and `.nioTransportServices`: NIOCore traps in
+    /// `in_port_t(port)` when the connection target is made, with no error to catch.
+    @Test(arguments: ["127.0.0.1:99999", "127.0.0.1:65536", "[::1]:70000", "localhost:99999", "127.0.0.1:12ab"])
+    func url_whenThePortDoesNotFitIn16Bits_throwsUnexpectedHost(host: String) async throws {
+        do {
+            _ = try await resolve(
+                TestProperty {
+                    BaseURL(.http, host: host)
+                }
+            )
+
+            Issue.record("Not expecting success for \(host)")
+        } catch let error as BaseURLError {
+            #expect(error.context == .unexpectedHost)
+            #expect(error.baseURL == host)
+        }
+    }
+
+    @Test(arguments: ["127.0.0.1:65535", "127.0.0.1:0", "127.0.0.1:", "[::1]:8080", "localhost"])
+    func url_whenThePortFits_isAccepted(host: String) async throws {
+        let resolved = try await resolve(
+            TestProperty {
+                BaseURL(.http, host: host)
+            }
+        )
+
+        #expect(resolved.requestConfiguration.baseURL == "http://\(host)")
+    }
+
     @Test
     func url_whenHostContainsAPath_throwsUnexpectedHostInsteadOfTruncating() async throws {
         // Given

@@ -98,6 +98,12 @@ extension Internals {
                 // headers has been checked against the origin it is now going to.
                 sanitize(&redirectRequest, from: previousURL)
 
+                // AsyncHTTPClient does not check the port of the URL a strategy answers with: one
+                // that does not fit in 16 bits ends the process in NIOCore.
+                guard Internals.URLPortValidation.isValid(url: redirectRequest.url) else {
+                    throw Internals.RedirectError(.invalidURL(nil))
+                }
+
                 // `.RAW(value:)` is written on the request line as it is, and this method comes from
                 // a strategy: no more trusted than the caller's own.
                 try Internals.MethodValidation.validate(redirectRequest.method)

@@ -1862,6 +1862,13 @@ extension Internals.URLSessionClient {
             var request = try rewrittenByURLOverrides(proposedRequest)
             let previous = lock.withLock { _lastRequest }
 
+            // The system follows a `Location` with a port that does not fit in 16 bits and fails
+            // with its own connection error, where `.nio` ends the process. The same error as
+            // every other `Location` that cannot be followed.
+            guard Internals.URLPortValidation.isValid(url: request.url?.absoluteString ?? "") else {
+                throw Internals.RedirectError(.invalidURL(nil))
+            }
+
             // `Authorization` and `Proxy-Authorization` stay with a redirect that does not leave
             // the origin they were sent to, as with AsyncHTTPClient and as `RedirectRequest`
             // documents; `URLSession` takes them off every redirect. What leaves the origin is

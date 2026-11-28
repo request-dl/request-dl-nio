@@ -130,6 +130,51 @@ struct RedirectExecutorParityTests {
         }
     }
 
+    #if canImport(Darwin)
+    /// A `Location` with a port that does not fit in 16 bits ends the process on `.nio` and
+    /// `.nioTransportServices`, inside AsyncHTTPClient (NIOCore's `in_port_t(port)` traps), so it
+    /// is not run there. `URLSession` followed it and failed with its own connection error; it is
+    /// the package's now, and the request never leaves for it.
+    @Test(arguments: [Mode.standard, .follow, .strategy])
+    func dataTask_whenTheLocationHasAPortThatDoesNotFit_urlSessionFailsWithTheRedirectError(
+        mode: Mode
+    ) async throws {
+        // Given
+        let server = try await ScriptedServer { _ in .redirect(to: "http://127.0.0.1:99999/") }
+        let strategyWasAsked = LockedValueBox(false)
+
+        // When
+        var thrown: RedirectError?
+
+        do {
+            _ = try await DataTask {
+                BaseURL(.http, host: "127.0.0.1:\(server.port)")
+                Path("/start")
+
+                if mode == .strategy {
+                    TransferTestExecutor.urlSession.pinnedSession.onRedirect { context in
+                        strategyWasAsked.withLockedValue { $0 = true }
+                        return .follow(context.redirectRequest)
+                    }
+                } else {
+                    mode.apply(to: TransferTestExecutor.urlSession.pinnedSession)
+                }
+            }
+            .result()
+        } catch let error as RedirectError {
+            thrown = error
+        }
+
+        let requests = server.requests
+        await server.shutdown()
+
+        // Then
+        #expect(thrown?.reason == .invalidURL)
+        #expect(requests.map(\.uri) == ["/start"])
+        #expect(!strategyWasAsked.withLockedValue { $0 })
+    }
+    #endif
+
     /// A host is the same origin in whatever case it is spelled (RFC 6454). AsyncHTTPClient compares
     /// the URLs as written and took `Authorization` off this redirect; `URLSession` is handed a
     /// normalized `Location` and kept it, so the same request was a 401 on one executor and a 200 on

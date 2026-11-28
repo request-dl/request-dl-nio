@@ -387,6 +387,37 @@ extension InternalsNIORedirectStrategyAdapterTests {
         }
     }
 
+    /// AsyncHTTPClient does not check the port of the URL a strategy answers with, and NIOCore
+    /// traps on one that does not fit in 16 bits: the process ends instead of the redirect failing.
+    @Test(arguments: ["http://127.0.0.1:99999/next", "http://127.0.0.1:65536/"])
+    func redirectDecision_whenTheStrategyAnswersWithAPortThatDoesNotFit_failsWithInvalidURL(url: String) {
+        let strategy = RecordingStrategy { context in
+            var request = context.redirectRequest
+            request.url = url
+            return .follow(request)
+        }
+
+        let adapter = Internals.NIORedirectStrategyAdapter(strategy: strategy)
+
+        let context = HTTPClientRedirectContext(
+            redirectRequest: HTTPClientRequest(url: "https://example.com/redirected"),
+            response: .init(version: .http1_1, status: .found),
+            history: [
+                HTTPClientRequestResponse(
+                    request: HTTPClientRequest(url: "https://example.com/original"),
+                    responseHead: .init(version: .http1_1, status: .found)
+                )
+            ],
+            redirectCount: 0
+        )
+
+        let error = #expect(throws: Internals.RedirectError.self) {
+            try adapter.redirectDecision(for: context)
+        }
+
+        #expect(error?.reason == .invalidURL(nil))
+    }
+
     /// A strategy's headers are no more trusted than the caller's, and the error for a rejected
     /// one must not carry the value: AsyncHTTPClient's own does.
     @Test

@@ -2,6 +2,8 @@
 // See LICENSE for this package's licensing information.
 //
 
+import RequestDLInternals
+
 #if canImport(FoundationEssentials)
 import FoundationEssentials
 #else
@@ -111,6 +113,12 @@ extension FlexibleURLNode {
 
         var fullHost = host
         if let port = components.port {
+            // See `Internals.URLPortValidation`: the number that does not fit in 16 bits is the
+            // one that ends the process on `.nio`.
+            guard Internals.URLPortValidation.isValid(port: port) else {
+                throw FlexibleURLError(context: .invalidURL, url: redactedURL)
+            }
+
             fullHost += ":\(port)"
         }
 

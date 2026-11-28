@@ -52,6 +52,12 @@ extension URLOverrideEndpoint {
             throw URLOverrideError(context: .invalidURL, url: url)
         }
 
+        // A rule that maps to a port that does not fit in 16 bits would send the redirect it
+        // covers to a URL that ends the process on `.nio` (see `Internals.URLPortValidation`).
+        if let port = components.port, !Internals.URLPortValidation.isValid(port: port) {
+            throw URLOverrideError(context: .invalidURL, url: url)
+        }
+
         // `percentEncodedPath`, in the canonical form `RequestConfiguration.url` gives the request's
         // own path, so a rule written with `%2F` or a space matches the request it was written for.
         self.init(
