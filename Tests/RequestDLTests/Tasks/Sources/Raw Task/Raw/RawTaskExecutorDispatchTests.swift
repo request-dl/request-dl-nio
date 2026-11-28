@@ -420,7 +420,9 @@ struct RawTaskExecutorDispatchTests {
     func dataTask_whenResourceTimeoutFiresMidFlightUnderRequiredURLSession_cancelsTheUnderlyingURLSessionTaskAndThrows()
         async throws
     {
-        try await withPartialResponseServer { port in
+        let connections = RawServerConnections()
+
+        try await withPartialResponseServer(connections: connections) { port in
             // Given
             let content = TestProperty {
                 BaseURL(.http, host: "127.0.0.1:\(port)")
@@ -430,25 +432,18 @@ struct RawTaskExecutorDispatchTests {
                 Timeout(.milliseconds(200), for: .resource)
             }
 
-            let resolved = try await resolve(content)
-
-            guard case .urlSession(let client) = try await resolved.session.resolvedClient() else {
-                Issue.record("Expected .urlSession")
-                return
-            }
-
-            #expect(!client.isRunning)
-
             // When / Then: the server never finishes the body, so this can only complete by the
             // deadline actually firing.
             await #expect(throws: ResourceTimeoutError.self) {
                 _ = try await DataTask { content }.extractPayload().result()
             }
 
-            // Then: not just an error thrown at the caller. The live `URLSessionTask` behind it
-            // actually got torn down. `didCompleteWithError:` releases state asynchronously, so
-            // poll briefly rather than asserting immediately.
-            try await eventually(timeout: 15) { !client.isRunning }
+            // Then: not just an error thrown at the caller. The request did reach the server, and
+            // the connection behind it actually got torn down. Asked of the server, as in the
+            // drop-mid-flight tests: the client that ran the request is not known from out here.
+            // The teardown is asynchronous, so poll briefly rather than asserting immediately.
+            #expect(connections.totalOpened > 0)
+            try await eventually(timeout: 15) { connections.open == 0 }
         }
     }
 
@@ -578,13 +573,20 @@ private func withPartialResponseServer<Result>(
 private final class RawServerConnections: Sendable {
 
     private let count = LockedValueBox(0)
+    private let total = LockedValueBox(0)
 
     var open: Int {
         count.withLockedValue { $0 }
     }
 
+    /// How many connections were ever opened.
+    var totalOpened: Int {
+        total.withLockedValue { $0 }
+    }
+
     func opened() {
         count.withLockedValue { $0 += 1 }
+        total.withLockedValue { $0 += 1 }
     }
 
     func closed() {
