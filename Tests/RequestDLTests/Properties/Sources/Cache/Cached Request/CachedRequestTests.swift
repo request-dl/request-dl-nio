@@ -569,7 +569,7 @@ struct CachedRequestTests {
         // slow enough to take longer than that between caching the entry and validating it found
         // the entry expired: the revalidation `HEAD` had already used up the server's one
         // response, so the refetch got the server's default one instead.
-        let cacheData = await mockCachedData(makeHeaders(eTag: eTag, maxAgeSeconds: 3_600))
+        let cacheData = await mockCachedData(makeHeaders(eTag: eTag, maxAgeSeconds: 3_600), includeContentLength: false)
         let cacheKey = "https://" + testState.localServer.baseURL + testState.uri
 
         // When
@@ -682,7 +682,7 @@ struct CachedRequestTests {
         let cacheKey = "https://" + testState.localServer.baseURL + testState.uri
 
         await testState.dataCache.setCachedData(
-            await mockCachedData(makeHeaders(eTag: eTag, maxAgeSeconds: 3_600)),
+            await mockCachedData(makeHeaders(eTag: eTag, maxAgeSeconds: 3_600), includeContentLength: false),
             forKey: cacheKey
         )
 
@@ -713,7 +713,7 @@ struct CachedRequestTests {
         let cacheKey = "https://" + testState.localServer.baseURL + testState.uri
 
         await testState.dataCache.setCachedData(
-            await mockCachedData(makeHeaders()),
+            await mockCachedData(makeHeaders(eTag: UUID())),
             forKey: cacheKey
         )
 
@@ -758,7 +758,7 @@ struct CachedRequestTests {
         let cacheKey = "https://" + testState.localServer.baseURL + testState.uri
 
         await testState.dataCache.setCachedData(
-            await mockCachedData(makeHeaders(eTag: eTag, maxAgeSeconds: 3_600)),
+            await mockCachedData(makeHeaders(eTag: eTag, maxAgeSeconds: 3_600), includeContentLength: false),
             forKey: cacheKey
         )
 
@@ -786,7 +786,7 @@ struct CachedRequestTests {
         let cacheKey = "https://" + testState.localServer.baseURL + testState.uri
 
         await testState.dataCache.setCachedData(
-            await mockCachedData(makeHeaders()),
+            await mockCachedData(makeHeaders(eTag: UUID())),
             forKey: cacheKey
         )
 
@@ -907,7 +907,7 @@ struct CachedRequestTests {
     func cache_whenReloadAndValidateCachedDataHeadersChange_updatesCachedHeaders() async throws {
         let testState = try await TestState()
         let eTag = UUID()
-        let cacheData = await mockCachedData(makeHeaders(eTag: eTag))
+        let cacheData = await mockCachedData(makeHeaders(eTag: eTag), includeContentLength: false)
         let cacheKey = "https://" + testState.localServer.baseURL + testState.uri
 
         // When
@@ -1901,7 +1901,7 @@ extension CachedRequestTests {
         let monitor = RecordingMonitor()
 
         await testState.dataCache.setCachedData(
-            await mockCachedData(makeHeaders(eTag: eTag, maxAgeSeconds: 3_600)),
+            await mockCachedData(makeHeaders(eTag: eTag, maxAgeSeconds: 3_600), includeContentLength: false),
             forKey: cacheKey
         )
 
@@ -1930,7 +1930,7 @@ extension CachedRequestTests {
         let monitor = RecordingMonitor()
 
         await testState.dataCache.setCachedData(
-            await mockCachedData(makeHeaders()),
+            await mockCachedData(makeHeaders(eTag: UUID())),
             forKey: cacheKey
         )
 

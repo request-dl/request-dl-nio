@@ -267,11 +267,11 @@ extension Internals {
         /// the same bytes as a credential are not the same value, and so that the identity is not
         /// written to the record as it is.
         ///
-        /// When the cache has an `encryptionKey` the digest is an HMAC under a key derived from
-        /// it (`hmac-sha256:`), which nobody can compute, or test a guess against, without that
-        /// key. Without one it is the plain SHA-256 (`sha256:`), which is not a secret: an
+        /// When the cache has an `encryptionKey` the record is sealed, and the digest in it is an
+        /// HMAC under a key derived from the key (`hmac-sha256:`) as well: a second layer, not the
+        /// protection. Without one it is the plain SHA-256 (`sha256:`), which is not a secret: an
         /// identity with little entropy (a numeric user ID, an email address) can be recovered
-        /// from a record someone can read. A record written with the other kind of digest, or
+        /// from a record someone can read, and that record has the response in plain text too. A record written with the other kind of digest, or
         /// under another key, does not match: it is a miss, and is replaced by the response.
         private var requestIdentityDigest: String? {
             guard let identity = requestConfiguration.cacheIdentity?.trimming(where: \.isWhitespace),
@@ -782,6 +782,14 @@ extension Internals {
             cached cachedData: CachedData,
             revalidation: Internals.RequestMetricsCollector
         ) async -> RequestDL.HTTPHeaders? {
+            // Nothing to confirm it with: the answer to a `HEAD` can only be "a response", and one
+            // that has neither validator is never accepted below. The request that follows is the
+            // same either way, so this one is not sent.
+            guard hasValidator(cachedData.response.headers) else {
+                logger?.log(level: .info, "Cache not validated - the entry has no ETag or Last-Modified to send")
+                return nil
+            }
+
             var requestConfiguration = requestConfiguration
             requestConfiguration.method = "HEAD"
 
@@ -865,6 +873,19 @@ extension Internals {
                 }
             }
 
+            // A `HEAD` that matches the validators and reports another size than the stored one is
+            // not the same representation (RFC 9111 §4.3.5): the stored body is not served.
+            let storedLength = cachedData.response.headers["Content-Length"] ?? []
+            let freshLength = head.headerValues(named: "Content-Length")
+
+            if !storedLength.isEmpty, !freshLength.isEmpty, storedLength != freshLength {
+                logger?.log(
+                    level: .info,
+                    "Cache invalidated (the HEAD reports another Content-Length), will fetch fresh data"
+                )
+                return nil
+            }
+
             guard hasValidatorEvidence else {
                 logger?.log(
                     level: .info,
@@ -874,6 +895,12 @@ extension Internals {
             }
 
             return RequestDL.HTTPHeaders(head.headers.map { ($0.name, $0.value) })
+        }
+
+        /// Whether a response has an `ETag` or a `Last-Modified`, which is what a request that
+        /// confirms it is made of.
+        private func hasValidator(_ headers: RequestDL.HTTPHeaders) -> Bool {
+            !(headers["ETag"] ?? []).isEmpty || !(headers["Last-Modified"] ?? []).isEmpty
         }
 
         /// Sets a conditional request header from the values the cached response carries.
@@ -1464,16 +1491,6 @@ extension Internals {
 
         // MARK: - Private methods, header parsing
 
-        /// Whether the response asks not to be served without the origin's confirmation, or not to
-        /// be written down: `no-cache` and `no-store`. What may be stored is ``allowsStoring(_:)``.
-        ///
-        /// - Note: `no-store` is honoured as of 4.0. It was ignored, and it is the stronger of
-        /// the two: `no-cache` allows storing as long as the entry is revalidated before reuse,
-        /// while `no-store` forbids writing it down at all. A response carrying it was being
-        /// persisted to disk regardless, which for anything with an `Authorization` header or a
-        /// session cookie in the body is the exact case the directive exists to prevent.
-        ///
-        /// Compared lowercased, since cache directives are case insensitive.
         /// Whether `Cache-Control` and the validators let the response be written down.
         ///
         /// Only `no-store` forbids it (RFC 9111 §3, §5.2.2.5). `no-cache` allows storing and
@@ -1500,9 +1517,19 @@ extension Internals {
                 return true
             }
 
-            return !(headers["ETag"] ?? []).isEmpty || !(headers["Last-Modified"] ?? []).isEmpty
+            return hasValidator(headers)
         }
 
+        /// Whether the response asks not to be served without the origin's confirmation, or not to
+        /// be written down: `no-cache` and `no-store`. What may be stored is ``allowsStoring(_:)``.
+        ///
+        /// - Note: `no-store` is honoured as of 4.0. It was ignored, and it is the stronger of
+        /// the two: `no-cache` allows storing as long as the entry is revalidated before reuse,
+        /// while `no-store` forbids writing it down at all. A response carrying it was being
+        /// persisted to disk regardless, which for anything with an `Authorization` header or a
+        /// session cookie in the body is the exact case the directive exists to prevent.
+        ///
+        /// Compared lowercased, since cache directives are case insensitive.
         private func containsNoCache(headers: [String]) -> Bool {
             for directive in directives(headers) {
                 // Prefix, not equality: `no-cache` may carry a field list, as in

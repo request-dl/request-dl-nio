@@ -986,6 +986,82 @@ struct CacheRevalidationTests {
         #expect(stored?.response.headers["Age"] == nil)
     }
 
+    // MARK: - The conditional HEAD
+
+    /// With neither `ETag` nor `Last-Modified` the `HEAD` has nothing to say, and nothing it
+    /// answers is taken as a confirmation: the request that follows is the same without it.
+    @Test
+    func revalidation_whenTheEntryHasNoValidator_noHeadIsSent() async throws {
+        // Given
+        let dataCache = makeCache()
+        let configuration = makeConfiguration(strategy: .reloadAndValidateCachedData)
+
+        await store(response([("Cache-Control", "max-age=3600")]), key: configuration.url, in: dataCache)
+
+        let client = Client(head: head(status: 304, [("Cache-Control", "max-age=3600")]))
+
+        // When
+        let output = await decide(configuration, in: dataCache, client: client)
+
+        // Then
+        #expect(client.requests == 0)
+        #expect(isServed(output) == false)
+    }
+
+    /// RFC 9111 §4.3.5: a `HEAD` that matches the validators and reports another size is not the
+    /// same representation.
+    @Test(arguments: [("4", true), ("999", false)])
+    func revalidation_whenTheHeadAnswers200_itsContentLengthHasToBeTheStoredOne(
+        _ length: String,
+        isServedFromCache: Bool
+    ) async throws {
+        // Given
+        let dataCache = makeCache()
+        let configuration = makeConfiguration(strategy: .reloadAndValidateCachedData)
+
+        await store(
+            response([("ETag", "\"v1\""), ("Content-Length", "4"), ("Cache-Control", "max-age=3600")]),
+            key: configuration.url,
+            in: dataCache
+        )
+
+        let client = Client(
+            head: head(
+                status: 200,
+                [("ETag", "\"v1\""), ("Content-Length", length), ("Cache-Control", "max-age=3600")]
+            )
+        )
+
+        // When
+        let output = await decide(configuration, in: dataCache, client: client)
+
+        // Then
+        #expect(client.requests == 1)
+        #expect(isServed(output) == isServedFromCache)
+    }
+
+    /// A `HEAD` that says nothing of the size (some servers leave it out) is not a disagreement.
+    @Test
+    func revalidation_whenTheHeadAnswers200WithoutAContentLength_theEntryIsConfirmed() async throws {
+        // Given
+        let dataCache = makeCache()
+        let configuration = makeConfiguration(strategy: .reloadAndValidateCachedData)
+
+        await store(
+            response([("ETag", "\"v1\""), ("Content-Length", "4"), ("Cache-Control", "max-age=3600")]),
+            key: configuration.url,
+            in: dataCache
+        )
+
+        let client = Client(head: head(status: 200, [("ETag", "\"v1\""), ("Cache-Control", "max-age=3600")]))
+
+        // When
+        let output = await decide(configuration, in: dataCache, client: client)
+
+        // Then
+        #expect(isServed(output))
+    }
+
     // MARK: - A revalidation does not touch an entry written meanwhile
 
     /// `DataCache` keys an entry by URL, so another account's request for the same URL replaces
