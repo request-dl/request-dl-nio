@@ -355,8 +355,8 @@ struct CURLCommandParserTests {
         ("curl -F s3cr3t https://example.com", "-F", .malformedArgument),
         ("curl --form-string s3cr3t https://example.com", "--form-string", .malformedArgument),
         ("curl --max-redirs s3cr3t https://example.com", "--max-redirs", .malformedArgument),
-        ("curl --url https://a.example --url https://user:s3cr3t@b.example", "--url", .unsupportedFlag),
-        ("curl https://a.example https://user:s3cr3t@b.example", "URL", .unsupportedFlag),
+        ("curl --url https://a.example --url https://user:s3cr3t@b.example", "second URL", .unsupportedFlag),
+        ("curl https://a.example https://user:s3cr3t@b.example", "second URL", .unsupportedFlag),
     ])
     func errorsNameTheFlagAndNeverTheValue(
         _ command: String,
@@ -370,6 +370,44 @@ struct CURLCommandParserTests {
         #expect(error?.context == context)
         #expect(error?.token == token)
         #expect(error?.description.contains("s3cr3t") == false)
+    }
+
+    /// curl lets a value be written attached to its flag, and the tokenizer does not split it: the
+    /// whole token would be reported as the flag, credential included.
+    @Test(arguments: [
+        ("curl -uadmin:s3cr3t https://example.com", "-u"),
+        ("curl -uadmins3cr3t https://example.com", "-u"),
+        ("curl -HAuthorization:Bearer_s3cr3t https://example.com", "-H"),
+        ("curl -xhttp://u:s3cr3t@proxy.example.com:3128 https://example.com", "-x"),
+        ("curl -xhttp://u:s3cr3t＠proxy.example.com:3128 https://example.com", "-x"),
+        ("curl --user=admin:s3cr3t https://example.com", "--user"),
+        ("curl --header=Authorization:Bearer_s3cr3t https://example.com", "--header"),
+        ("curl --not-a-flag https://example.com", "--not-a-flag"),
+        ("curl -sSL https://example.com", "-sSL"),
+        ("curl -Z https://example.com", "-Z"),
+    ])
+    func aValueAttachedToItsFlag_isNeverReported(_ command: String, _ token: String) async {
+        let error = await #expect(throws: CURLParsingError.self) {
+            try await CURLCommandParser.parseCommand(command)
+        }
+
+        #expect(error?.context == .unsupportedFlag)
+        #expect(error?.token == token)
+        #expect(error?.description.contains("s3cr3t") == false)
+    }
+
+    @Test
+    func theDescriptionCallsAFlagAFlagAndAnythingElseAnArgument() async {
+        let flag = await #expect(throws: CURLParsingError.self) {
+            try await CURLCommandParser.parseCommand("curl -x https://proxy.example.com https://example.com")
+        }
+
+        let second = await #expect(throws: CURLParsingError.self) {
+            try await CURLCommandParser.parseCommand("curl https://a.example https://b.example")
+        }
+
+        #expect(flag?.description == "Unsupported curl flag: -x https://")
+        #expect(second?.description == "Unsupported curl argument: second URL")
     }
 
     @Test
@@ -707,6 +745,7 @@ struct CURLCommandParserTests {
         ("http://[2001:db8::1]:3128/", "2001:db8::1", 3_128),
         ("socks5://[::1]:1081", "::1", 1_081),
         ("[::1]:8080", "::1", 8_080),
+        ("http://[fe80::1%25en0]:3128", "fe80::1%en0", 3_128),
     ])
     func proxyURL_dropsThePathAndTheBracketsOfAnIPv6Host(_ value: String, _ host: String, _ port: Int) async throws {
         let proxy = try await proxy("curl -x '\(value)' https://example.com")
@@ -744,6 +783,8 @@ struct CURLCommandParserTests {
         ("curl --proxy HTTPS://john:s3cr3t@proxy.example.com https://example.com", "--proxy https://"),
         ("curl -x ftp://proxy.example.com:21 https://example.com", "-x ftp://"),
         ("curl -x quic://u:s3cr3t@proxy.example.com https://example.com", "-x quic://"),
+        ("curl -x https:// https://example.com", "-x https://"),
+        ("curl -x https://proxy.example.com:99999 https://example.com", "-x https://"),
     ])
     func proxyURL_withAnUnsupportedScheme_isRefusedWithoutTheCredentials(_ command: String, _ token: String) async {
         let error = await #expect(throws: CURLParsingError.self) {

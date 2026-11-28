@@ -158,7 +158,7 @@ enum CURLCommandParser {
                 // Same rule as a second bare trailing URL below: only one URL total, from whichever
                 // form names it. A repeated `--url` is rejected, just like a bare argument.
                 guard url == nil else {
-                    throw CURLParsingError(.unsupportedFlag, token: token)
+                    throw CURLParsingError(.unsupportedFlag, token: "second URL")
                 }
 
                 url = urlValue
@@ -257,12 +257,12 @@ enum CURLCommandParser {
 
             default:
                 guard !token.hasPrefix("-") else {
-                    throw CURLParsingError(.unsupportedFlag, token: token)
+                    throw CURLParsingError(.unsupportedFlag, token: flagPart(of: token))
                 }
 
                 // A second URL: the error names no token, since a URL can carry credentials.
                 guard url == nil else {
-                    throw CURLParsingError(.unsupportedFlag, token: "URL")
+                    throw CURLParsingError(.unsupportedFlag, token: "second URL")
                 }
 
                 url = token
@@ -460,12 +460,19 @@ enum CURLCommandParser {
     /// Every error names `flag` (the one the user typed) and never `value`, which can hold the
     /// credentials. The one exception is the scheme of a refused proxy, which is no secret.
     private static func makeProxy(_ value: String, flag: String) throws -> Internals.Proxy {
-        guard let locator = Internals.Proxy.Locator(value) else {
-            throw CURLParsingError(.malformedArgument, token: flag)
+        // The scheme is judged before the rest is read, so that `https://` with nothing after it
+        // is refused for its scheme and not reported as malformed.
+        if let scheme = Internals.Proxy.Locator.scheme(of: value),
+            Internals.Proxy.Locator.connection(forScheme: scheme) == nil
+        {
+            throw CURLParsingError(.unsupportedFlag, token: "\(flag) \(scheme)://")
         }
 
-        guard let connectionProtocol = locator.connection else {
-            throw CURLParsingError(.unsupportedFlag, token: "\(flag) \(locator.scheme ?? "")://")
+        guard
+            let locator = Internals.Proxy.Locator(value),
+            let connectionProtocol = locator.connection
+        else {
+            throw CURLParsingError(.malformedArgument, token: flag)
         }
 
         var authorization: Internals.Proxy.Authorization?
@@ -633,6 +640,29 @@ enum CURLCommandParser {
 
             throw CURLParsingError(.unsupportedFlag, token: hasAuthority ? "\(scheme)://" : "URL scheme")
         }
+    }
+
+    /// The short flags of the subset that take no value, which curl lets be written together
+    /// (`-sSL`).
+    private static let flagsWithoutAValue: Set<Character> = ["s", "S", "v", "i", "L", "G", "k", "#"]
+
+    /// The part of an unrecognized token that is the flag, for an error. The tokenizer does not
+    /// split a value that is written attached to its flag, and curl allows `-uadmin:secret`,
+    /// `-HAuthorization:...` and `--user=admin:secret`, so the whole token can hold a credential:
+    /// a long flag is cut at its `=`, and a short one is cut after its letter, unless every
+    /// character in it is a flag that takes no value (`-sSL`), which holds no secret.
+    private static func flagPart(of token: String) -> String {
+        if token.hasPrefix("--") {
+            return token.firstIndex(of: "=").map { String(token[..<$0]) } ?? token
+        }
+
+        let letters = token.dropFirst()
+
+        guard letters.count > 1, !letters.allSatisfy(flagsWithoutAValue.contains) else {
+            return token
+        }
+
+        return String(token.prefix(2))
     }
 
     /// Parses one `--form-string` field: `name=value`, the value as it is.

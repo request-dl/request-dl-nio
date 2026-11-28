@@ -14,6 +14,10 @@ public struct CURLParsingError: Error, Sendable, Hashable {
         /// A flag outside the documented subset (`-X`/`-H`/`-d`/`-F`/`-u`/`--url`/`-G`, plus
         /// their long forms), or one that ``CURLTask/Capabilities`` the task was given do not
         /// cover (`-F name=@path`, `-k`, `-x`, `--resolve`, `--cacert`, `--cert`, `--key`).
+        ///
+        /// It also covers what the subset cannot do with a flag it does support: a proxy with a
+        /// scheme that is not supported (``token`` is `-x https://`), a URL whose scheme is not
+        /// `http` or `https`, and a second URL in the same command (``token`` is `second URL`).
         case unsupportedFlag
 
         /// A flag that takes a value was the last token, or its value didn't parse (a `-F`
@@ -33,7 +37,16 @@ public struct CURLParsingError: Error, Sendable, Hashable {
     /// What went wrong.
     public let context: Context
 
-    /// The offending token, when the failure is tied to one (absent for ``Context/missingURL``).
+    /// What the failure is tied to, when it is tied to anything: the flag that was wrong (`-H`,
+    /// `--max-redirs`), and for a flag written with its value attached (`-uadmin:secret`,
+    /// `--user=admin:secret`) only the flag part of it. It is never the value that was typed after
+    /// the flag, which can be a header, a credential or a URL with a password in it, because
+    /// callers log errors. Other values: a refused proxy scheme (`-x https://`), a URL scheme
+    /// (`ftp://`), `second URL` for a command with two URLs, and `URL scheme` for a URL that has
+    /// none to name.
+    ///
+    /// Absent for ``Context/missingURL``, ``Context/unterminatedQuote`` (the text of the open
+    /// quote is not kept) and ``Context/danglingEscape``.
     public let token: String?
 
     init(_ context: Context, token: String? = nil) {
@@ -49,7 +62,12 @@ extension CURLParsingError: CustomStringConvertible {
     public var description: String {
         switch context {
         case .unsupportedFlag:
-            return "Unsupported curl flag: \(token ?? "")"
+            // What is not a flag (a second URL, a URL scheme) is not called one.
+            guard let token, !token.hasPrefix("-") else {
+                return "Unsupported curl flag: \(token ?? "")"
+            }
+
+            return "Unsupported curl argument: \(token)"
         case .malformedArgument:
             return "Malformed curl argument: \(token ?? "")"
         case .missingURL:
