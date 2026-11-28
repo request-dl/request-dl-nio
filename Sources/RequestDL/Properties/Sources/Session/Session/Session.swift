@@ -469,7 +469,9 @@ public struct Session: Property {
     /// > Note: A port must be a number from 0 to 65535. A `Location` with any other port
     /// (`http://127.0.0.1:99999/`, `:65536`, a number too long to be one, `:12ab`) fails the
     /// request on every executor with a ``RedirectError`` whose reason is
-    /// ``RedirectError/Reason/invalidURL``, and nothing is sent to that port. A redirect strategy is
+    /// ``RedirectError/Reason/invalidURL``, and nothing is sent to that port (on `.nio` and
+    /// `.nioTransportServices` the package refuses it, and so does AsyncHTTPClient 1.42.5 and later
+    /// if it gets that far). A redirect strategy is
     /// not asked about such a `Location`, so `.doNotFollow` cannot keep its `3xx`, which is what it
     /// does for a `Location` that is not a URL at all (see the note above). A strategy that answers
     /// with such a port fails the request the same way. The other places a URL comes from refuse it

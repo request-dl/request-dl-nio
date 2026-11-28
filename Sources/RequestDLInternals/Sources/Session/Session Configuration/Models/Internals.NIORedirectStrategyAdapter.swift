@@ -43,9 +43,10 @@ extension Internals {
                 return .doNotFollow
             }
 
-            // AsyncHTTPClient refuses a port above 65535 itself, but reads one that does not fit in
-            // an `Int` as no port, and `URLSession` is no better placed: the strategy is not asked
-            // about a `Location` that names no place to send the request to, on any executor.
+            // AsyncHTTPClient (1.42.5 and later) refuses such a port itself, but only once it has
+            // built the candidate, and an earlier one reads a port that does not fit in an `Int`
+            // as no port. The strategy is not asked about a `Location` that names no place to send
+            // the request to, on any executor.
             guard Internals.URLPortValidation.isValid(url: context.redirectRequest.url) else {
                 throw Internals.RedirectError(.invalidURL(nil))
             }
