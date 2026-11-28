@@ -92,7 +92,12 @@ extension Internals {
 
             var conditional: Conditional?
 
-            if effectiveCacheStrategy != .ignoreCachedData {
+            // A request that has conditions or a range of its own is asking about the origin's
+            // response, and what it is told is what the origin says of those: a stored response is
+            // not given for it (RFC 9111 §4.3.2), unless it asked for nothing else.
+            let bypassesStored = hasOwnConditions && effectiveCacheStrategy != .useCachedDataOnly
+
+            if effectiveCacheStrategy != .ignoreCachedData, !bypassesStored {
                 if let cachedData = await storedCachedData() {
                     let cachedSessionTask = await checkIfCachedDataStillValid(
                         client: client,
@@ -114,6 +119,8 @@ extension Internals {
                     )
                     return .task(emptyCachedDataTask())
                 }
+            } else if bypassesStored {
+                logger?.log(level: .info, "Cache not read - the request has conditions or a range of its own")
             } else {
                 logger?.log(level: .info, "Cache ignored by strategy: ignoreCachedData")
             }
@@ -302,7 +309,9 @@ extension Internals {
         /// HMAC under a key derived from the key (`hmac-sha256:`) as well: a second layer, not the
         /// protection. Without one it is the plain SHA-256 (`sha256:`), which is not a secret: an
         /// identity with little entropy (a numeric user ID, an email address) can be recovered
-        /// from a record someone can read, and that record has the response in plain text too. A record written with the other kind of digest, or
+        /// from a record someone can read, and that record has the response in plain text too.
+        ///
+        /// A record written with the other kind of digest, or
         /// under another key, does not match: it is a miss, and is replaced by the response.
         private var requestIdentityDigest: String? {
             guard let identity = requestConfiguration.cacheIdentity?.trimming(where: \.isWhitespace),
@@ -761,7 +770,7 @@ extension Internals {
                 effectiveCacheStrategy == .returnCachedDataElseLoad,
                 requestConfiguration.isCacheEnabled,
                 isBodyConsistent(cachedData),
-                !Self.conditionalFields.contains(where: { !(requestConfiguration.headers[$0] ?? []).isEmpty })
+                !hasOwnConditions
             else {
                 return nil
             }
@@ -801,11 +810,36 @@ extension Internals {
             }
         }
 
+        /// Whether the request carries a condition or a range of its own.
+        private var hasOwnConditions: Bool {
+            Self.conditionalFields.contains { !(requestConfiguration.headers[$0] ?? []).isEmpty }
+        }
+
         /// The request headers that make a request conditional or partial, and the request is not
         /// asked about the stored response when it has one of them.
         private static let conditionalFields = [
             "If-None-Match", "If-Modified-Since", "If-Match", "If-Unmodified-Since", "If-Range", "Range",
         ]
+
+        /// Whether a `304` is about the stored response: when it carries an `ETag` and the stored
+        /// response has one, they have to be the same entity (RFC 9111 §4.3.4, compared weakly as
+        /// `If-None-Match` is, RFC 9110 §8.8.3.2). A `304` that names another one confirms nothing
+        /// that is stored, and must not relabel the stored body with it.
+        private static func confirms(_ headers: RequestDL.HTTPHeaders, _ stored: CachedResponse) -> Bool {
+            func opaque(_ values: [String]) -> Set<String> {
+                Set(
+                    values
+                        .flatMap { $0.split(separator: ",") }
+                        .map { $0.trimming(where: \.isWhitespace) }
+                        .map { $0.hasPrefix("W/") ? String($0.dropFirst(2)) : $0 }
+                )
+            }
+
+            let sent = opaque(headers["ETag"] ?? [])
+            let kept = opaque(stored.response.headerValues(named: "ETag"))
+
+            return sent.isEmpty || kept.isEmpty || !sent.isDisjoint(with: kept)
+        }
 
         /// The response to give for a `304` that answered ``makeConditional(for:)``'s request.
         ///
@@ -825,6 +859,10 @@ extension Internals {
             }
 
             let headers = RequestDL.HTTPHeaders(head.headers.map { ($0.name, $0.value) })
+
+            guard Self.confirms(headers, cachedData.cachedResponse) else {
+                throw CachedResponseUnavailableError()
+            }
 
             // What the origin confirmed is used for this request and not kept.
             let forbidsStoring = directives(headers["Cache-Control"] ?? []).contains { $0.lowercased() == "no-store" }
@@ -984,7 +1022,14 @@ extension Internals {
                 // comparison identical, so `validateCachedData` would never refresh
                 // `CachedResponse.date` and revalidation could never extend an already-stale
                 // entry's life.
-                return RequestDL.HTTPHeaders(head.headers.map { ($0.name, $0.value) })
+                let headers = RequestDL.HTTPHeaders(head.headers.map { ($0.name, $0.value) })
+
+                guard Self.confirms(headers, cachedData.cachedResponse) else {
+                    logger?.log(level: .info, "Cache invalidated (the 304 names another ETag), will fetch fresh data")
+                    return nil
+                }
+
+                return headers
             }
 
             // Both sides defaulted before comparing. `response.headers[name]` is optional and the
@@ -1087,7 +1132,18 @@ extension Internals {
                 names.append(header.name)
             }
 
-            for name in names where !CachedResponse.headersNotUpdatedByRevalidation.contains(name.lowercased()) {
+            // What the `304` says is for the connection it came on (RFC 9110 §7.6.1) is not the
+            // response's.
+            let nominated = Set(
+                (newHeaders["Connection"] ?? [])
+                    .flatMap { $0.split(separator: ",") }
+                    .map { $0.trimming(where: \.isWhitespace).lowercased() }
+            )
+
+            for name in names
+            where !CachedResponse.headersNotUpdatedByRevalidation.contains(name.lowercased())
+                && !nominated.contains(name.lowercased())
+            {
                 replaceHeader(&merged, with: newHeaders, for: name)
             }
 
@@ -1639,9 +1695,11 @@ extension Internals {
         ///
         /// Only `no-store` forbids it (RFC 9111 §3, §5.2.2.5). `no-cache` allows storing and
         /// asks for the origin's confirmation before every use (§5.2.2.4): a response that says
-        /// `no-cache` and has an `ETag` or a `Last-Modified` is what ``CacheStrategy/reloadAndValidateCachedData``
-        /// and `.useCachedDataOnly` can use, and URLSession and OkHttp keep it. One with nothing to
-        /// confirm it with can never be used, so it is not stored.
+        /// `no-cache` and has an `ETag` or a `Last-Modified` is what a request that confirms it can
+        /// use (``CacheStrategy/reloadAndValidateCachedData``, or the conditional request of
+        /// ``CacheStrategy/returnCachedDataElseLoad``), and URLSession and OkHttp keep it. It is
+        /// not given by ``CacheStrategy/useCachedDataOnly``, which cannot confirm it. One with
+        /// nothing to confirm it with can never be used, so it is not stored.
         private func allowsStoring(_ headers: RequestDL.HTTPHeaders) -> Bool {
             var hasNoCache = false
 

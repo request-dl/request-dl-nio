@@ -510,7 +510,7 @@ struct CacheRevalidationTests {
             head: head(
                 status: 304,
                 [
-                    ("ETag", "\"v2\""), ("Last-Modified", "Tue, 02 Jan 2024 00:00:00 GMT"),
+                    ("ETag", "W/\"v1\""), ("Last-Modified", "Tue, 02 Jan 2024 00:00:00 GMT"),
                     ("Date", "Tue, 02 Jan 2024 00:00:00 GMT"), ("Cache-Control", "max-age=7200"),
                     // About the body, which a `304` does not carry: not taken.
                     ("Content-Type", "application/json"), ("Content-Length", "0"),
@@ -525,10 +525,10 @@ struct CacheRevalidationTests {
         // Then
         #expect(sources(first) == [.revalidation, .cache])
         #expect(sources(second) == [.revalidation, .cache])
-        #expect(retagged.ifNoneMatch == ["\"v1\"", "\"v2\""])
+        #expect(retagged.ifNoneMatch == ["\"v1\"", "W/\"v1\""])
 
         let stored = try #require(await dataCache.getCachedData(forKey: configuration.url, policy: policy))
-        #expect(stored.response.headers["ETag"] == ["\"v2\""])
+        #expect(stored.response.headers["ETag"] == ["W/\"v1\""])
         #expect(stored.response.headers["Last-Modified"] == ["Tue, 02 Jan 2024 00:00:00 GMT"])
         #expect(stored.response.headers["Date"] == ["Tue, 02 Jan 2024 00:00:00 GMT"])
         #expect(stored.response.headers["Content-Type"] == ["text/plain"])
@@ -1060,6 +1060,71 @@ struct CacheRevalidationTests {
 
         // Then
         #expect(isServed(output))
+    }
+
+    /// RFC 9111 §4.3.4: a `304` that names another entity than the stored one does not update it,
+    /// and is not a confirmation of it: the response is loaded.
+    @Test
+    func revalidation_whenA304NamesAnotherETag_theEntryIsNotUpdatedAndTheResponseIsLoaded() async throws {
+        // Given
+        let dataCache = makeCache()
+        let configuration = makeConfiguration(strategy: .reloadAndValidateCachedData)
+
+        await store(
+            response([("ETag", "\"v1\""), ("Cache-Control", "max-age=3600")], age: 7_200),
+            key: configuration.url,
+            in: dataCache
+        )
+
+        // When
+        let output = await decide(
+            configuration,
+            in: dataCache,
+            client: Client(head: head(status: 304, [("ETag", "\"v2\""), ("Cache-Control", "max-age=60")]))
+        )
+
+        // Then
+        #expect(isServed(output) == false)
+
+        let stored = try #require(await dataCache.getCachedData(forKey: configuration.url, policy: .all))
+        #expect(stored.response.headers["ETag"] == ["\"v1\""])
+        #expect(stored.response.headers["Cache-Control"] == ["max-age=3600"])
+    }
+
+    /// A `304` does not carry what belongs to the exchange it came on into the stored response.
+    @Test
+    func revalidation_whenA304CarriesACookieAChallengeOrAHopHeader_theEntryDoesNotTakeThem() async throws {
+        // Given
+        let dataCache = makeCache()
+        let configuration = makeConfiguration(strategy: .reloadAndValidateCachedData)
+
+        await store(
+            response([("ETag", "\"v1\""), ("Cache-Control", "max-age=3600")], age: 7_200),
+            key: configuration.url,
+            in: dataCache
+        )
+
+        let confirmation = head(
+            status: 304,
+            [
+                ("Set-Cookie", "session=A"), ("Set-Cookie2", "session=A"), ("WWW-Authenticate", "Basic"),
+                ("Authentication-Info", "x"), ("Proxy-Authentication-Info", "y"),
+                ("Connection", "X-Hop"), ("X-Hop", "1"), ("X-Revision", "2"),
+            ]
+        )
+
+        // When
+        _ = await decide(configuration, in: dataCache, client: Client(head: confirmation))
+
+        // Then
+        let stored = try #require(await dataCache.getCachedData(forKey: configuration.url, policy: .all))
+
+        for name in ["Set-Cookie", "Set-Cookie2", "WWW-Authenticate", "Authentication-Info", "X-Hop"] {
+            #expect(stored.response.headers[name] == nil, "\(name)")
+        }
+
+        #expect(stored.response.headers["Proxy-Authentication-Info"] == nil)
+        #expect(stored.response.headers["X-Revision"] == ["2"])
     }
 
     // MARK: - A revalidation does not touch an entry written meanwhile

@@ -696,18 +696,23 @@ struct RawTask<Content: Property>: RequestTask {
         // when the request has no `User-Agent`.
         configuration.applyDefaultUserAgent(isURLSessionExecutor: isURLSessionExecutor)
 
-        // A stored response that is not fresh is asked about with this request: what the origin
-        // answers `304` to is the stored response, which `conditional` gives in its place.
-        for header in conditional?.headers ?? [] {
-            configuration.headers.add(name: header.name, value: header.value)
-        }
-
         try configuration.applyCompression()
 
         let tracer = resolved.session.configuration.tracer
         let span = startRequestSpan(tracer: tracer, configuration: &configuration)
 
         do {
+            // What goes out again, as it is, when the stored response turns out not to be the
+            // answer to the `304`.
+            let unconditional = configuration
+
+            // A stored response that is not fresh is asked about with this request: what the
+            // origin answers `304` to is the stored response, which `conditional` gives in its
+            // place.
+            for header in conditional?.headers ?? [] {
+                configuration.headers.add(name: header.name, value: header.value)
+            }
+
             var task = try await client.execute(
                 configuration: configuration,
                 decompression: resolved.session.configuration.decompression,
@@ -718,17 +723,50 @@ struct RawTask<Content: Property>: RequestTask {
 
             if let conditional {
                 let metrics = task.metrics
-                let retained = RetainedSeed()
+                let replays = ReplaySeeds()
+                let network = task.seed
+
+                // One seed for what the caller holds: ending it ends the request, and whatever
+                // stood in for its `304`, for as long as the caller reads. Held by the closure
+                // below alone, a replay ended with the response that was handed out and not
+                // with the bytes taken from it.
+                let seed = Internals.TaskSeed(
+                    cancel: {
+                        network()
+                        replays.cancel()
+                    },
+                    release: {
+                        replays.cancel()
+                    }
+                )
 
                 task = SessionTask(
-                    seed: task.seed,
+                    seed: seed,
                     response: task.response.replacingNotModified { head in
-                        let (response, seed) = try await conditional.notModified(head, metrics)
+                        do {
+                            let (response, seed) = try await conditional.notModified(head, metrics)
+                            replays.hold(seed)
+                            return response
+                        } catch is CachedResponseUnavailableError {
+                            // The `304` is not about anything that can be given (it came from
+                            // where the request was sent on to, or from another entity, or the
+                            // stored response is gone): the request is made again, as the caller
+                            // made it.
+                            let retry = try await client.execute(
+                                configuration: unconditional,
+                                decompression: resolved.session.configuration.decompression,
+                                cache: cache,
+                                logger: logger,
+                                transferControl: transferControl
+                            )
 
-                        // Ends with the response that was handed out: the replay is parked on a
-                        // reader, and goes when the reader does.
-                        retained.hold(seed)
-                        return response
+                            for transaction in retry.metrics?.transactions() ?? [] {
+                                metrics?.append(transaction)
+                            }
+
+                            replays.hold(retry.seed)
+                            return retry.response
+                        }
                     },
                     metrics: metrics
                 )
@@ -743,14 +781,26 @@ struct RawTask<Content: Property>: RequestTask {
         }
     }
 
-    /// Holds the seed of the stored response that stood in for a `304`.
-    private final class RetainedSeed: @unchecked Sendable {
+    /// Holds the seeds of what stood in for a `304`: the stored response, or the request made
+    /// again.
+    private final class ReplaySeeds: @unchecked Sendable {
 
         private let lock = SwiftAsyncStream.Lock()
-        private var seed: Internals.TaskSeed?
+        private var seeds: [Internals.TaskSeed] = []
 
         func hold(_ seed: Internals.TaskSeed) {
-            lock.withLock { self.seed = seed }
+            lock.withLock { seeds.append(seed) }
+        }
+
+        func cancel() {
+            let held = lock.withLock { () -> [Internals.TaskSeed] in
+                defer { seeds = [] }
+                return seeds
+            }
+
+            for seed in held {
+                seed()
+            }
         }
     }
 

@@ -89,14 +89,19 @@ struct CachedResponse: Sendable, Codable, Hashable {
     }
 
     /// The headers a `304` does not update (RFC 9111 §3.2): the ones that describe the body that
-    /// is stored, which the `304` does not carry, and those that are about the connection that
-    /// answered, not about the response. `Vary` is kept as well, since what was recorded for the
+    /// is stored, which the `304` does not carry, those that are about the connection that
+    /// answered, not about the response, and the ones that belong to one exchange (cookies and
+    /// authentication challenges). `Vary` is kept as well, since what was recorded for the
     /// request is recorded under the fields the stored response named.
     static let headersNotUpdatedByRevalidation: Set<String> = [
         "content-length", "content-encoding", "content-range", "content-type", "transfer-encoding",
         "vary",
         "connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "proxy-connection",
         "te", "trailer", "upgrade",
+        // About the exchange that carried the `304`, and about whoever sent it: a stored response is
+        // often one for everybody, and these are not for them. The fields a `Connection` header
+        // names are left out as well, where the `304` is read.
+        "set-cookie", "set-cookie2", "www-authenticate", "authentication-info", "proxy-authentication-info",
     ]
 
     // MARK: - Private static methods

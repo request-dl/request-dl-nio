@@ -99,6 +99,31 @@ struct CacheConditionalRequestTests {
         )
     }
 
+    /// The same request as a `DownloadTask`, whose bytes are read after the response is gone.
+    private func download(
+        _ path: String,
+        from server: ScriptedServer,
+        cache: DataCache,
+        executor: TransferTestExecutor
+    ) async throws -> Data {
+        let result = try await completing(within: 30) {
+            try await DownloadTask {
+                BaseURL(.http, host: "127.0.0.1:\(server.port)")
+                Path(path)
+
+                executor.pinnedSession
+                    .cachePolicy(.all)
+                    .cacheStrategy(.returnCachedDataElseLoad)
+                    .cache(memoryCapacity: 0, diskCapacity: 0, url: cache.directoryURL)
+            }
+            .result()
+        }
+
+        return try await completing(within: 30) {
+            try await result.payload.collect()
+        }
+    }
+
     private func conditions(of request: ScriptedServer.Received) -> String {
         [request.header("If-None-Match"), request.header("If-Modified-Since")]
             .compactMap { $0 }
@@ -224,7 +249,7 @@ struct CacheConditionalRequestTests {
         let server = try await ScriptedServer { _ in
             .init(
                 status: 304,
-                headers: [("ETag", "\"v2\""), ("Cache-Control", "max-age=600"), ("X-Revision", "2")],
+                headers: [("ETag", "W/\"v1\""), ("Cache-Control", "max-age=600"), ("X-Revision", "2")],
                 body: ""
             )
         }
@@ -252,7 +277,7 @@ struct CacheConditionalRequestTests {
         #expect(first.body == "stored body")
         #expect(first.headers["X-Revision"] == ["2"])
         #expect(first.headers["X-Kept"] == ["yes"])
-        #expect(first.headers["ETag"] == ["\"v2\""])
+        #expect(first.headers["ETag"] == ["W/\"v1\""])
 
         // And it is fresh now: the next request does not go out, and the one before asked with the old tag.
         #expect(second.body == "stored body")
@@ -319,6 +344,245 @@ struct CacheConditionalRequestTests {
         // Then
         #expect(first.body == "stored")
         #expect(second.body == "from the network")
+    }
+
+    // MARK: - What is read after the response
+
+    /// The bytes are the caller's once the response is gone, as with `DownloadTask` and
+    /// `collect()`: what feeds them from the stored response has to last as long as they are read.
+    @Test(arguments: TransferTestExecutor.allCases, [1_000, 3_000_000])
+    func a304_givesABodyThatIsReadAfterTheResponseIsGone(executor: TransferTestExecutor, size: Int) async throws {
+        // Given
+        let server = try await ScriptedServer { _ in .init(status: 304, headers: [], body: "") }
+        let cache = await makeCache()
+        let body = String(repeating: "x", count: size)
+
+        await store(
+            body,
+            path: "/a",
+            headers: [("ETag", "\"v1\""), ("Cache-Control", "max-age=1")],
+            age: 100,
+            server: server,
+            cache: cache
+        )
+
+        // When
+        let data = try await download("/a", from: server, cache: cache, executor: executor)
+        await server.shutdown()
+
+        // Then
+        #expect(data.count == size)
+        #expect(String(decoding: data, as: UTF8.self) == body)
+    }
+
+    /// A caller that stops reading a long body ends what feeds it: the read fails, and what is
+    /// stored is still there for the next request.
+    @Test(arguments: TransferTestExecutor.allCases)
+    func cancellingTheReadOfAStoredBody_endsItAndLeavesTheEntryUsable(executor: TransferTestExecutor) async throws {
+        // Given
+        let server = try await ScriptedServer { _ in .init(status: 304, headers: [], body: "") }
+        let cache = await makeCache()
+        let body = String(repeating: "y", count: 3_000_000)
+
+        await store(
+            body,
+            path: "/a",
+            headers: [("ETag", "\"v1\""), ("Cache-Control", "max-age=600")],
+            age: 100,
+            server: server,
+            cache: cache
+        )
+
+        // When: the first chunk is read, and the reader then stops.
+        let reading = _Concurrency.Task { () -> Int in
+            let result = try await DownloadTask {
+                BaseURL(.http, host: "127.0.0.1:\(server.port)")
+                Path("/a")
+
+                executor.pinnedSession
+                    .cachePolicy(.all)
+                    .cacheStrategy(.returnCachedDataElseLoad)
+                    .cache(memoryCapacity: 0, diskCapacity: 0, url: cache.directoryURL)
+            }
+            .result()
+
+            var count = 0
+
+            for try await chunk in result.payload {
+                count += chunk.count
+                try await _Concurrency.Task.sleep(nanoseconds: 30_000_000_000)
+            }
+
+            return count
+        }
+
+        try await _Concurrency.Task.sleep(nanoseconds: 500_000_000)
+        reading.cancel()
+
+        let outcome = try await completing(within: 10) { await reading.result }
+
+        // Then
+        if case .success(let count) = outcome {
+            #expect(count < body.utf8.count)
+        }
+
+        let again = try await download("/a", from: server, cache: cache, executor: executor)
+        await server.shutdown()
+
+        #expect(again.count == body.utf8.count)
+    }
+
+    // MARK: - A 304 that is not about the stored response
+
+    /// The conditions are sent on with the redirect, and the target may answer `304` to them. That
+    /// is not about the stored response, so the request is made again as the caller made it and the
+    /// target's own answer is the response.
+    @Test(arguments: TransferTestExecutor.allCases)
+    func a304FromWhereTheRequestWasSentOn_makesTheRequestAgainWithoutConditions(
+        executor: TransferTestExecutor
+    ) async throws {
+        // Given
+        let server = try await ScriptedServer { received in
+            switch received.uri {
+            case "/a":
+                return .redirect(301, to: "/b")
+            default:
+                return received.header("If-None-Match") != nil
+                    ? .init(status: 304, headers: [], body: "")
+                    : .init(status: 200, headers: [], body: "the target")
+            }
+        }
+
+        let cache = await makeCache()
+
+        await store(
+            "stored",
+            path: "/a",
+            headers: [("ETag", "\"v1\""), ("Cache-Control", "max-age=1")],
+            age: 100,
+            server: server,
+            cache: cache
+        )
+
+        // When
+        let result = try await fetch("/a", from: server, cache: cache, executor: executor)
+
+        let wire = server.requests.map { "\($0.uri) \(conditions(of: $0))" }
+        await server.shutdown()
+
+        // Then
+        #expect(result.status == 200)
+        #expect(result.body == "the target")
+        #expect(wire == ["/a \"v1\"", "/b \"v1\"", "/a ", "/b "])
+    }
+
+    /// A `304` that names another entity than the one that was asked about confirms nothing that
+    /// is stored, and does not relabel it: the request is made again.
+    @Test(arguments: TransferTestExecutor.allCases)
+    func a304ThatNamesAnotherEntity_isNotTheStoredResponse(executor: TransferTestExecutor) async throws {
+        // Given
+        let server = try await ScriptedServer { received in
+            received.header("If-None-Match") != nil
+                ? .init(status: 304, headers: [("ETag", "\"v2\"")], body: "")
+                : .init(status: 200, headers: [("ETag", "\"v2\""), ("Cache-Control", "max-age=60")], body: "new")
+        }
+
+        let cache = await makeCache()
+
+        await store(
+            "stored",
+            path: "/a",
+            headers: [("ETag", "\"v1\""), ("Cache-Control", "max-age=1")],
+            age: 100,
+            server: server,
+            cache: cache
+        )
+
+        // When
+        let result = try await fetch("/a", from: server, cache: cache, executor: executor)
+        await server.shutdown()
+
+        // Then
+        #expect(result.body == "new")
+        #expect(result.headers["ETag"] == ["\"v2\""])
+    }
+
+    // MARK: - What a 304 is not allowed to put in the entry
+
+    /// A stored response is often one for everybody. What belongs to the exchange that carried the
+    /// `304` (a cookie, a challenge) is not put in it.
+    @Test(arguments: TransferTestExecutor.allCases)
+    func a304_doesNotPutWhatBelongsToItsExchangeInTheEntry(executor: TransferTestExecutor) async throws {
+        // Given
+        let server = try await ScriptedServer { _ in
+            .init(
+                status: 304,
+                headers: [
+                    ("Set-Cookie", "session=A"),
+                    ("WWW-Authenticate", "Bearer realm=\"a\""),
+                    ("X-Revision", "2"),
+                ],
+                body: ""
+            )
+        }
+
+        let cache = await makeCache()
+
+        await store(
+            "stored",
+            path: "/a",
+            headers: [("ETag", "\"v1\""), ("Cache-Control", "max-age=1")],
+            age: 100,
+            server: server,
+            cache: cache
+        )
+
+        // When
+        _ = try await fetch("/a", from: server, cache: cache, executor: executor)
+        let kept = await cache.getCachedData(forKey: server.origin + "/a", policy: .all)
+        await server.shutdown()
+
+        // Then: what the entry is, is the stored response and what the `304` said about it.
+        let headers = try #require(kept).response.headers
+        #expect(headers["X-Revision"] == ["2"])
+        #expect(headers["Set-Cookie"] == nil)
+        #expect(headers["WWW-Authenticate"] == nil)
+    }
+
+    // MARK: - A request with conditions of its own
+
+    /// What such a request is told is what the origin says of its conditions, and a stored response
+    /// that is fresh is not given in its place.
+    @Test(arguments: TransferTestExecutor.allCases)
+    func aRequestWithItsOwnCondition_isNotGivenAFreshStoredResponse(executor: TransferTestExecutor) async throws {
+        // Given
+        let server = try await ScriptedServer { _ in .init(status: 304, headers: [], body: "") }
+        let cache = await makeCache()
+
+        await store(
+            "stored",
+            path: "/a",
+            headers: [("ETag", "\"v1\""), ("Cache-Control", "max-age=600")],
+            age: 0,
+            server: server,
+            cache: cache
+        )
+
+        // When
+        let result = try await fetch(
+            "/a",
+            from: server,
+            cache: cache,
+            executor: executor,
+            headers: [("If-None-Match", "\"v1\"")]
+        )
+
+        let wire = server.requests.map { conditions(of: $0) }
+        await server.shutdown()
+
+        // Then
+        #expect(result.status == 304)
+        #expect(wire == ["\"v1\""])
     }
 
     // MARK: - What anything else does
