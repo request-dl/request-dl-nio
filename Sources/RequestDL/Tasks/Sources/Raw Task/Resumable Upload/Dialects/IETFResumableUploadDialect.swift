@@ -116,17 +116,19 @@ struct IETFResumableUploadDialect: ResumableUploadDialect {
 
     func outcome(of head: ResponseHead, offset: Int64, length: Int64?) -> UploadAppendOutcome {
         switch head.status.code {
-        case 409:
-            return .conflict(offset: head.headers.integer(for: "Upload-Offset"))
-        case 404, 410:
-            return .gone
         case 200..<300:
             return .finished
         case _ where head.headers.boolean(for: "Upload-Complete") == true:
             // The server says the upload is complete, so this is what it answered the request
             // that completed it, an error of the application: the draft says not to resume after
-            // it, and the upload may be gone from the server by now, so asking would lose it.
+            // it, and the upload may be gone from the server by now, so asking would lose it. It
+            // comes before 409, 404 and 410, which are the application's own answers when they
+            // carry it: a 409 for an offset that disagrees has to say `?0` (§4.4.2).
             return .other
+        case 409:
+            return .conflict(offset: head.headers.integer(for: "Upload-Offset"))
+        case 404, 410:
+            return .gone
         case let status where ResumableUploadTransientResponse.isTransient(status: status):
             return .transient
         default:

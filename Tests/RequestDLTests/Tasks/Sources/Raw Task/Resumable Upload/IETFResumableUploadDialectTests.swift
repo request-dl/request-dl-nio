@@ -136,6 +136,48 @@ struct IETFResumableUploadDialectTests {
         #expect(dialect.outcome(of: Fixtures.head(status), offset: 0, length: 10) == .transient)
     }
 
+    /// The draft requires `?0` on a `409` for an offset that disagrees, so a `409`, `404` or `410` that
+    /// says `?1` is the answer of the application and not about the upload.
+    @Test(arguments: [409, 404, 410] as [UInt])
+    func outcome_whenAnAnswerAboutTheUploadSaysItIsComplete_isTheResponseOfTheUpload(_ status: UInt) {
+        let complete = Fixtures.head(status, [("Upload-Complete", "?1"), ("Upload-Offset", "5")])
+        let incomplete = Fixtures.head(status, [("Upload-Complete", "?0"), ("Upload-Offset", "5")])
+
+        #expect(dialect.outcome(of: complete, offset: 0, length: 10) == .other)
+        #expect(dialect.outcome(of: incomplete, offset: 0, length: 10) != .other)
+    }
+
+    /// A structured field: parameters of the item are not its value, and a field repeated in lines
+    /// is not an item (RFC 8941, section 4.2), so it is ignored.
+    @Test(
+        arguments: [
+            (["?1"], true),
+            (["?0"], false),
+            (["?1;x"], true),
+            (["?1; a=1; b"], true),
+            (["?0;x=?1"], false),
+            ([" ?1 "], true),
+            (["1"], nil),
+            (["true"], nil),
+            (["?1, ?0"], nil),
+            (["?1", "?0"], nil),
+            (["?0", "?1"], nil),
+            (["?1", "?1"], nil),
+            ([], nil),
+        ] as [([String], Bool?)]
+    )
+    func boolean_readsAnItemAndNothingElse(_ lines: [String], _ expected: Bool?) {
+        // Given
+        var headers = HTTPHeaders()
+
+        for line in lines {
+            headers.add(name: "Upload-Complete", value: line)
+        }
+
+        // Then
+        #expect(headers.boolean(for: "Upload-Complete") == expected)
+    }
+
     @Test
     func outcome_whenTheOffsetDisagrees_isTheServersOffset() {
         // Given
