@@ -6,7 +6,8 @@ import RequestDLInternals
 
 /// A header of the request is not one that can be sent.
 ///
-/// The same on every executor, and checked before anything is sent: a header name has to be a
+/// The same on every executor, and checked before the request is sent, and again for each redirect
+/// that a ``RedirectStrategy`` asks to follow: a header name has to be a
 /// token (RFC 9110 §5.6.2), and a value cannot hold a control character other than a horizontal
 /// tab. A `URLSession` request that carried one would have gone out with a header the caller never
 /// wrote, which is how a name of `X-A: injected` becomes a header of its own.
