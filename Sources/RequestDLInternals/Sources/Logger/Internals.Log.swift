@@ -202,6 +202,19 @@ extension Internals.Log {
 
 extension Internals.Log {
 
+    /// An environment variable names a proxy that is not one. Only the name of the variable is
+    /// reported, never its value, which can hold credentials.
+    package static func systemProxyValueUnusable(variable: String) -> Internals.Log {
+        Internals.Log(
+            """
+            The environment variable \(variable) does not hold a proxy (the form is \
+            [scheme://][user:password@]host[:port]), so it was ignored and the request goes \
+            directly. Fix the variable, or declare Proxy(host:port:connection:authorization:).
+            """,
+            metadata: ["variable": .string(variable)]
+        )
+    }
+
     package static func systemProxyCredentialsUndecodable(
         connection: Internals.Proxy.ConnectionProtocol
     ) -> Internals.Log {

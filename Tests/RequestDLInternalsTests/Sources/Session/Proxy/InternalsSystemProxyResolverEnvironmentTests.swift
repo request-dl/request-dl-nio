@@ -419,6 +419,79 @@ struct InternalsSystemProxyResolverEnvironmentTests {
         #expect(try proxy("http://example.com", ["http_proxy": value]) == nil)
     }
 
+    // MARK: - A value with no scheme
+
+    /// curl, Go and Python read `proxy.corp:3128` as an HTTP proxy. `URL(string:)` read it as the
+    /// scheme `proxy.corp` with no host, and the request went direct, without a word.
+    @Test(arguments: [
+        ("proxy.corp:3128", "proxy.corp", 3_128),
+        ("localhost:8888", "localhost", 8_888),
+        ("10.0.0.1:3128", "10.0.0.1", 3_128),
+        ("proxy.corp:80", "proxy.corp", 80),
+        ("[::1]:3128", "::1", 3_128),
+        ("proxy.corp:3128/", "proxy.corp", 3_128),
+    ])
+    func aProxyWithoutAScheme_isAnHTTPProxy(_ value: String, _ host: String, _ port: Int) throws {
+        let proxy = try proxy("http://example.com", ["http_proxy": value])
+
+        #expect(proxy?.host == host)
+        #expect(proxy?.port == port)
+        #expect(proxy?.connectionProtocol == .http)
+        #expect(proxy?.authorization == nil)
+    }
+
+    @Test
+    func aProxyWithoutASchemeButWithCredentials_sendsThem() throws {
+        let proxy = try proxy("http://example.com", ["http_proxy": "us%40er:p%40ss@proxy.corp:3128"])
+
+        #expect(proxy?.host == "proxy.corp")
+        #expect(proxy?.port == 3_128)
+        #expect(proxy?.authorization == .basic(username: "us@er", password: "p@ss"))
+    }
+
+    @Test
+    func anHTTPSRequest_withAnHTTPSProxyVariableWithoutAScheme_usesIt() throws {
+        let proxy = try proxy("https://example.com", ["https_proxy": "proxy.corp:3128"])
+
+        #expect(proxy?.host == "proxy.corp")
+        #expect(proxy?.port == 3_128)
+    }
+
+    @Test
+    func aValueThatIsNotAProxy_goesDirectAndSaysWhichVariable() async throws {
+        let records = EnvironmentLogRecords()
+        let url = try #require(URL(string: "http://example.com"))
+
+        let proxy = try await Logger.withTestHandler(recorded: records.append) { logger in
+            try Internals.SystemProxyResolver.proxy(
+                forURL: url,
+                environment: ["http_proxy": "s3cr3t not a proxy"],
+                logger: logger
+            )
+        }
+
+        #expect(proxy == nil)
+
+        let recorded = records.all
+        #expect(recorded.count == 1)
+        #expect(recorded.first?.level == .warning)
+        #expect(recorded.first?.metadata["variable"] == .string("http_proxy"))
+        #expect(!recorded.map(\.description).joined().contains("s3cr3t"))
+    }
+
+    @Test
+    func anEmptyValue_goesDirectWithoutAWarning() async throws {
+        let records = EnvironmentLogRecords()
+        let url = try #require(URL(string: "http://example.com"))
+
+        let proxy = try await Logger.withTestHandler(recorded: records.append) { logger in
+            try Internals.SystemProxyResolver.proxy(forURL: url, environment: ["http_proxy": ""], logger: logger)
+        }
+
+        #expect(proxy == nil)
+        #expect(records.all.isEmpty)
+    }
+
     @Test
     func anHttpProxyWithoutAPort_defaultsTo8080() throws {
         #expect(try proxy("http://example.com", ["http_proxy": "http://proxy.example"])?.port == 8_080)

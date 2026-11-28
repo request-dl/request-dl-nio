@@ -32,7 +32,7 @@ extension Internals.Proxy {
         /// The port, or `nil` when the text had none.
         package let port: Int?
 
-        /// `nil` when the text is not a proxy: no host, a port that is not a number from 0 to
+        /// `nil` when the text is not a proxy: no host, a host with a space in it, a port that is not a number from 0 to
         /// 65535, a scheme with nothing after it, or an unbracketed host with several colons.
         package init?(_ value: String) {
             var remainder = Substring(value)
@@ -76,7 +76,13 @@ extension Internals.Proxy {
                 }
             }
 
-            guard let (host, port) = Self.split(hostAndPort: remainder), !host.isEmpty else {
+            // A host has no whitespace or control character: `not a url` is not a proxy, and the
+            // callers say so instead of trying to connect to it.
+            guard
+                let (host, port) = Self.split(hostAndPort: remainder),
+                !host.isEmpty,
+                !host.contains(where: Self.isNotAllowedInHost)
+            else {
                 return nil
             }
 
@@ -112,6 +118,18 @@ extension Internals.Proxy {
         }
 
         // MARK: - Private static methods
+
+        private static func isNotAllowedInHost(_ character: Character) -> Bool {
+            if character.isWhitespace || character.isNewline {
+                return true
+            }
+
+            guard let ascii = character.asciiValue else {
+                return false
+            }
+
+            return ascii < 0x20 || ascii == 0x7F
+        }
 
         /// `host`, `host:port` and `[v6]`, `[v6]:port`. An empty port (`host:`) is no port.
         private static func split(hostAndPort text: Substring) -> (String, Int?)? {
