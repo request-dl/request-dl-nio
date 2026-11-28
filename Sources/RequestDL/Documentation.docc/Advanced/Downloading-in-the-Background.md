@@ -82,6 +82,8 @@ The decoding runs in a callback of the system's own queue and writes to the user
 
 A request that already has an `Accept-Encoding`, set with ``AcceptEncodingHeader`` say, has it replaced by the one naming your algorithms, unlike a foreground `.urlSession` request, which keeps it. A download continued from resume data finds out from that header that the file is still encoded, which is why it has to be the one RequestDL wrote.
 
+An `Accept-Encoding` you set yourself for a coding the system does not decode, such as `zstd`, without listing a decompressor for it, leaves the file as the server sent it when the download finishes in one go. Continued from resume data, the header decides: the file is decoded if a decompressor for that name is registered, and the download fails with ``BackgroundDownloadMissingDecompressorError`` if not. The same download can therefore end differently interrupted or not, and listing the decompressor in ``Session/decompressionAlgorithms(_:limit:)`` has it decoded either way.
+
 ### Registering your decompressors
 
 The system may finish a download while your app is not running. The launch it starts to deliver the event has none of the content above, and a ``Decompressor`` is a value of your own type, not something that can be kept across a launch. Hand them back early in every launch, where you set ``BackgroundDownloads/onEvent``:

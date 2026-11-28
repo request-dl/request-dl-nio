@@ -26,6 +26,20 @@ import NIOCore
 ///     }
 /// }
 /// ```
+///
+/// ## What a session does when it says nothing
+///
+/// - **Redirects** are followed, up to 5 of them and never back to a URL already visited, on every
+///   executor. That is the same on `.urlSession`, which on its own would follow 20: a chain of 6 to
+///   20 hops that a plain `URLSession` completes fails here with ``RedirectError`` (``RedirectError/Reason/limitReached``)
+///   unless ``enableRedirectFollow(max:allowCycles:)`` raises the limit.
+/// - **Decompression** is off. `.urlSession` asks for `Accept-Encoding: identity` when the request
+///   sets none, and `.nio` and `.nioTransportServices` send no `Accept-Encoding` at all, so a
+///   server that compresses by default sends the full size. ``decompressionAlgorithms(_:limit:)``
+///   turns it on.
+/// - **`User-Agent`**: `.nio` and `.nioTransportServices` send none, which some servers refuse (the
+///   GitHub API answers `403`), and `.urlSession` sends the system's own
+///   (`app/version CFNetwork/… Darwin/…`). Add ``UserAgentHeader`` to send one on every executor.
 public struct Session: Property {
 
     private struct Node: PropertyNode {
@@ -406,6 +420,9 @@ public struct Session: Property {
     ///
     /// Disables redirect for the session.
     ///
+    /// Without this, or ``enableRedirectFollow(max:allowCycles:)``, a session follows up to 5
+    /// redirects on every executor. With it, the `3xx` response is the result.
+    ///
     /// - Returns: The modified `Session` instance with redirect disabled.
     ///
     public func disableRedirect() -> Self {
@@ -415,15 +432,35 @@ public struct Session: Property {
     ///
     /// Enables redirect follow for the session.
     ///
+    /// A session that does not call this, or ``disableRedirect()``, follows up to 5 redirects and
+    /// does not allow cycles (`max: 5, allowCycles: false`), on every executor. Five is fewer than
+    /// `URLSession` (20), OkHttp (20), the Fetch standard (20) and curl (50) follow on their own:
+    /// a chain of SSO, tracker or locale hops can be longer, and fails with a ``RedirectError``
+    /// whose reason is ``RedirectError/Reason/limitReached`` instead of arriving. Raise `max` for
+    /// an API whose chains are longer.
+    ///
     /// > Note: The `URLSession` executor stops a chain at 20 redirects, the system's own limit,
     /// whatever `max` is. The request then fails with a ``RedirectError`` whose reason is
     /// ``RedirectError/Reason/limitReached``, as it does when `max` is reached. The other
     /// executors honor `max`.
     ///
-    /// > Note: A `Location` that is not a URL at all (`http://[bad`) is not followed by the
-    /// `.nio` and `.nioTransportServices` executors, which return the `3xx` response. The
-    /// `URLSession` executor fails the request with the system's own error (`NSURLErrorDomain`,
-    /// code -1003), because the system fails it before the redirect reaches this package.
+    /// > Note: A `Location` that is not a URL at all (`http://[bad`, `http://exa mple.com/`) is not
+    /// followed by the `.nio` and `.nioTransportServices` executors, which return the `3xx`
+    /// response. The `URLSession` executor is handed the URL by the system with the bad character
+    /// already percent-escaped (`http://exa%20mple.com/`) and runs the redirect as any other: URL
+    /// overrides and a strategy see it, and the system then fails the request with its own
+    /// `NSURLErrorDomain` error, whose code depends on what is wrong with the URL (-1003 for a host
+    /// that does not resolve, -1002 for a URL with no usable scheme, -1000 for a malformed one, -1
+    /// for a scheme that is not HTTP). A `file:` `Location` fails with -1102 without being offered
+    /// to a strategy, and a `data:` one is followed, and then refused because the response is not
+    /// HTTP.
+    ///
+    /// > Note: A `Location` whose port is above 65535 (`http://127.0.0.1:99999/`) fails the
+    /// `URLSession` executor with a ``RedirectError`` whose reason is
+    /// ``RedirectError/Reason/invalidURL``, and so does a strategy that answers with one, on every
+    /// executor. A `BaseURL`, a `FlexibleURL` or a ``URLOverride`` with such a port is refused
+    /// before the request is built.
+    ///
     /// A `304` or `305` is never followed, with a `Location` or not, by any executor.
     ///
     /// > Important: When a redirect leaves the origin (scheme, host and port) of the request it
@@ -472,6 +509,12 @@ public struct Session: Property {
     ///
     /// Disables decompression for the session.
     ///
+    /// This is already what a session does when it says nothing, on every executor. `.urlSession`
+    /// asks for `Accept-Encoding: identity` when the request sets none, and `.nio` and
+    /// `.nioTransportServices` send no `Accept-Encoding`. A server that compresses anyway is
+    /// decoded by the system on `.urlSession` (it decodes gzip even when the request says
+    /// `identity`), and left compressed, with its `Content-Encoding`, on the other two.
+    ///
     /// - Returns: The modified `Session` instance with decompression disabled.
     ///
     public func disableDecompression() -> Self {
@@ -481,6 +524,10 @@ public struct Session: Property {
     ///
     /// Configures which `Content-Encoding`s this session can decode, replacing whatever was
     /// configured before.
+    ///
+    /// Without this a session decodes nothing and announces no compression (see
+    /// ``disableDecompression()``): an API that serves JSON compressed is downloaded at its full
+    /// size, which a plain `URLSession` or `OkHttp` would not do.
     ///
     /// ``Decompressor/gzip``/``Decompressor/deflate``/``Decompressor/brotliURLSessionOnly`` are
     /// placeholders for what the OS (`.urlSession`) or `async-http-client`

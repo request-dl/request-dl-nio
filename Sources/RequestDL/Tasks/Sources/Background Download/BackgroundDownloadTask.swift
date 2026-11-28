@@ -115,6 +115,14 @@ import struct Foundation.URL
 /// `.urlSession` request keeps it. What a download continued from resume data decodes with is
 /// read from that header, which is why it has to be the one this package wrote.
 ///
+/// An app that sets its own `Accept-Encoding` for a coding the system does not decode (`zstd`, say)
+/// and does not list a decompressor for it gets the file as the server sent it when the download
+/// finishes in one go. Continued from resume data, the header decides: the file is decoded if a
+/// decompressor for that name is registered, and the download fails with
+/// ``BackgroundDownloadMissingDecompressorError`` if not. So the same download ends differently
+/// interrupted or not; list the decompressor in ``Session/decompressionAlgorithms(_:limit:)`` to
+/// have it decoded either way.
+///
 /// The system may finish the download in a launch of the app that has none of `content`. Register
 /// your decompressors with ``BackgroundDownloads/registerDecompressors(_:)`` early in every launch,
 /// or such a download fails with ``BackgroundDownloadMissingDecompressorError``. The progress is

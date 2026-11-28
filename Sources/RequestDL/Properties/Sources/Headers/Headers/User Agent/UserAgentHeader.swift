@@ -20,6 +20,15 @@ import class Foundation.ProcessInfo
 /// UserAgentHeader("CustomAgent")
 /// ```
 ///
+/// A request that does not add this header is sent with none by `.nio` and `.nioTransportServices`,
+/// and with the system's own (`app/version CFNetwork/… Darwin/…`) by `.urlSession`. Some servers
+/// refuse a request with no `User-Agent` (the GitHub API answers `403`), so add it where the same
+/// code runs on Linux, where `.nio` is the only executor.
+///
+/// > Note: On `.urlSession` the value of the empty initializer ``RequestDL/UserAgentHeader/init()``
+/// is not sent: the system's own is, because it names the app the way the system does. A value you
+/// give to ``RequestDL/UserAgentHeader/init(_:)`` is sent as written on every executor.
+///
 /// > Important: Multiple specifications of ``RequestDL/UserAgentHeader`` are internally resolved by combining
 /// the values in the pattern `%@ %@`.
 public struct UserAgentHeader: Property {
