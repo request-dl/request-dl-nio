@@ -466,11 +466,10 @@ public struct Session: Property {
     /// to a strategy, and a `data:` one is followed, and then refused because the response is not
     /// HTTP.
     ///
-    /// > Note: A `Location` whose port is above 65535 (`http://127.0.0.1:99999/`) fails the
-    /// `URLSession` executor with a ``RedirectError`` whose reason is
-    /// ``RedirectError/Reason/invalidURL``, and so does a strategy that answers with one, on every
-    /// executor. A `BaseURL`, a `FlexibleURL` or a ``URLOverride`` with such a port is refused
-    /// before the request is built.
+    /// > Note: A `Location` whose port is above 65535 (`http://127.0.0.1:99999/`) fails the request
+    /// on every executor with a ``RedirectError`` whose reason is ``RedirectError/Reason/invalidURL``,
+    /// and nothing is sent to that port. So does a strategy that answers with one. A `BaseURL`, a
+    /// `FlexibleURL` or a ``URLOverride`` with such a port is refused before the request is built.
     ///
     /// A `304` or `305` is never followed, with a `Location` or not, by any executor.
     ///

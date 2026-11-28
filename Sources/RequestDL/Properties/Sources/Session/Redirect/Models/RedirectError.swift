@@ -34,8 +34,8 @@ public struct RedirectError: Error, Sendable, Hashable, CustomStringConvertible 
 
         /// The next hop is a URL that can't be built: a ``RedirectStrategy`` answered with a
         /// decision to follow a URL that can't be parsed, or one with a port above 65535, or a
-        /// ``URLOverride`` covers the `Location` and its destination can't be built. On the
-        /// `URLSession` executor a `Location` whose port is above 65535 is the same.
+        /// ``URLOverride`` covers the `Location` and its destination can't be built. A `Location`
+        /// whose port is above 65535 is the same, on every executor.
         ///
         /// The URL is not part of the error: an error's description tends to end up in logs, and
         /// the URL may carry credentials.

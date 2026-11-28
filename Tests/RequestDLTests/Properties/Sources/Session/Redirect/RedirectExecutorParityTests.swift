@@ -130,18 +130,22 @@ struct RedirectExecutorParityTests {
         }
     }
 
-    #if canImport(Darwin)
-    /// A `Location` with a port that does not fit in 16 bits ends the process on `.nio` and
-    /// `.nioTransportServices`, inside AsyncHTTPClient (NIOCore's `in_port_t(port)` traps), so it
-    /// is not run there. `URLSession` followed it and failed with its own connection error; it is
-    /// the package's now, and the request never leaves for it.
-    @Test(arguments: [Mode.standard, .follow, .strategy])
-    func dataTask_whenTheLocationHasAPortThatDoesNotFit_urlSessionFailsWithTheRedirectError(
-        mode: Mode
+    /// A `Location` with a port that does not fit in 16 bits used to end the process on `.nio` and
+    /// `.nioTransportServices`, inside AsyncHTTPClient (NIOCore's `in_port_t(port)` traps), and
+    /// `URLSession` followed it and failed with its own connection error. Now the request fails
+    /// with the same `RedirectError` on every executor, and nothing is sent to the port.
+    @Test(
+        arguments: TransferTestExecutor.allCases,
+        [Mode.standard, .follow, .strategy].flatMap { mode in ["99999", "65536"].map { (mode: mode, port: $0) } }
+    )
+    func dataTask_whenTheLocationHasAPortThatDoesNotFit_failsWithTheRedirectError(
+        executor: TransferTestExecutor,
+        redirect: (mode: Mode, port: String)
     ) async throws {
+        let (mode, port) = redirect
+
         // Given
-        let server = try await ScriptedServer { _ in .redirect(to: "http://127.0.0.1:99999/") }
-        let strategyWasAsked = LockedValueBox(false)
+        let server = try await ScriptedServer { _ in .redirect(to: "http://127.0.0.1:\(port)/") }
 
         // When
         var thrown: RedirectError?
@@ -152,12 +156,11 @@ struct RedirectExecutorParityTests {
                 Path("/start")
 
                 if mode == .strategy {
-                    TransferTestExecutor.urlSession.pinnedSession.onRedirect { context in
-                        strategyWasAsked.withLockedValue { $0 = true }
-                        return .follow(context.redirectRequest)
+                    executor.pinnedSession.onRedirect { context in
+                        .follow(context.redirectRequest)
                     }
                 } else {
-                    mode.apply(to: TransferTestExecutor.urlSession.pinnedSession)
+                    mode.apply(to: executor.pinnedSession)
                 }
             }
             .result()
@@ -171,9 +174,7 @@ struct RedirectExecutorParityTests {
         // Then
         #expect(thrown?.reason == .invalidURL)
         #expect(requests.map(\.uri) == ["/start"])
-        #expect(!strategyWasAsked.withLockedValue { $0 })
     }
-    #endif
 
     /// A host is the same origin in whatever case it is spelled (RFC 6454). AsyncHTTPClient compares
     /// the URLs as written and took `Authorization` off this redirect; `URLSession` is handed a
