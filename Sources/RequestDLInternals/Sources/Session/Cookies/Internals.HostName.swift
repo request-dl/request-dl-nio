@@ -28,10 +28,26 @@ extension Internals {
 
         // MARK: - Internal static methods
 
+        /// The most characters a name may have: DNS allows 253 of text.
+        package static let maximumNameLength = 253
+
+        /// The most characters a label may have: DNS allows 63 bytes, and a label with more
+        /// characters than that cannot encode to fewer.
+        package static let maximumLabelLength = 63
+
+        /// A name with a character that is not ASCII is put in Punycode label by label. One that
+        /// is longer than a name can be (``maximumNameLength``) is returned lowercased and
+        /// otherwise as it is: no name that resolves is that long, the encoder costs time that
+        /// grows with the square of a label, and a host comes from a server (a redirect) or a
+        /// saved snapshot.
         package static func ascii(_ name: String) -> String {
             let lowercased = name.lowercased()
 
             guard !lowercased.unicodeScalars.allSatisfy(\.isASCII) else {
+                return lowercased
+            }
+
+            guard lowercased.unicodeScalars.count <= maximumNameLength else {
                 return lowercased
             }
 
@@ -50,12 +66,18 @@ extension Internals {
 
         /// RFC 3492 section 6.3 for one label: `label` unchanged when it is ASCII.
         ///
-        /// A label the encoder cannot finish, because the arithmetic would pass the 32 bits the RFC
-        /// allows (section 6.4 asks for the overflow to be detected), is returned as it is. That takes
-        /// a label of thousands of characters, which no name that resolves has, and a name that stays
-        /// in Unicode matches no suffix rule and no other host.
+        /// A label of more than ``maximumLabelLength`` characters is returned as it is, before any
+        /// work is done: no name that resolves has one, and the encoder takes time that grows with
+        /// the square of the label (about 143 seconds for 20,000 characters in a debug build). So is
+        /// a label the arithmetic would take past the 32 bits the RFC allows (section 6.4 asks for the
+        /// overflow to be detected), which the limit above makes unreachable. A label that stays in
+        /// Unicode matches no suffix rule and no other host.
         package static func encode(label: String) -> String {
             guard !label.unicodeScalars.allSatisfy(\.isASCII) else {
+                return label
+            }
+
+            guard label.unicodeScalars.count <= maximumLabelLength else {
                 return label
             }
 
