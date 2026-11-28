@@ -67,16 +67,36 @@ A `304 Not Modified` updates the stored response the way RFC 9111 describes: eac
 
 ### Strategies, and URLSession's cache policies
 
-``RequestDL/CacheStrategy/returnCachedDataElseLoad`` serves a stored response only while it is **fresh**, and loads it again otherwise: the whole body, with no `If-None-Match` or `If-Modified-Since`, even when the stored response has an `ETag`. That is not what URLSession's `.returnCacheDataElseLoad` does, which serves a stored response whatever its age. The nearest URLSession policy is `.useProtocolCachePolicy`, except that URLSession asks the server with a conditional `GET` when the response is stale and has a validator, and receives a `304` with no body. RequestDL has no strategy that serves stale data and loads only when there is none; ``RequestDL/CacheStrategy/useCachedDataOnly`` serves it without ever loading.
+``RequestDL/CacheStrategy/returnCachedDataElseLoad`` serves a stored response while it is **fresh**. A response that is not fresh is asked about by the request that would have replaced it, as URLSession's `.useProtocolCachePolicy` does:
+
+- When it has an `ETag` or a `Last-Modified`, the request goes out with `If-None-Match` (every `ETag` it carries) and `If-Modified-Since`. If the server answers `304 Not Modified`, the caller is given the stored response, as a `200` with its stored body and the headers the `304` carried (see below), and the stored response is fresh again for as long as those say. Any other answer is the response and replaces the stored one: a `200` with the new body, an error as an error.
+- When it has neither, the request goes out as it is and downloads the body.
+
+```
+GET /orders HTTP/1.1
+If-None-Match: "v1"
+
+HTTP/1.1 304 Not Modified
+ETag: "v1"
+Cache-Control: max-age=600
+```
+
+The caller of this request gets the stored body in a `200`, and the next requests for ten minutes are served without going out.
+
+A request that sends `If-None-Match`, `If-Modified-Since`, `If-Match`, `If-Unmodified-Since`, `If-Range` or `Range` of its own is not asked about the stored response: what comes back is the answer to those, a `304` included.
+
+This is not what URLSession's `.returnCacheDataElseLoad` does, which serves a stored response whatever its age. RequestDL has no strategy that serves stale data and loads only when there is none; ``RequestDL/CacheStrategy/useCachedDataOnly`` serves it without ever loading.
 
 | RequestDL | URLSession |
 | --- | --- |
-| ``RequestDL/CacheStrategy/returnCachedDataElseLoad`` | `.useProtocolCachePolicy`, without the conditional `GET` |
+| ``RequestDL/CacheStrategy/returnCachedDataElseLoad`` | `.useProtocolCachePolicy` |
 | ``RequestDL/CacheStrategy/reloadAndValidateCachedData`` | `.reloadRevalidatingCacheData`, with a `HEAD` |
 | ``RequestDL/CacheStrategy/useCachedDataOnly`` | `.returnCacheDataDontLoad` (a stale `no-cache` or `must-revalidate` response is not given) |
 | ``RequestDL/CacheStrategy/ignoreCachedData`` | `.reloadIgnoringLocalCacheData` |
 
-> Important: A response that has an `ETag` and no `max-age`, `Expires` or `Last-Modified` has no freshness at all, so every ``RequestDL/CacheStrategy/returnCachedDataElseLoad`` request for it downloads the body again. Releases before 4.6 treated such a response as fresh for ever. To use the `ETag`, use ``RequestDL/CacheStrategy/reloadAndValidateCachedData``, which asks the server and takes the stored body on a `304`.
+> Important: A response that has an `ETag` and no `max-age`, `Expires` or `Last-Modified` has no freshness, so every ``RequestDL/CacheStrategy/returnCachedDataElseLoad`` request for it asks the server, and costs a `304` and no body when it has not changed. Releases before 4.6 treated such a response as fresh for ever and never asked; 4.6 asks, and the body is no longer downloaded again.
+
+A `304` that says `no-store` is used for the request that asked and the stored response is removed. If the stored response can no longer be read when the `304` arrives, the request fails with an error instead of a response with no body.
 
 ### How a response is revalidated
 
@@ -87,7 +107,7 @@ A `304 Not Modified` updates the stored response the way RFC 9111 describes: eac
 
 Any other answer loads the response with the request itself, which carries no condition. A stored response with neither `ETag` nor `Last-Modified` has nothing to confirm it with: no `HEAD` is sent, and the response is loaded.
 
-Because it is a `HEAD`, a server that does not implement it (`405`, `404`, `501`) costs a `HEAD` and then the full `GET`, on every request, and so does a URL that is signed for `GET` only (a presigned object-store URL answers the `HEAD` with `403`). For those, ``RequestDL/CacheStrategy/returnCachedDataElseLoad`` with a `max-age` does the job without it.
+Because it is a `HEAD`, a server that does not implement it (`405`, `404`, `501`) costs a `HEAD` and then the full `GET`, on every request, and so does a URL that is signed for `GET` only (a presigned object-store URL answers the `HEAD` with `403`). For those, ``RequestDL/CacheStrategy/returnCachedDataElseLoad`` asks with the request itself, a conditional `GET`, which every server answers.
 
 ### What is stored
 

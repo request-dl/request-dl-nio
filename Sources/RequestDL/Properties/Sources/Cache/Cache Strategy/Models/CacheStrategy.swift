@@ -31,12 +31,15 @@ public enum CacheStrategy: Sendable, Hashable {
     /// A response that is not fresh is not used, but it is kept, for ``useCachedDataOnly`` to give
     /// if the load fails.
     ///
-    /// The load of a stale response is a plain one, the whole body with no `If-None-Match`, even
-    /// when the response has an `ETag` (a response with an `ETag` and nothing that says how long it
-    /// lasts is never fresh); use ``reloadAndValidateCachedData`` to have it confirmed instead. This
-    /// is not URLSession's `.returnCacheDataElseLoad`, which serves a stored response whatever its
-    /// age: there is no strategy here that does, other than ``useCachedDataOnly``, which never
-    /// loads.
+    /// A response that is not fresh and has an `ETag` or a `Last-Modified` is asked about by the
+    /// request that loads it, with `If-None-Match` and `If-Modified-Since`: a `304` is answered with
+    /// the stored response (a `200`, with its body and the headers the `304` carried), and any other
+    /// answer is the response and replaces it. One with neither validator is loaded as it was. A
+    /// response with an `ETag` and nothing that says how long it lasts is asked about every time.
+    ///
+    /// This is URLSession's `.useProtocolCachePolicy`, not its `.returnCacheDataElseLoad`, which
+    /// serves a stored response whatever its age: there is no strategy here that does, other than
+    /// ``useCachedDataOnly``, which never loads.
     case returnCachedDataElseLoad
 
     /// Uses only cached data and doesn't make any network requests.
