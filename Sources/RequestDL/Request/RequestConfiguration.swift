@@ -242,7 +242,7 @@ public struct RequestConfiguration: Sendable {
 
         // A port that does not fit in 16 bits is not an error for `HTTPClient.Request`: NIOCore
         // traps on it when the connection target is made, and the process ends.
-        try Internals.URLPortValidation.validate(url: url)
+        try validatePort()
 
         return try HTTPClient.Request(
             url: url,
@@ -310,7 +310,7 @@ extension RequestConfiguration {
         }
 
         // `URLSession` answers it with a connection error: the same one the other executor gives.
-        try Internals.URLPortValidation.validate(url: url)
+        try validatePort()
 
         // Before anything is added: `URLRequest` checks nothing, so a name of `X-A: injected` would
         // go out as the line `X-A: injected: v` and a NUL in a value as a NUL. `.nio` refuses both
@@ -364,6 +364,19 @@ extension RequestConfiguration {
         }
 
         return request
+    }
+}
+
+extension RequestConfiguration {
+
+    /// Refuses a URL whose port is not a number from 0 to 65535 with the public `FlexibleURLError`,
+    /// the one a `FlexibleURL` or a `BaseURL` gives for the same URL: this is where a URL that did
+    /// not come from a property (a `CURLTask` command, the `Location` of a resumable upload)
+    /// meets the rule. The user and password of the URL, if it has any, are not in the error.
+    fileprivate func validatePort() throws {
+        guard Internals.URLPortValidation.isValid(url: url) else {
+            throw FlexibleURLError(context: .invalidURL, url: URLUserInfo.redacting(url: url))
+        }
     }
 }
 

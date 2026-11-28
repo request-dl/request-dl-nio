@@ -20,13 +20,6 @@ extension Internals {
 
         // MARK: - Package static methods
 
-        /// - Throws: ``InvalidURLPortError`` when the port of `url` is not valid.
-        package static func validate(url: String) throws {
-            guard isValid(url: url) else {
-                throw InvalidURLPortError()
-            }
-        }
-
         /// Whether the port of `url`, if it names one, is a number from 0 to 65535.
         ///
         /// A string with no `"://"` has no authority to check and is left to whoever parses it.
@@ -114,20 +107,5 @@ extension Internals {
         package static func isValid(port: Int) -> Bool {
             (0...65535).contains(port)
         }
-    }
-
-    /// What ``URLPortValidation/validate(url:)`` throws.
-    ///
-    /// Says what was wrong, not with what: a URL can carry a credential, and an error's
-    /// description ends up in logs.
-    package struct InvalidURLPortError: Swift.Error, Sendable, Hashable, CustomStringConvertible {
-
-        package var description: String {
-            "The URL has a port that is not a number from 0 to 65535."
-        }
-
-        // MARK: - Inits
-
-        package init() {}
     }
 }

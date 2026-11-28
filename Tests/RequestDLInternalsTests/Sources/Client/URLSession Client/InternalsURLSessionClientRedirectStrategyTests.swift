@@ -359,6 +359,23 @@ struct InternalsURLSessionClientRedirectMethodTests {
         #expect(request.url?.absoluteString == "https://example.com/next")
     }
 
+    /// Two `Cookie` lines are joined the way a cookie header is written (`; `), not with the comma
+    /// of every other field: `a=1, b=2` is one cookie named `a`.
+    @Test
+    func applyingRedirectDecision_whenCookieIsRepeated_joinsThePairsWithASemicolon() throws {
+        let redirect = Internals.RedirectRequest(
+            url: "https://example.com/next",
+            method: "GET",
+            headers: Internals.HTTPHeaders([("Cookie", "a=1"), ("Accept", "*/*"), ("cookie", "b=2")]),
+            hasBody: false
+        )
+
+        let request = try URLRequest(url: URL(string: "https://example.com")!).applyingRedirectDecision(redirect)
+
+        #expect(request.value(forHTTPHeaderField: "Cookie") == "a=1; b=2")
+        #expect(request.value(forHTTPHeaderField: "Accept") == "*/*")
+    }
+
     /// A field the strategy answered with on two lines reaches the request with both of them, as it
     /// does on `.nio`: `setValue` kept only the last.
     @Test

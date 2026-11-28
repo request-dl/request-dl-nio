@@ -33,9 +33,10 @@ public struct RedirectError: Error, Sendable, Hashable, CustomStringConvertible 
         case cycleDetected
 
         /// The next hop is a URL that can't be built: a ``RedirectStrategy`` answered with a
-        /// decision to follow a URL that can't be parsed, or one with a port above 65535, or a
-        /// ``URLOverride`` covers the `Location` and its destination can't be built. A `Location`
-        /// whose port is above 65535 is the same, on every executor.
+        /// decision to follow a URL that can't be parsed, or one whose port is not a number from 0
+        /// to 65535, or a ``URLOverride`` covers the `Location` and its destination can't be built.
+        /// A `Location` with a port that is not a number from 0 to 65535 is the same, on every
+        /// executor, and the strategy is not asked about it.
         ///
         /// The URL is not part of the error: an error's description tends to end up in logs, and
         /// the URL may carry credentials.
@@ -56,7 +57,7 @@ public struct RedirectError: Error, Sendable, Hashable, CustomStringConvertible 
         case .invalidURL:
             return
                 "A redirect was to a URL that can't be built (a strategy's answer, a URL override's destination "
-                + "or a port above 65535)."
+                + "or a port that is not a number from 0 to 65535)."
         }
     }
 

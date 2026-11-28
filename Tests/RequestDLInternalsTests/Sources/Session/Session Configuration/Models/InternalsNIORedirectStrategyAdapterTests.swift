@@ -387,6 +387,34 @@ extension InternalsNIORedirectStrategyAdapterTests {
         }
     }
 
+    /// AsyncHTTPClient reads a port that does not fit in an `Int` as no port, so the candidate it
+    /// hands over looks fine to the code that parses it. The text of the `Location` is what is
+    /// checked, and the strategy is not asked.
+    @Test(arguments: ["http://127.0.0.1:99999999999999999999/next", "http://127.0.0.1:12ab/next"])
+    func redirectDecision_whenTheCandidateHasAPortThatIsNotValid_failsWithoutAskingTheStrategy(url: String) {
+        let strategy = RecordingStrategy { _ in .doNotFollow }
+
+        let adapter = Internals.NIORedirectStrategyAdapter(strategy: strategy)
+
+        let context = HTTPClientRedirectContext(
+            redirectRequest: HTTPClientRequest(url: url),
+            response: .init(version: .http1_1, status: .found),
+            history: [
+                HTTPClientRequestResponse(
+                    request: HTTPClientRequest(url: "https://example.com/original"),
+                    responseHead: .init(version: .http1_1, status: .found)
+                )
+            ],
+            redirectCount: 0
+        )
+
+        #expect(throws: Internals.RedirectError.self) {
+            try adapter.redirectDecision(for: context)
+        }
+
+        #expect(strategy.seenContext == nil)
+    }
+
     /// AsyncHTTPClient does not check the port of the URL a strategy answers with, and NIOCore
     /// traps on one that does not fit in 16 bits: the process ends instead of the redirect failing.
     @Test(arguments: ["http://127.0.0.1:99999/next", "http://127.0.0.1:65536/"])

@@ -237,6 +237,43 @@ struct InternalsNIOFollowRedirectStrategyTests {
         #expect(request.headers.first(name: "Cookie") == "session=abc")
     }
 
+    /// AsyncHTTPClient reads a port that does not fit in an `Int` as no port at all, and the
+    /// `Location` is followed to the scheme's default one: `:99999999999999999999` went to port 80.
+    @Test(
+        arguments: [
+            "http://127.0.0.1:99999/next",
+            "http://127.0.0.1:65536/next",
+            "http://127.0.0.1:99999999999999999999/next",
+            "http://127.0.0.1:12ab/next",
+        ]
+    )
+    func redirectDecision_whenTheLocationHasAPortThatIsNotValid_failsWithInvalidURL(url: String) {
+        // Given
+        let strategy = Internals.NIOFollowRedirectStrategy(max: 5, allowCycles: false)
+
+        // When / Then
+        #expect(throws: Internals.RedirectError.self) {
+            try strategy.redirectDecision(for: context(to: url, history: ["https://example.com/a"]))
+        }
+    }
+
+    @Test
+    func redirectDecision_whenTheLocationHasTheLargestPort_follows() throws {
+        // Given
+        let strategy = Internals.NIOFollowRedirectStrategy(max: 5, allowCycles: false)
+
+        // When
+        let decision = try strategy.redirectDecision(
+            for: context(to: "http://127.0.0.1:65535/next", history: ["https://example.com/a"])
+        )
+
+        // Then
+        guard case .follow = decision else {
+            Issue.record("Expected .follow, got \(decision)")
+            return
+        }
+    }
+
     @Test
     func redirectDecision_whenTheLocationIsAnotherOrigin_doesNotGiveTheCredentialsBack() throws {
         // Given

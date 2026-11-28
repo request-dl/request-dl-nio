@@ -36,7 +36,7 @@ struct RequestConfigurationPortValidationTests {
     func nio_whenThePortDoesNotFit_throwsBeforeTheRequestIsBuilt(_ url: String) {
         let configuration = configuration(url: url)
 
-        #expect(throws: Internals.InvalidURLPortError.self) {
+        #expect(throws: FlexibleURLError.self) {
             try configuration.build(eventLoop: MultiThreadedEventLoopGroup.singleton.any())
         }
     }
@@ -56,7 +56,7 @@ struct RequestConfigurationPortValidationTests {
     func urlSession_whenThePortDoesNotFit_throws(_ url: String) {
         let configuration = configuration(url: url)
 
-        #expect(throws: Internals.InvalidURLPortError.self) {
+        #expect(throws: FlexibleURLError.self) {
             try configuration.buildURLRequestWithoutBody()
         }
     }

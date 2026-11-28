@@ -27,9 +27,6 @@ struct InternalsURLPortValidationTests {
     ])
     func isValid_whenThePortFitsOrThereIsNone_accepts(url: String) {
         #expect(Internals.URLPortValidation.isValid(url: url))
-        #expect(throws: Never.self) {
-            try Internals.URLPortValidation.validate(url: url)
-        }
     }
 
     /// `99999` and `65536` are what traps NIOCore's `in_port_t(port)`, for an IP host.
@@ -47,10 +44,6 @@ struct InternalsURLPortValidationTests {
     ])
     func isValid_whenThePortDoesNotFit_rejects(url: String) {
         #expect(!Internals.URLPortValidation.isValid(url: url))
-
-        #expect(throws: Internals.InvalidURLPortError.self) {
-            try Internals.URLPortValidation.validate(url: url)
-        }
     }
 
     @Test(arguments: [
@@ -71,10 +64,5 @@ struct InternalsURLPortValidationTests {
     @Test(arguments: [(0, true), (80, true), (65535, true), (65536, false), (99999, false), (-1, false)])
     func isValid_port(port: Int, expected: Bool) {
         #expect(Internals.URLPortValidation.isValid(port: port) == expected)
-    }
-
-    @Test
-    func description_doesNotCarryTheURL() {
-        #expect(!"\(Internals.InvalidURLPortError())".contains("http"))
     }
 }

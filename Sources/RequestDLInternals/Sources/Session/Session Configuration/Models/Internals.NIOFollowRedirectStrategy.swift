@@ -70,6 +70,13 @@ extension Internals {
                 request.headers = candidate.headers.build()
             }
 
+            // AsyncHTTPClient reads a port that does not fit in an `Int` as no port, and follows
+            // the `Location` to the scheme's default one. A port that is not a number from 0 to
+            // 65535 is not a place to send the request, whatever the fork makes of it.
+            guard Internals.URLPortValidation.isValid(url: request.url) else {
+                throw Internals.RedirectError(.invalidURL(nil))
+            }
+
             guard allowCycles || !context.history.contains(where: { $0.request.url == request.url }) else {
                 throw HTTPClientError.redirectCycleDetected
             }
