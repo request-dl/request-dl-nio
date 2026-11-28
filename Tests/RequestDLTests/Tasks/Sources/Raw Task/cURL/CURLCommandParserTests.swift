@@ -375,13 +375,16 @@ struct CURLCommandParserTests {
     /// curl lets a value be written attached to its flag, and the tokenizer does not split it: the
     /// whole token would be reported as the flag, credential included.
     @Test(arguments: [
-        ("curl -uadmin:s3cr3t https://example.com", "-u"),
-        ("curl -uadmins3cr3t https://example.com", "-u"),
-        ("curl -HAuthorization:Bearer_s3cr3t https://example.com", "-H"),
-        ("curl -xhttp://u:s3cr3t@proxy.example.com:3128 https://example.com", "-x"),
-        ("curl -xhttp://u:s3cr3t＠proxy.example.com:3128 https://example.com", "-x"),
-        ("curl --user=admin:s3cr3t https://example.com", "--user"),
-        ("curl --header=Authorization:Bearer_s3cr3t https://example.com", "--header"),
+        ("curl -uadmin:s3cr3t https://example.com", "-u with a value attached"),
+        ("curl -uadmins3cr3t https://example.com", "-u with a value attached"),
+        ("curl -HAuthorization:Bearer_s3cr3t https://example.com", "-H with a value attached"),
+        ("curl -xhttp://u:s3cr3t@proxy.example.com:3128 https://example.com", "-x with a value attached"),
+        ("curl -xhttp://u:s3cr3t＠proxy.example.com:3128 https://example.com", "-x with a value attached"),
+        ("curl --user=admin:s3cr3t https://example.com", "--user with a value attached"),
+        ("curl --user:admin:s3cr3t https://example.com", "--user with a value attached"),
+        ("curl --header=Authorization:Bearer_s3cr3t https://example.com", "--header with a value attached"),
+        ("curl -sSuadmin:s3cr3t https://example.com", "-u with a value attached"),
+        ("curl -vLHAuthorization:s3cr3t https://example.com", "-H with a value attached"),
         ("curl --not-a-flag https://example.com", "--not-a-flag"),
         ("curl -sSL https://example.com", "-sSL"),
         ("curl -Z https://example.com", "-Z"),
@@ -765,6 +768,9 @@ struct CURLCommandParserTests {
         "http://proxy.example.com:-1",
         "http://proxy.example.com:+80",
         "://proxy.example.com",
+        "https:/proxy.example.com",
+        "user@s3cr3t://proxy.example.com:3128",
+        "1http://proxy.example.com",
         "",
     ])
     func proxyURL_thatIsNotAHostAndAPort_isMalformed(_ value: String) async {

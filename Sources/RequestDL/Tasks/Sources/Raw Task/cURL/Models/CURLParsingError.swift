@@ -39,7 +39,8 @@ public struct CURLParsingError: Error, Sendable, Hashable {
 
     /// What the failure is tied to, when it is tied to anything: the flag that was wrong (`-H`,
     /// `--max-redirs`), and for a flag written with its value attached (`-uadmin:secret`,
-    /// `--user=admin:secret`) only the flag part of it. It is never the value that was typed after
+    /// `--user=admin:secret`) only the flag part of it, followed by `with a value attached`
+    /// (`-u with a value attached`): write the value as a separate argument. It is never the value that was typed after
     /// the flag, which can be a header, a credential or a URL with a password in it, because
     /// callers log errors. Other values: a refused proxy scheme (`-x https://`), a URL scheme
     /// (`ftp://`), `second URL` for a command with two URLs, and `URL scheme` for a URL that has

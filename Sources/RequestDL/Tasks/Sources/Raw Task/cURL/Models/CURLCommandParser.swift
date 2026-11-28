@@ -648,21 +648,30 @@ enum CURLCommandParser {
 
     /// The part of an unrecognized token that is the flag, for an error. The tokenizer does not
     /// split a value that is written attached to its flag, and curl allows `-uadmin:secret`,
-    /// `-HAuthorization:...` and `--user=admin:secret`, so the whole token can hold a credential:
-    /// a long flag is cut at its `=`, and a short one is cut after its letter, unless every
-    /// character in it is a flag that takes no value (`-sSL`), which holds no secret.
+    /// `-HAuthorization:...` and `--user=admin:secret`, so the whole token can hold a credential.
+    ///
+    /// A long flag is cut at its `=` (or `:`, which no flag name has). A short one is cut after the
+    /// first letter that is not a flag that takes no value, since curl lets those be written
+    /// together (`-sSuadmin:secret` is `-s`, `-S` and `-u` with a value): that letter is the flag
+    /// that was refused. A token made only of flags that take no value (`-sSL`) holds no secret and
+    /// is kept. A token that was cut says so, so that `-u` is not taken for a flag that is not
+    /// supported at all.
     private static func flagPart(of token: String) -> String {
+        let attached = " with a value attached"
+
         if token.hasPrefix("--") {
-            return token.firstIndex(of: "=").map { String(token[..<$0]) } ?? token
+            return token.firstIndex(where: { $0 == "=" || $0 == ":" }).map { String(token[..<$0]) + attached } ?? token
         }
 
         let letters = token.dropFirst()
 
-        guard letters.count > 1, !letters.allSatisfy(flagsWithoutAValue.contains) else {
+        guard let index = letters.firstIndex(where: { !flagsWithoutAValue.contains($0) }) else {
             return token
         }
 
-        return String(token.prefix(2))
+        let flag = "-" + String(letters[index])
+
+        return letters.index(after: index) < letters.endIndex ? flag + attached : flag
     }
 
     /// Parses one `--form-string` field: `name=value`, the value as it is.
