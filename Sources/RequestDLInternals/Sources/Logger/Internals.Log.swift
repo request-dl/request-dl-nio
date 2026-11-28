@@ -319,6 +319,24 @@ extension Internals.Log {
 
 extension Internals.Log {
 
+    package static func cacheEncryptionKeyTooShort<Bytes: Sendable>(_ byteCount: Bytes) -> Internals.Log {
+        Internals.Log(
+            """
+            The cache encryption key is shorter than 16 bytes, so it cannot be used: the disk tier \
+            writes nothing and finds nothing while it is set. The memory tier is not affected.
+
+            A key that is empty is what a read of a missing Keychain item gives. Entries written \
+            under a real key are left on disk untouched.
+            """,
+            metadata: [
+                "keyByteCount": .string(.init(describing: byteCount))
+            ]
+        )
+    }
+}
+
+extension Internals.Log {
+
     package func assertionFailure(
         file: StaticString = #fileID,
         function: String = #function,

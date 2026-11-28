@@ -544,9 +544,20 @@ public struct DataCache: Sendable, Equatable {
     /// written. See ``removeAll()`` for clearing the cache outright, e.g. after a suspected key
     /// compromise.
     ///
+    /// A key shorter than 16 bytes is not usable: the disk tier then writes and finds nothing, and a
+    /// warning is logged when it is set.
     public var encryptionKey: DataCache.EncryptionKey? {
         get { storage.encryptionKey }
-        nonmutating set { storage.encryptionKey = newValue }
+        nonmutating set {
+            // A key that is set again as it is, which every request that carries one does, is not
+            // news.
+            if let newValue, !newValue.isUsable, newValue != storage.encryptionKey {
+                Internals.Log.cacheEncryptionKeyTooShort(newValue.symmetricKey.bitCount / 8)
+                    .log(level: .warning, logger: logger)
+            }
+
+            storage.encryptionKey = newValue
+        }
     }
 
     // MARK: - Internal properties

@@ -3,7 +3,9 @@
 //
 
 import Crypto
+import Logging
 import RequestDLInternals
+import SwiftAsyncStream
 import Testing
 
 @testable import RequestDL
@@ -15,6 +17,7 @@ import FoundationEssentials
 import struct Foundation.Data
 import struct Foundation.Date
 import struct Foundation.URL
+import struct Foundation.UUID
 #endif
 
 struct DataCacheEncryptedEntryTests {
@@ -114,6 +117,57 @@ struct DataCacheEncryptedEntryTests {
             let raw = try await Self.contents(of: directoryURL)
             #expect(raw.isEmpty)
         }
+    }
+
+    private final class Warnings: @unchecked Sendable {
+
+        var count: Int {
+            lock.withLock { _count }
+        }
+
+        private let lock = SwiftAsyncStream.Lock()
+        private var _count = 0
+
+        func record(_ record: TestLogHandler.LogRecord) {
+            if record.level == .warning, "\(record.message)".contains("encryption key") {
+                lock.withLock { _count += 1 }
+            }
+        }
+    }
+
+    /// A key that is not usable turns the disk tier off. Nothing said so.
+    @Test(arguments: [0, 15])
+    func aKeyShorterThanSixteenBytes_logsAWarning_onceForTheKeyThatIsSet(size: Int) async throws {
+        let warnings = Warnings()
+
+        await Logger.withTesting(
+            recorded: { warnings.record($0) },
+            perform: { logger in
+                let cache = DataCache(diskCapacity: 1_000_000, suiteName: UUID().uuidString, logger: logger)
+
+                cache.encryptionKey = .init(Data(repeating: 0x07, count: size))
+                cache.encryptionKey = .init(Data(repeating: 0x07, count: size))
+            }
+        )
+
+        #expect(warnings.count == 1)
+    }
+
+    @Test(arguments: [16, 32, 20])
+    func aUsableKey_logsNoWarning(size: Int) async throws {
+        let warnings = Warnings()
+
+        await Logger.withTesting(
+            recorded: { warnings.record($0) },
+            perform: { logger in
+                let cache = DataCache(diskCapacity: 1_000_000, suiteName: UUID().uuidString, logger: logger)
+
+                cache.encryptionKey = .init(Data(repeating: 0x07, count: size))
+                cache.encryptionKey = nil
+            }
+        )
+
+        #expect(warnings.count == 0)
     }
 
     /// Keys of the same bytes are the same key, short ones included: their name key is random, and
