@@ -44,7 +44,8 @@ public enum UploadAppendOutcome: Sendable, Hashable {
 
     /// The server says "not now" (a `408`, `425`, `429` or a `5xx`) instead of saying what it holds,
     /// so the request has to be sent again, from where the server says it is once it is asked.
-    /// What the server kept of the body before it failed is not known from this answer.
+    /// What the server kept of the body before it failed is not known from this answer. A success
+    /// that does not say what the server holds, where the protocol requires it to, is the same.
     case transient
 
     /// Anything else. A response that is not about resuming at all, so it goes to the caller as

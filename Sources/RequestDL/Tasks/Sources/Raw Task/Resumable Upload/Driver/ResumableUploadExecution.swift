@@ -366,7 +366,15 @@ final class ResumableUploadExecution: @unchecked Sendable {
                     // after a lost connection, since a `PATCH` it failed may have kept some of the
                     // body or none. If it kept all of it, though, this was the answer to the
                     // request that completed the upload, and it is the caller's: so it is kept.
-                    answered = try await retain(sent)
+                    //
+                    // Only a failure: a success that did not say what the server holds is not the
+                    // answer of the server, and what the offset query says takes its place.
+                    if (200..<300).contains(sent.head.status.code) {
+                        sent.discard()
+                    } else {
+                        answered = try await retain(sent)
+                    }
+
                     throw ResumableUploadTransientResponse(status: UInt(sent.head.status.code))
 
                 case .gone:
@@ -777,6 +785,11 @@ final class ResumableUploadExecution: @unchecked Sendable {
     private static func surfaced(_ failure: Error) -> Error {
         guard let response = failure as? ResumableUploadTransientResponse else {
             return failure
+        }
+
+        // A success that never said what the server holds is the server refusing to say.
+        if (200..<300).contains(response.status) {
+            return UploadResumptionError(.offsetRejected(status: response.status))
         }
 
         return UploadResumptionError(.serverUnavailable(status: response.status))

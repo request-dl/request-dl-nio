@@ -1066,6 +1066,116 @@ struct ResumableUploadExecutionStubTests {
         #expect(sent.map(\.complete) == ["?1", "?1"])
     }
 
+    // MARK: - A tus answer that is not one
+
+    /// A gateway answers the `PATCH` in the place of the server, with a `200` and no offset. What
+    /// the server holds is asked, and the upload goes on from there.
+    @Test
+    func aTusSuccessWithoutAnOffset_isNotTakenForTheEndOfTheUpload() async throws {
+        // Given
+        let patches = LockedValueBox(0)
+
+        let execution = try await Self.execution(
+            dialect: TUSResumableUploadDialect(),
+            client: ScriptedClient { configuration in
+                switch configuration.method {
+                case "PATCH":
+                    let count = patches.withLockedValue { value -> Int in
+                        value += 1
+                        return value
+                    }
+
+                    guard count > 1 else {
+                        return await Self.sessionTask(
+                            head: Self.head(status: 200),
+                            body: .pieces([Data("<html>login</html>".utf8)])
+                        )
+                    }
+
+                    return await Self.sessionTask(
+                        head: Self.head(status: 204, headers: [("Upload-Offset", "1000")])
+                    )
+                case "HEAD":
+                    return await Self.sessionTask(
+                        head: Self.head(status: 200, headers: [("Upload-Offset", "0"), ("Upload-Length", "1000")])
+                    )
+                default:
+                    return await Self.sessionTask(head: Self.head(status: 201, headers: [("Location", "/uploads/1")]))
+                }
+            }
+        )
+
+        // When
+        execution.start()
+        let (status, body) = try await Self.response(of: execution)
+
+        // Then: the answer that is handed over is the one of the server.
+        #expect(status == 204)
+        #expect(body.isEmpty)
+        #expect(patches.withLockedValue { $0 } == 2)
+    }
+
+    /// The server did get all of it, though what answered did not say so: the answer to the offset
+    /// query is tus's own, and is what is handed over, not the page of the gateway.
+    @Test
+    func aTusSuccessWithoutAnOffset_whenTheServerHoldsEverything_endsWithWhatTheServerSays() async throws {
+        // Given
+        let execution = try await Self.execution(
+            dialect: TUSResumableUploadDialect(),
+            client: ScriptedClient { configuration in
+                switch configuration.method {
+                case "PATCH":
+                    return await Self.sessionTask(
+                        head: Self.head(status: 200),
+                        body: .pieces([Data("<html>login</html>".utf8)])
+                    )
+                case "HEAD":
+                    return await Self.sessionTask(
+                        head: Self.head(status: 200, headers: [("Upload-Offset", "1000"), ("Upload-Length", "1000")])
+                    )
+                default:
+                    return await Self.sessionTask(head: Self.head(status: 201, headers: [("Location", "/uploads/1")]))
+                }
+            }
+        )
+
+        // When
+        execution.start()
+        let (status, body) = try await Self.response(of: execution)
+
+        // Then
+        #expect(status == 200)
+        #expect(body.isEmpty)
+    }
+
+    @Test
+    func aTusServerThatKeepsAnsweringSuccessWithoutAnOffset_failsWithTheOffsetItNeverGave() async throws {
+        // Given
+        let execution = try await Self.execution(
+            dialect: TUSResumableUploadDialect(),
+            client: ScriptedClient { configuration in
+                switch configuration.method {
+                case "PATCH":
+                    return await Self.sessionTask(head: Self.head(status: 200))
+                case "HEAD":
+                    return await Self.sessionTask(
+                        head: Self.head(status: 200, headers: [("Upload-Offset", "0"), ("Upload-Length", "1000")])
+                    )
+                default:
+                    return await Self.sessionTask(head: Self.head(status: 201, headers: [("Location", "/uploads/1")]))
+                }
+            }
+        )
+
+        // When
+        execution.start()
+
+        // Then
+        await #expect(throws: UploadResumptionError(.offsetRejected(status: 200))) {
+            for try await _ in execution.response {}
+        }
+    }
+
     // MARK: - Headers the caller marked not to follow a redirect
 
     @Test(arguments: [false, true], [false, true])

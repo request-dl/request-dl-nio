@@ -146,8 +146,14 @@ struct TUSResumableUploadDialectTests {
     }
 
     @Test
-    func outcome_whenTheServerDoesNotSayWhatItHolds_isOther() {
-        #expect(dialect.outcome(of: Fixtures.head(204), offset: 40, length: 100) == .other)
+    func outcome_whenASuccessDoesNotSayWhatTheServerHolds_isNotWhatTheServerHolds() {
+        // tus requires the offset in the answer, so what answered was not a tus server: it is asked.
+        for status: UInt in [200, 204] {
+            #expect(dialect.outcome(of: Fixtures.head(status), offset: 40, length: 100) == .transient)
+        }
+
+        let unreadable = Fixtures.head(204, [("Upload-Offset", "10;x")])
+        #expect(dialect.outcome(of: unreadable, offset: 40, length: 100) == .transient)
     }
 
     @Test
