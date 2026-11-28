@@ -47,11 +47,15 @@ extension Internals {
                 return lowercased
             }
 
-            guard lowercased.unicodeScalars.count <= maximumNameLength else {
+            // Counted after the normalization, so that a name written decomposed and the same name
+            // written composed are both over the limit or both under it.
+            let composed = normalized(lowercased)
+
+            guard composed.unicodeScalars.count <= maximumNameLength else {
                 return lowercased
             }
 
-            return labels(of: normalized(lowercased))
+            return labels(of: composed)
                 .map { encode(label: $0) }
                 .joined(separator: ".")
         }

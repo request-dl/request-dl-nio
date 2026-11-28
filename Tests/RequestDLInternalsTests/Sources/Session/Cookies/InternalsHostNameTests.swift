@@ -68,6 +68,19 @@ struct InternalsHostNameTests {
         #expect(Internals.HostName.ascii("\u{C9}.\u{C9}") == "xn--9ca.xn--9ca")
     }
 
+    /// The same long name written decomposed (more scalars) and composed (fewer) is one name: the
+    /// limit is counted after the normalization, so both are encoded, to the same string.
+    @Test
+    func ascii_whenALongNameIsWrittenDecomposedOrComposed_givesTheSameNameForBoth() {
+        let decomposed = Array(repeating: String(repeating: "e\u{301}", count: 30), count: 5).joined(separator: ".")
+        let composed = Array(repeating: String(repeating: "\u{E9}", count: 30), count: 5).joined(separator: ".")
+
+        #expect(decomposed.unicodeScalars.count > Internals.HostName.maximumNameLength)
+        #expect(composed.unicodeScalars.count <= Internals.HostName.maximumNameLength)
+        #expect(Internals.HostName.ascii(decomposed) == Internals.HostName.ascii(composed))
+        #expect(Internals.HostName.ascii(composed).hasPrefix("xn--"))
+    }
+
     /// The encoder takes time that grows with the square of the label: 20,000 distinct characters
     /// took 143 seconds in a debug build. Refused up front, it takes no time, which is what keeps a
     /// hostile host from stalling a jar (`restore` runs it under the lock).
