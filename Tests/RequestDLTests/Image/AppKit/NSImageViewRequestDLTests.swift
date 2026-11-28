@@ -886,6 +886,127 @@ struct NSImageViewRequestDLTests {
         #expect(weakView == nil)
     }
 
+    /// The same stale copy through the other call: `setImage(with:)` that keeps the current image
+    /// must keep what the view showed before the copy, not the copy, and a failed load by URL has
+    /// no copy to take off afterwards.
+    @Test
+    func aURLCallAfterACopyNobodyConfirmedKeepsWhatTheViewShowedBeforeIt() async throws {
+        // Given
+        let (loader, cached) = try await Self.warmedLoader(id: "avatar")
+        let imageView = NSImageView()
+        let before = NSImage()
+        imageView.image = before
+        let signal = AsyncSignal()
+
+        imageView.rdl.setImage(id: "avatar", task: Self.slow(), loader: loader, keepsCurrentImageWhileLoading: true)
+        #expect(imageView.image === cached)
+
+        // When
+        imageView.rdl.setImage(
+            with: Self.unreachable,
+            placeholder: NSImage(),
+            loader: loader,
+            keepsCurrentImageWhileLoading: true
+        ) { _ in
+            signal.signal()
+        }
+
+        #expect(imageView.image === before)
+        try await signal.wait()
+
+        // Then
+        #expect(imageView.image === before)
+    }
+
+    @Test
+    func aURLCallAfterACopyNobodyConfirmedOnAnEmptyViewShowsThePlaceholder() async throws {
+        // Given
+        let (loader, cached) = try await Self.warmedLoader(id: "avatar")
+        let imageView = NSImageView()
+        let placeholder = NSImage()
+        let signal = AsyncSignal()
+
+        imageView.rdl.setImage(id: "avatar", task: Self.slow(), loader: loader, keepsCurrentImageWhileLoading: true)
+        #expect(imageView.image === cached)
+
+        // When
+        imageView.rdl.setImage(
+            with: Self.unreachable,
+            placeholder: placeholder,
+            loader: loader,
+            keepsCurrentImageWhileLoading: true
+        ) { _ in
+            signal.signal()
+        }
+
+        try await signal.wait()
+
+        // Then
+        #expect(imageView.image === placeholder)
+    }
+
+    /// `cancel()` ends the load that was going to confirm the copy, so the copy goes too.
+    @Test
+    func cancelTakesAnImageFromMemoryThatNobodyConfirmedOffTheView() async throws {
+        // Given
+        let (loader, cached) = try await Self.warmedLoader(id: "avatar")
+        let imageView = NSImageView()
+        let placeholder = NSImage()
+
+        imageView.rdl.setImage(id: "avatar", task: Self.slow(), placeholder: placeholder, loader: loader)
+        #expect(imageView.image === cached)
+
+        // When
+        imageView.rdl.cancel()
+
+        // Then
+        #expect(imageView.image === placeholder)
+    }
+
+    @Test
+    func cancelPutsBackWhatTheViewKeptInsteadOfTheImageInMemory() async throws {
+        // Given
+        let (loader, cached) = try await Self.warmedLoader(id: "avatar")
+        let imageView = NSImageView()
+        let before = NSImage()
+        imageView.image = before
+
+        imageView.rdl.setImage(
+            id: "avatar",
+            task: Self.slow(),
+            placeholder: NSImage(),
+            loader: loader,
+            keepsCurrentImageWhileLoading: true
+        )
+        #expect(imageView.image === cached)
+
+        // When
+        imageView.rdl.cancel()
+
+        // Then
+        #expect(imageView.image === before)
+    }
+
+    /// An image the view has for another reason, such as the one a load by URL put there, is not a
+    /// copy awaiting confirmation: `cancel()` leaves it alone.
+    @Test
+    func cancelLeavesAnImageThatIsNotAnUnconfirmedCopyAlone() async throws {
+        // Given
+        let (loader, cached) = try await Self.warmedLoader(id: "avatar")
+        let imageView = NSImageView()
+        let shown = NSImage()
+
+        imageView.rdl.setImage(id: "avatar", task: Self.slow(), loader: loader)
+        #expect(imageView.image === cached)
+        imageView.image = shown
+
+        // When
+        imageView.rdl.cancel()
+
+        // Then
+        #expect(imageView.image === shown)
+    }
+
     /// A view that did not get an image from memory is left as it was by a failure.
     @Test
     func aFailedRequestLeavesAViewWithoutAnImageInMemoryAsItWas() async throws {

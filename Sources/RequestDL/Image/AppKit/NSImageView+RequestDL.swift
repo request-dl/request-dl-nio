@@ -24,17 +24,19 @@ private nonisolated(unsafe) var rdlLoadTaskKey: UInt8 = 0
 /// request has not confirmed yet.
 private nonisolated(unsafe) var rdlUnconfirmedImageKey: UInt8 = 0
 
-/// An image from memory shown while its request runs, and what the view showed before it. Kept
-/// on the view so that a second `setImage` call, which cancels that request, does not take the
-/// copy for what the view was showing.
+/// An image from memory shown while its request runs, what the view showed before it, and what it
+/// goes back to when the request fails or is cancelled. Kept on the view so that a later call,
+/// which cancels that request, does not take the copy for what the view was showing.
 private final class RDLUnconfirmedImage {
 
     let image: NSImage
     let before: NSImage?
+    let fallback: NSImage?
 
-    init(image: NSImage, before: NSImage?) {
+    init(image: NSImage, before: NSImage?, fallback: NSImage?) {
         self.image = image
         self.before = before
+        self.fallback = fallback
     }
 }
 
@@ -67,7 +69,28 @@ extension RDLWrapper where Base: NSImageView {
     ///
     /// Cancels the in-flight load, if any, started by `setImage` on this image view.
     ///
+    /// A cancelled load has nothing to confirm the image from memory that
+    /// ``setImage(id:task:placeholder:loader:keepsCurrentImageWhileLoading:completion:)`` showed
+    /// while it ran, and that image may be another account's, so it is taken off the view: the view
+    /// goes back to what it would have shown if that request had failed (`placeholder`, or what it
+    /// was showing when `keepsCurrentImageWhileLoading` is `true`). Any other image, such as one a
+    /// load by URL put there, is left as it is. The `completion` of the load is not called.
+    ///
     public func cancel() {
+        cancelLoad()
+
+        if let unconfirmed = unconfirmedImage {
+            if unconfirmed.image === base.image {
+                base.image = unconfirmed.fallback
+            }
+
+            unconfirmedImage = nil
+        }
+    }
+
+    /// Stops the load and nothing else: the calls that start another one decide what the view shows
+    /// next.
+    private func cancelLoad() {
         loadTask?.cancel()
         loadTask = nil
     }
@@ -116,7 +139,15 @@ extension RDLWrapper where Base: NSImageView {
         refreshing: Bool = false,
         completion: (@Sendable (Result<NSImage, Error>) -> Void)? = nil
     ) {
-        cancel()
+        cancelLoad()
+
+        // An image from memory that `setImage(id:task:)` showed and nobody confirmed is not what the
+        // view was showing: put back what it showed before it, so that keeping the current image
+        // keeps that, and a failed load by URL does not leave the copy as the final image.
+        if let unconfirmed = unconfirmedImage, unconfirmed.image === base.image {
+            base.image = unconfirmed.before
+        }
+
         unconfirmedImage = nil
 
         // An image this loader already loaded is shown at once, in place of the placeholder or of
@@ -193,7 +224,7 @@ extension RDLWrapper where Base: NSImageView {
         keepsCurrentImageWhileLoading: Bool = false,
         completion: (@Sendable (Result<NSImage, Error>) -> Void)? = nil
     ) {
-        cancel()
+        cancelLoad()
 
         // What the view shows while the load runs when the loader has nothing for `id`. Keeping the
         // current image only means something when there is one: an empty view has nothing to keep
@@ -224,7 +255,7 @@ extension RDLWrapper where Base: NSImageView {
 
         if let cached = loader.cachedImage(id: id) {
             imageView.image = cached
-            unconfirmedImage = RDLUnconfirmedImage(image: cached, before: before)
+            unconfirmedImage = RDLUnconfirmedImage(image: cached, before: before, fallback: fallback)
             restore = { [weak imageView] in imageView?.image = fallback }
         } else {
             imageView.image = fallback
