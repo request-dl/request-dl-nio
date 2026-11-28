@@ -63,7 +63,7 @@ An error response (`404`, `405`, `410`, `414`, `501`) is stored, and reused, onl
 
 A stale response is not removed for its age. It stays until a newer response for the URL replaces it, or the disk tier needs the room, so that ``RequestDL/CacheStrategy/useCachedDataOnly`` can still give it to a caller that is offline. The exception is one that must be validated before it is used (`must-revalidate`, or `no-cache`, which a `304` can add): it is not given while stale, and it is kept for a request that revalidates.
 
-A `304 Not Modified` updates the stored response the way RFC 9111 describes: each header it carries replaces the stored one of the same name, as a whole. `Cache-Control` is not merged directive by directive, so a `304` that only says `public` leaves the entry with `public` and no `max-age`, and one that sends a new `Expires` without a `max-age` is not outranked by the `max-age` the stored response had. A requirement the server stopped sending (`no-cache`, `must-revalidate`, `proxy-revalidate`) does not outlive it either. `ETag`, `Last-Modified` and `Date` are replaced as well, so the next conditional request carries the validator the server has now. The headers that describe the body (`Content-Type`, `Content-Encoding`, `Content-Length`, `Vary`...) and the ones about the connection are kept: a `304` has no body to speak for. A `304` that says `no-store` removes the entry and the request goes to the network; one that says `no-cache` is used for the request that validated it and must be validated again before every later use.
+A `304 Not Modified` (and a `HEAD` answered `200` with the stored validators) updates the stored response the way RFC 9111 describes: each header it carries replaces the stored one of the same name, as a whole. `Cache-Control` is not merged directive by directive, so a `304` that only says `public` leaves the entry with `public` and no `max-age`, and one that sends a new `Expires` without a `max-age` is not outranked by the `max-age` the stored response had. A requirement the server stopped sending (`no-cache`, `must-revalidate`, `proxy-revalidate`) does not outlive it either. `ETag` (when it is the same entity, `W/` aside), `Last-Modified` and `Date` are replaced as well, so the next conditional request carries the validator the server has now. A `304` that names another `ETag` than the stored one is not about the stored response: it updates nothing and the response is loaded. Not updated are the headers that describe the stored body (`Content-Type`, `Content-Encoding`, `Content-Length`...), `Vary` (what was recorded for the request is recorded under the fields the stored response named), the hop-by-hop headers and the fields a `Connection` header names, and what belongs to the exchange that carried the `304`: `Set-Cookie`, `WWW-Authenticate`, `Authentication-Info`. A `304` that says `no-store` removes the entry and the request goes to the network; one that says `no-cache` is used for the request that validated it and must be validated again before every later use.
 
 ### Strategies, and URLSession's cache policies
 
@@ -83,7 +83,7 @@ Cache-Control: max-age=600
 
 The caller of this request gets the stored body in a `200`, and the next requests for ten minutes are served without going out.
 
-A request that sends `If-None-Match`, `If-Modified-Since`, `If-Match`, `If-Unmodified-Since`, `If-Range` or `Range` of its own is not asked about the stored response: what comes back is the answer to those, a `304` included.
+A request that sends `If-None-Match`, `If-Modified-Since`, `If-Match`, `If-Unmodified-Since`, `If-Range` or `Range` of its own is neither given a stored response nor asked about it (RFC 9111 §4.3.2): what comes back is the origin's answer to those, a `304` included. ``RequestDL/CacheStrategy/useCachedDataOnly`` still gives what is stored.
 
 This is not what URLSession's `.returnCacheDataElseLoad` does, which serves a stored response whatever its age. RequestDL has no strategy that serves stale data and loads only when there is none; ``RequestDL/CacheStrategy/useCachedDataOnly`` serves it without ever loading.
 
@@ -96,7 +96,7 @@ This is not what URLSession's `.returnCacheDataElseLoad` does, which serves a st
 
 > Important: A response that has an `ETag` and no `max-age`, `Expires` or `Last-Modified` has no freshness, so every ``RequestDL/CacheStrategy/returnCachedDataElseLoad`` request for it asks the server, and costs a `304` and no body when it has not changed. Releases before 4.6 treated such a response as fresh for ever and never asked; 4.6 asks, and the body is no longer downloaded again.
 
-A `304` that says `no-store` is used for the request that asked and the stored response is removed. If the stored response can no longer be read when the `304` arrives, the request fails with an error instead of a response with no body.
+A `304` that says `no-store` is used for the request that asked and the stored response is removed. A `304` that is not about the stored response (it came from the target of a redirect, which got the conditions too, or it names another `ETag`) is not given the stored response: the request is made again without conditions, and what it answers is the response.
 
 ### How a response is revalidated
 
@@ -170,6 +170,8 @@ The probe only runs when the response advertised `Accept-Ranges: bytes`, which k
 - the resource changed between the two requests and the response had no validator to tell it. Both ends can then match by chance. A strong `ETag` removes that case.
 
 > Important: The probe says the body is as long as the server says it is. It does not check the bytes themselves.
+
+> Important: ``RequestDL/DataCache/setCachedData(_:forKey:)`` stores what it is given as it is, and a request that reads an entry whose response `url` is another URL than its key takes it for the answer to a redirect (below) and removes it. An entry you make yourself, bundled offline data for instance, needs the URL of its key as the response's, or none.
 
 ### Responses that came through a redirect
 

@@ -821,6 +821,11 @@ public struct DataCache: Sendable, Equatable {
     ///    - cachedData: The cached data to be stored.
     ///    - key: The key associated with the cached data.
     ///
+    /// - Important: The response's `url` is what a request finds out whether it was reached
+    /// through a redirect with: an entry whose `url` is another URL than the one it is looked up
+    /// by is taken for an answer to a redirect, and is removed when a request reads it. Store
+    /// an entry you make yourself with the URL of its key, or with none.
+    ///
     public func setCachedData(_ cachedData: CachedData, forKey key: String) async {
         var buffer = await allocateBuffer(
             key: key,
