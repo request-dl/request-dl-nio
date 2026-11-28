@@ -84,3 +84,67 @@ struct RequestBodyCheckedTests {
         return buffer
     }
 }
+
+/// The `Form` that builds its body with `RequestBody.checked`, on a form whose parts add up to more than
+/// an `Int` counts.
+struct FormNodeBodySizeTests {
+
+    private struct HugePartFactory: PayloadFactory {
+
+        let readableBytes: Int
+
+        func callAsFunction(_ input: PayloadInput) async throws -> PayloadOutput {
+            var buffer = await Internals.DataBuffer()
+            buffer.moveWriterIndex(to: readableBytes)
+
+            return PayloadOutput(contentType: .octetStream, source: .buffer(buffer))
+        }
+    }
+
+    private static func node(_ sizes: [Int]) -> FormNode {
+        FormNode(
+            chunkSize: nil,
+            items: sizes.enumerated().map { index, size in
+                FormItem(
+                    name: "part\(index)",
+                    filename: "part\(index).bin",
+                    additionalHeaders: nil,
+                    charset: .utf8,
+                    urlEncoder: URLEncoder(),
+                    factory: HugePartFactory(readableBytes: size)
+                )
+            },
+            descriptorFormFields: nil,
+            compression: nil,
+            compressionDuplicateHeaderBehavior: .error,
+            shouldCompressBodyData: nil
+        )
+    }
+
+    @Test
+    func make_whenThePartsAddUpToMoreThanAnIntCounts_throws() async throws {
+        // Given: two parts that each fit, and a form that does not.
+        let node = Self.node([Int.max / 2, Int.max / 2])
+        var make = Make(sessionConfiguration: .init(), requestConfiguration: RequestConfiguration())
+
+        // Then
+        await #expect(throws: RequestBodyTooLargeError.self) {
+            try await node.make(&make)
+        }
+
+        #expect(make.requestConfiguration.body == nil)
+    }
+
+    @Test
+    func make_whenThePartsFit_setsTheBody() async throws {
+        // Given
+        let node = Self.node([10, 20])
+        var make = Make(sessionConfiguration: .init(), requestConfiguration: RequestConfiguration())
+
+        // When
+        try await node.make(&make)
+
+        // Then: the parts, their boundaries and headers.
+        #expect((make.requestConfiguration.body?.totalSize ?? 0) > 30)
+    }
+}
