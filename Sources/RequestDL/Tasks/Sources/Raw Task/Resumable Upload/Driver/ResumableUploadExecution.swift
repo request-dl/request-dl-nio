@@ -367,12 +367,15 @@ final class ResumableUploadExecution: @unchecked Sendable {
                     // body or none. If it kept all of it, though, this was the answer to the
                     // request that completed the upload, and it is the caller's: so it is kept.
                     //
-                    // Only a failure: a success that did not say what the server holds is not the
-                    // answer of the server, and what the offset query says takes its place.
-                    if (200..<300).contains(sent.head.status.code) {
-                        sent.discard()
-                    } else {
+                    // Only an answer of the server that holds the upload, and not a success that did
+                    // not say what it holds or a page of a gateway: those are not what the server
+                    // said, and what the offset query says takes their place.
+                    let answer = ResponseHead(sent.head)
+
+                    if !(200..<300).contains(answer.status.code), setup.dialect.isFromUploadServer(answer) {
                         answered = try await retain(sent)
+                    } else {
+                        sent.discard()
                     }
 
                     throw ResumableUploadTransientResponse(status: UInt(sent.head.status.code))

@@ -21,7 +21,8 @@
 /// Every request carries `Upload-Draft-Interop-Version`, which the draft's appendix on interop
 /// versions says a client MUST send: 9 for revision 12. The servers that implement the draft today
 /// (tusd, swift-nio-extras' `NIOResumableUpload`) recognise a draft request by that header and
-/// accept only versions 3 to 6, so none of them is known to take this dialect.
+/// accept only older versions (3 to 6, and 3, 5 and 6), so none of them is known to take this
+/// dialect.
 ///
 /// - Important: The draft is not an RFC and can still change. Nothing here is negotiated; it is
 ///   spoken only where the caller asked for it.
@@ -121,6 +122,11 @@ struct IETFResumableUploadDialect: ResumableUploadDialect {
             return .gone
         case 200..<300:
             return .finished
+        case _ where head.headers.boolean(for: "Upload-Complete") == true:
+            // The server says the upload is complete, so this is what it answered the request
+            // that completed it, an error of the application: the draft says not to resume after
+            // it, and the upload may be gone from the server by now, so asking would lose it.
+            return .other
         case let status where ResumableUploadTransientResponse.isTransient(status: status):
             return .transient
         default:

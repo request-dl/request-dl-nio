@@ -882,22 +882,94 @@ struct ResumableUploadExecutionStubTests {
     // MARK: - A server that fails after it kept everything
 
     /// The application answered the `PATCH` that completed the upload, after the server stored
-    /// every byte of it, with a `500` and a body of its own. That is what the caller is owed, as it
-    /// was before a `5xx` on a `PATCH` was retried.
-    @Test(arguments: ["IETF", "tus"])
-    func aFailedPatchOfAnUploadTheServerHoldsWhole_isTheResponseOfTheUpload(_ protocolName: String) async throws {
-        // Given
+    /// every byte of it, with a `500` and a body of its own, and said the upload is complete. That is
+    /// what the caller is owed, as it was before a `5xx` on a `PATCH` was retried, and it is handed
+    /// over at once: the upload may be gone from the server by the time it is asked, and the draft
+    /// says not to resume after such an answer.
+    @Test
+    func anIETFFailureThatSaysTheUploadIsComplete_isTheResponseOfTheUploadWithoutAskingTheServer() async throws {
+        // Given: the server removed the upload once it was complete.
         let methods = LockedValueBox<[String]>([])
         let failure = Data(#"{"error":"validation failed"}"#.utf8)
 
         let execution = try await Self.execution(
-            dialect: protocolName == "IETF" ? IETFResumableUploadDialect() : TUSResumableUploadDialect(),
             client: ScriptedClient { configuration in
                 methods.withLockedValue { $0.append(configuration.method ?? "") }
 
                 switch configuration.method {
                 case "PATCH":
-                    return await Self.sessionTask(head: Self.head(status: 500), body: .pieces([failure]))
+                    return await Self.sessionTask(
+                        head: Self.head(status: 500, headers: [("Upload-Complete", "?1")]),
+                        body: .pieces([failure])
+                    )
+                case "HEAD":
+                    return await Self.sessionTask(head: Self.head(status: 404))
+                default:
+                    return await Self.sessionTask(head: Self.head(status: 201, headers: [("Location", "/uploads/1")]))
+                }
+            }
+        )
+
+        // When
+        execution.start()
+        let (status, body) = try await Self.response(of: execution)
+
+        // Then: what the application said, and the server was not asked anything.
+        #expect(status == 500)
+        #expect(body == failure)
+        #expect(methods.withLockedValue { $0 } == ["PUT", "PATCH"])
+    }
+
+    /// An IETF failure that does not say the upload is complete may be anything in front of the
+    /// server: it is not handed over, and when the server then says it holds everything there is
+    /// no answer of the application to give.
+    @Test
+    func anIETFFailureThatDoesNotSayTheUploadIsComplete_isNotTheResponseOfTheUpload() async throws {
+        // Given
+        let execution = try await Self.execution(
+            client: ScriptedClient { configuration in
+                switch configuration.method {
+                case "PATCH":
+                    return await Self.sessionTask(
+                        head: Self.head(status: 504),
+                        body: .pieces([Data("<html>gateway timeout</html>".utf8)])
+                    )
+                case "HEAD":
+                    return await Self.sessionTask(head: Self.completeHead)
+                default:
+                    return await Self.sessionTask(head: Self.head(status: 201, headers: [("Location", "/uploads/1")]))
+                }
+            }
+        )
+
+        // When
+        execution.start()
+
+        // Then
+        await #expect(throws: UploadResumptionError(.completedWithoutResponse)) {
+            for try await _ in execution.response {}
+        }
+    }
+
+    /// A tus server failed after it stored everything (a hook that refuses the finished upload, say):
+    /// the answer is the server's, as `Tus-Resumable` says, so it is what the caller is owed.
+    @Test
+    func aTusFailureOfTheTusServer_whenItHoldsTheWholeBody_isTheResponseOfTheUpload() async throws {
+        // Given
+        let methods = LockedValueBox<[String]>([])
+        let failure = Data(#"{"error":"validation failed"}"#.utf8)
+
+        let execution = try await Self.execution(
+            dialect: TUSResumableUploadDialect(),
+            client: ScriptedClient { configuration in
+                methods.withLockedValue { $0.append(configuration.method ?? "") }
+
+                switch configuration.method {
+                case "PATCH":
+                    return await Self.sessionTask(
+                        head: Self.head(status: 500, headers: [("Tus-Resumable", "1.0.0")]),
+                        body: .pieces([failure])
+                    )
                 case "HEAD":
                     return await Self.sessionTask(head: Self.completeHead)
                 default:
@@ -910,10 +982,42 @@ struct ResumableUploadExecutionStubTests {
         execution.start()
         let (status, body) = try await Self.response(of: execution)
 
-        // Then: what the application said, not the answer about the offset, and not an error.
+        // Then
         #expect(status == 500)
         #expect(body == failure)
-        #expect(methods.withLockedValue { $0 } == [protocolName == "IETF" ? "PUT" : "POST", "PATCH", "HEAD"])
+        #expect(methods.withLockedValue { $0 } == ["POST", "PATCH", "HEAD"])
+    }
+
+    /// A load balancer timed out after the tus server stored the last byte. The page it answered is
+    /// not the server's, and the upload did succeed: the caller must not read a 504 and send it all
+    /// again.
+    @Test
+    func aTusFailureOfAGateway_whenTheServerHoldsTheWholeBody_endsWithWhatTheServerSays() async throws {
+        // Given
+        let execution = try await Self.execution(
+            dialect: TUSResumableUploadDialect(),
+            client: ScriptedClient { configuration in
+                switch configuration.method {
+                case "PATCH":
+                    return await Self.sessionTask(
+                        head: Self.head(status: 504),
+                        body: .pieces([Data("<html>gateway timeout</html>".utf8)])
+                    )
+                case "HEAD":
+                    return await Self.sessionTask(head: Self.completeHead)
+                default:
+                    return await Self.sessionTask(head: Self.head(status: 201, headers: [("Location", "/uploads/1")]))
+                }
+            }
+        )
+
+        // When
+        execution.start()
+        let (status, body) = try await Self.response(of: execution)
+
+        // Then
+        #expect(status == 204)
+        #expect(body.isEmpty)
     }
 
     @Test
@@ -964,14 +1068,15 @@ struct ResumableUploadExecutionStubTests {
     /// A body that is longer than what is kept is not the sort of thing an application answers with,
     /// and the upload ends as it does when the answer is lost.
     @Test
-    func aFailedPatchWithABodyTooLongToKeep_endsAsAResponseThatWasLost() async throws {
+    func aTusFailureWithABodyTooLongToKeep_endsWithWhatTheServerSays() async throws {
         // Given
         let execution = try await Self.execution(
+            dialect: TUSResumableUploadDialect(),
             client: ScriptedClient { configuration in
                 switch configuration.method {
                 case "PATCH":
                     return await Self.sessionTask(
-                        head: Self.head(status: 500),
+                        head: Self.head(status: 500, headers: [("Tus-Resumable", "1.0.0")]),
                         body: .pieces([Data(repeating: 1, count: 2_000_000)])
                     )
                 case "HEAD":
@@ -984,21 +1089,25 @@ struct ResumableUploadExecutionStubTests {
 
         // When
         execution.start()
+        let (status, body) = try await Self.response(of: execution)
 
-        // Then
-        await #expect(throws: UploadResumptionError(.completedWithoutResponse)) {
-            for try await _ in execution.response {}
-        }
+        // Then: the answer that was not kept is not given, the server's own answer is.
+        #expect(status == 204)
+        #expect(body.isEmpty)
     }
 
     @Test
-    func aFailedPatchWhoseBodyBreaks_endsAsAResponseThatWasLost() async throws {
+    func aTusFailureWhoseBodyBreaks_endsWithWhatTheServerSays() async throws {
         // Given
         let execution = try await Self.execution(
+            dialect: TUSResumableUploadDialect(),
             client: ScriptedClient { configuration in
                 switch configuration.method {
                 case "PATCH":
-                    return await Self.sessionTask(head: Self.head(status: 500), body: .failure(StubError()))
+                    return await Self.sessionTask(
+                        head: Self.head(status: 500, headers: [("Tus-Resumable", "1.0.0")]),
+                        body: .failure(StubError())
+                    )
                 case "HEAD":
                     return await Self.sessionTask(head: Self.completeHead)
                 default:
@@ -1009,11 +1118,11 @@ struct ResumableUploadExecutionStubTests {
 
         // When
         execution.start()
+        let (status, body) = try await Self.response(of: execution)
 
         // Then: the body that broke is a reason not to keep it, and not one to fail.
-        await #expect(throws: UploadResumptionError(.completedWithoutResponse)) {
-            for try await _ in execution.response {}
-        }
+        #expect(status == 204)
+        #expect(body.isEmpty)
     }
 
     // MARK: - A server that holds every byte and has not been told it is the last

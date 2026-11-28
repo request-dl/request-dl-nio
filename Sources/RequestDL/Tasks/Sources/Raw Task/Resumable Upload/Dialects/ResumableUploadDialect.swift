@@ -128,6 +128,15 @@ public protocol ResumableUploadDialect: Sendable {
     /// how long the whole body is.
     func outcome(of head: ResponseHead, offset: Int64, length: Int64?) -> UploadAppendOutcome
 
+    /// Whether `head`, which answered the request that sends the body with a "not now", is the
+    /// answer of the server that holds the upload, and not of something in front of it (a proxy, a
+    /// load balancer, a gateway with a page of its own).
+    ///
+    /// Asked to know whether that answer may be handed over as the response of the upload, if the
+    /// server turns out to hold all of the body: what a gateway said about a request that the server
+    /// went on to complete is not what the server said. `false` unless a dialect can tell.
+    func isFromUploadServer(_ head: ResponseHead) -> Bool
+
     /// The response to hand over as the response of the upload, when the server holds all of it but
     /// the response to the request that completed it was lost, and `head` is what the server just
     /// said about the upload. `nil` when nothing the server says takes the place of that response,
@@ -142,6 +151,11 @@ extension ResumableUploadDialect {
 
     /// Nothing is refused unless a dialect says it has to be.
     public func validate(_ request: RequestConfiguration) throws {}
+
+    /// A dialect has no way to tell, so no answer of this kind is kept.
+    public func isFromUploadServer(_ head: ResponseHead) -> Bool {
+        false
+    }
 
     /// The server says so, or it holds as many bytes as the body has.
     public func isComplete(_ report: UploadOffsetReport, bodyLength: Int64) -> Bool {

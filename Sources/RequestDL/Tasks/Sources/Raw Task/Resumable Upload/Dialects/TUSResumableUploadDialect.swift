@@ -154,6 +154,11 @@ struct TUSResumableUploadDialect: ResumableUploadDialect {
         }
     }
 
+    func isFromUploadServer(_ head: ResponseHead) -> Bool {
+        // A tus server puts `Tus-Resumable` on every response. A page of a gateway does not.
+        head.headers.first(name: "Tus-Resumable") != nil
+    }
+
     func completionResponse(from head: ResponseHead) -> ResponseHead? {
         // What tus answers to the `PATCH` that completes an upload carries nothing but the offset,
         // which is also what the answer to asking for it says.

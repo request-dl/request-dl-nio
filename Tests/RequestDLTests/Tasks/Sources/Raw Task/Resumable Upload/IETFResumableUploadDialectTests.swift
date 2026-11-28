@@ -124,6 +124,18 @@ struct IETFResumableUploadDialectTests {
         }
     }
 
+    /// The server says the upload is complete: a failure that comes with it is what the application
+    /// answered the request that completed it, and the draft says not to resume after it.
+    @Test(arguments: [408, 425, 429, 500, 503] as [UInt])
+    func outcome_whenAFailureSaysTheUploadIsComplete_isTheResponseOfTheUpload(_ status: UInt) {
+        let complete = Fixtures.head(status, [("Upload-Complete", "?1")])
+        let incomplete = Fixtures.head(status, [("Upload-Complete", "?0")])
+
+        #expect(dialect.outcome(of: complete, offset: 0, length: 10) == .other)
+        #expect(dialect.outcome(of: incomplete, offset: 0, length: 10) == .transient)
+        #expect(dialect.outcome(of: Fixtures.head(status), offset: 0, length: 10) == .transient)
+    }
+
     @Test
     func outcome_whenTheOffsetDisagrees_isTheServersOffset() {
         // Given

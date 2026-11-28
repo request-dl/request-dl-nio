@@ -120,6 +120,12 @@ struct TUSResumableUploadDialectTests {
     }
 
     @Test
+    func isFromUploadServer_isWhatCarriesTusResumable() {
+        #expect(dialect.isFromUploadServer(Fixtures.head(500, [("Tus-Resumable", "1.0.0")])))
+        #expect(!dialect.isFromUploadServer(Fixtures.head(504)))
+    }
+
+    @Test
     func outcome_isFinishedWhenTheServerHoldsTheWholeBody() {
         // Given
         let head = Fixtures.head(204, [("Upload-Offset", "100")])

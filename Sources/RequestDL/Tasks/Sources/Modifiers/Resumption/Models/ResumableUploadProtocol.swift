@@ -28,8 +28,8 @@ public protocol ResumableUploadProtocol: Sendable {
 ///
 /// Every request carries `Upload-Draft-Interop-Version: 9`, the interop version of revision 12,
 /// which the draft says a client MUST send. The servers that implement the draft today recognise
-/// it by that header and accept older versions only: tusd and swift-nio-extras'
-/// `NIOResumableUpload` take 3 to 6, the ones URLSession sends. Neither is known to accept this
+/// it by that header and accept older versions only: tusd takes 3 to 6 and swift-nio-extras'
+/// `NIOResumableUpload` 3, 5 and 6 (URLSession sends 6). Neither is known to accept this
 /// protocol, so check that the server speaks revision 12 before relying on it, and use
 /// ``TUSResumableUpload`` for tusd. The revision it is written against can change in a later release.
 ///
