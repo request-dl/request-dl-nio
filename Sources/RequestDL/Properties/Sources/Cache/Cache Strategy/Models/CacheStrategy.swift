@@ -8,6 +8,10 @@
 /// said nothing, for a tenth of the time since the resource last changed (`Last-Modified` against
 /// `Date`) and at most a day. One with neither is never fresh. An error response (`404`, `410`, ...)
 /// is stored and reused only when it declares its own lifetime.
+///
+/// The names are not URLSession's: ``returnCachedDataElseLoad`` is not `.returnCacheDataElseLoad`
+/// (which serves a response whatever its age), and what it does with a stale response is described
+/// there.
 public enum CacheStrategy: Sendable, Hashable {
 
     /// Ignores cached data and always performs a fresh load from the source.
@@ -15,15 +19,24 @@ public enum CacheStrategy: Sendable, Hashable {
 
     /// Reloads and revalidates cached data.
     ///
-    /// The stored response is confirmed with the origin first, through its `ETag` or `Last-Modified`,
-    /// and used if the origin says it did not change, whatever its freshness. One with no validator
-    /// is loaded again.
+    /// The stored response is confirmed with the origin first, with a `HEAD` request that carries its
+    /// `ETag` and `Last-Modified` as `If-None-Match` and `If-Modified-Since`, and used if the origin
+    /// says it did not change (`304`, or the same validators and `Content-Length`), whatever its
+    /// freshness. One with no validator is loaded again, without the `HEAD`. A server that does not
+    /// answer `HEAD`, or a URL signed for `GET` only, costs a `HEAD` and then the full load.
     case reloadAndValidateCachedData
 
     /// Returns cached data if it is fresh, otherwise performs a load from the source.
     ///
     /// A response that is not fresh is not used, but it is kept, for ``useCachedDataOnly`` to give
     /// if the load fails.
+    ///
+    /// The load of a stale response is a plain one, the whole body with no `If-None-Match`, even
+    /// when the response has an `ETag` (a response with an `ETag` and nothing that says how long it
+    /// lasts is never fresh); use ``reloadAndValidateCachedData`` to have it confirmed instead. This
+    /// is not URLSession's `.returnCacheDataElseLoad`, which serves a stored response whatever its
+    /// age: there is no strategy here that does, other than ``useCachedDataOnly``, which never
+    /// loads.
     case returnCachedDataElseLoad
 
     /// Uses only cached data and doesn't make any network requests.
