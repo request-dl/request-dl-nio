@@ -429,7 +429,9 @@ struct RawTaskExecutorDispatchTests {
 
                 Session("com.requestdl.tests.7b5-resource-timeout.\(UUID())")
                     .requiredExecutor(.urlSession)
-                Timeout(.milliseconds(200), for: .resource)
+                // Long enough for the connection to reach the server first, which a few hundred
+                // milliseconds is not under load: the server's view of it is what is checked below.
+                Timeout(.seconds(2), for: .resource)
             }
 
             // When / Then: the server never finishes the body, so this can only complete by the
