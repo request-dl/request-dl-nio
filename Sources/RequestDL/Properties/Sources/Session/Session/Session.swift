@@ -41,7 +41,8 @@ import NIOCore
 ///   (`app/version OS/version`, or `app OS/version` when the application has no version), which is
 ///   what ``UserAgentHeader/init()`` writes, unless the request has a `User-Agent` of its own.
 ///   `.urlSession` sends the system's (`app/version CFNetwork/… Darwin/…`) in its place. A
-///   ``UserAgentHeader`` with a value of your own is sent as written on every executor.
+///   `User-Agent` of your own is sent as you wrote it on every executor, whatever the case of the
+///   header name. There is no option to send none, and an empty value is not one.
 public struct Session: Property {
 
     private struct Node: PropertyNode {

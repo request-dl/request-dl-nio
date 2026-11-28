@@ -20,14 +20,18 @@ import class Foundation.ProcessInfo
 /// UserAgentHeader("CustomAgent")
 /// ```
 ///
-/// A request with no `User-Agent` is sent with this default by `.nio` and `.nioTransportServices`,
-/// which write none of their own, so adding ``RequestDL/UserAgentHeader/init()`` changes nothing
-/// there. A `User-Agent` of your own, from ``RequestDL/UserAgentHeader/init(_:)``, is sent as
-/// written on every executor.
+/// ## What is sent
 ///
-/// > Note: `.urlSession` does not send the default value of the empty initializer
-/// ``RequestDL/UserAgentHeader/init()``: it replaces it with the system's own
-/// (`app/version CFNetwork/… Darwin/…`), which names the app the way the system does.
+/// - `.nio` and `.nioTransportServices` send RequestDL's default value when the request has no
+///   `User-Agent`, so adding ``RequestDL/UserAgentHeader/init()`` changes nothing there.
+/// - A `User-Agent` you set is sent as you wrote it, whatever the case of the header name
+///   (``RequestDL/UserAgentHeader/init(_:)`` leaves out the whitespace around the value, and nothing
+///   else). The default is not added to it.
+/// - `.urlSession` replaces the default value of ``RequestDL/UserAgentHeader/init()`` with the
+///   system's own (`app/version CFNetwork/… Darwin/…`), which names the app the way the system
+///   does. A value of your own is not replaced.
+/// - There is no option to send no `User-Agent`. An empty value is not one: whether an empty field
+///   is sent, or none, is not something this package promises, and it differs between executors.
 ///
 /// > Important: Multiple specifications of ``RequestDL/UserAgentHeader`` are internally resolved by combining
 /// the values in the pattern `%@ %@`.
@@ -78,8 +82,9 @@ public struct UserAgentHeader: Property {
     /// Without a version of the application (there is none on Linux, nor in a command line tool with
     /// no bundle) the value is **APP\_NAME SYS\_NAME/SYS\_VERSION**: a version is not made up.
     ///
-    /// `.urlSession` does not send this value: it sends the system's own in its place. The other
-    /// executors send it, also when the request has no `User-Agent` at all.
+    /// `.urlSession` does not send this value: it sends the system's own in its place. `.nio` and
+    /// `.nioTransportServices` send it, also when the request has no `User-Agent` at all. A
+    /// `User-Agent` of your own is sent as you wrote it. There is no way to send none.
     public init() {
         value = Self.defaultValue
         isDefault = true
