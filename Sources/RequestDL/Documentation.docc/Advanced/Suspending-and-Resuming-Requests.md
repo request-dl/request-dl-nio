@@ -163,7 +163,7 @@ There are two protocols, and the server has to speak the one that is asked for: 
 
 What happens:
 
-1. The upload is created, which is one more request, and the server answers with where it is. If the server answers the request you wrote with something that isn't a success (a `401`, say), that is the response of the upload, as it would be without any of this. If it doesn't say where the upload is, the task fails with ``UploadResumptionError/Reason/notSupported``.
+1. The upload is created, which is one more request, and the server answers with where it is. If the server answers the request you wrote with something that isn't a success (a `401`, say), that is the response of the upload, as it would be without any of this. If it doesn't say where the upload is, the task fails with ``UploadResumptionError/Reason/notSupported``. This request is not retried: a `503` to it is the response, and a lost connection is thrown. Nothing has been sent yet, so running the task again costs only the empty upload that the server may keep until it expires.
 2. The body is sent to the upload.
 3. When the connection is lost, or the server answers "not now" (a `5xx`, `408`, `425` or `429`) to the request that sends the body or to the one that asks how much of it holds, the request waits while a ``RequestController`` it is attached to is suspended, waits `delay` seconds, asks the server how much it holds, and sends the rest. A server that disagrees about where to continue from is believed. Any other `4xx` that answers the body (a `413`, say) is the response of the upload: the server has said no, and sending the same bytes again would not change it.
 

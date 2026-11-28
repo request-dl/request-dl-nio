@@ -112,7 +112,10 @@ extension RequestTask {
     /// (``IETFResumableUpload`` and ``TUSResumableUpload`` are the two there are), since an upload
     /// that is created for one that doesn't isn't one the server can be asked about afterwards.
     ///
-    /// The upload is created first, which is one more request, and the body is then sent to it. When
+    /// The upload is created first, which is one more request, and the body is then sent to it. That
+    /// request is not retried: a failure of it is the failure of the upload (an answer that is not a
+    /// success is the response, a lost connection is thrown), and nothing has been sent yet, so
+    /// sending the task again costs nothing. When
     /// the connection is lost, or the server answers "not now" (a `5xx`, `408`, `425` or `429`)
     /// to the request that sends the body or to the one that asks how much of it holds, the
     /// request waits while a ``RequestController`` it is attached to is suspended, waits `delay`,
