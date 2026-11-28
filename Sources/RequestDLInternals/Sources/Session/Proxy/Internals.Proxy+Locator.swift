@@ -32,32 +32,30 @@ extension Internals.Proxy {
         /// The port, or `nil` when the text had none.
         package let port: Int?
 
-        /// `nil` when the text is not a proxy: no host, a host with a space in it, a port that is not a number from 0 to
-        /// 65535, a scheme with nothing after it, or an unbracketed host with several colons.
+        /// `nil` when the text is not a proxy: no host, a host with a space in it, a port that is
+        /// not a number from 0 to 65535, a scheme with nothing after it, an unbracketed host with
+        /// several colons, or a `scheme:/rest` that is missing a slash (`https:/proxy`) or whose
+        /// scheme is not one (`user@host://proxy`).
         package init?(_ value: String) {
             var remainder = Substring(value)
             var scheme: String?
 
-            // Neither `range(of:)` (Foundation, unavailable under `FoundationEssentials`/Linux) nor
-            // `firstRange(of:)` (stdlib, but gated to macOS 13/iOS 16, newer than this package's
-            // macOS 12/iOS 15 minimum) is used. A scheme, when there is one, is at the very start,
-            // so the first `:` followed by `//` is unambiguous: an earlier `:` inside
-            // `user:pass@host:port` is never followed by `//`.
-            if let colon = remainder.firstIndex(of: ":"),
-                remainder[remainder.index(after: colon)...].hasPrefix("//")
-            {
-                let name = remainder[remainder.startIndex..<colon]
-
-                guard !name.isEmpty else {
-                    return nil
-                }
-
-                scheme = name.lowercased()
-                remainder = remainder[remainder.index(colon, offsetBy: 3)...]
+            if let name = Self.scheme(of: value) {
+                scheme = name
+                remainder = remainder[remainder.index(remainder.startIndex, offsetBy: name.count + 3)...]
             }
 
-            if let end = remainder.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" }) {
+            let end = remainder.firstIndex(where: { $0 == "/" || $0 == "?" || $0 == "#" })
+
+            if let end {
                 remainder = remainder[remainder.startIndex..<end]
+            }
+
+            // `https:/proxy` and `user@host://proxy` are not a host with a port that is empty: what
+            // ends the authority right after a colon is the rest of something that was meant to be
+            // a URL, and no scheme was recognized in front of it.
+            if scheme == nil, end != nil, remainder.hasSuffix(":") {
+                return nil
             }
 
             var username: String?
@@ -109,13 +107,25 @@ extension Internals.Proxy {
         /// The scheme `value` starts with, in lower case, or `nil` when it has none. Read without
         /// looking at what follows, so that a scheme can be judged before the rest is known to be
         /// a proxy at all.
+        ///
+        /// What comes before the first `:` that is followed by `//` is a scheme only when it is
+        /// one (RFC 3986: a letter, then letters, digits, `+`, `-` and `.`). Anything else
+        /// (`user@host://proxy`) is not, and is not repeated in an error, since it can hold a user
+        /// name. A `:` followed by `//` is looked for first: an earlier `:` inside
+        /// `user:pass@host:port` is never followed by `//`. (Neither `range(of:)`, Foundation and
+        /// unavailable under `FoundationEssentials`, nor `firstRange(of:)`, gated to macOS 13, is
+        /// used.)
         package static func scheme(of value: String) -> String? {
             let value = Substring(value)
 
             guard
                 let colon = value.firstIndex(of: ":"),
                 value[value.index(after: colon)...].hasPrefix("//"),
-                colon != value.startIndex
+                let first = value.first,
+                first.isASCII, first.isLetter,
+                value[value.startIndex..<colon].allSatisfy({
+                    $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "+" || $0 == "-" || $0 == ".")
+                })
             else {
                 return nil
             }

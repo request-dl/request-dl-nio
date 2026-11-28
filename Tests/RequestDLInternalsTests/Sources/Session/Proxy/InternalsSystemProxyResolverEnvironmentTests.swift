@@ -490,6 +490,23 @@ struct InternalsSystemProxyResolverEnvironmentTests {
         #expect(!recorded.map(\.description).joined().contains("s3cr3t"))
     }
 
+    /// Text in front of `://` that is not a scheme is not named in an error, since it can be a user
+    /// name, and `https:/proxy` is a URL that lost a slash, not a host called `https`.
+    @Test(arguments: ["https:/proxy.corp:3128", "user@s3cr3t://proxy.corp:3128", "1http://proxy.corp", "a b://proxy"])
+    func aValueWhoseSchemeIsNotOne_goesDirectWithAWarningAndNamesNothingOfIt(_ value: String) async throws {
+        let records = EnvironmentLogRecords()
+        let url = try #require(URL(string: "http://example.com"))
+
+        let proxy = try await Logger.withTestHandler(recorded: records.append) { logger in
+            try Internals.SystemProxyResolver.proxy(forURL: url, environment: ["http_proxy": value], logger: logger)
+        }
+
+        #expect(proxy == nil)
+        #expect(records.all.count == 1)
+        #expect(records.all.first?.metadata["variable"] == .string("http_proxy"))
+        #expect(!records.all.map(\.description).joined().contains("s3cr3t"))
+    }
+
     @Test
     func anEmptyValue_goesDirectWithoutAWarning() async throws {
         let records = EnvironmentLogRecords()

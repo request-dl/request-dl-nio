@@ -36,10 +36,10 @@ extension Internals {
         package static func message(variable: String, scheme: String) -> String {
             """
             The proxy named by the environment variable \(variable) uses the scheme "\(scheme)", \
-            which is not supported: RequestDL speaks to a proxy in plaintext, over http, or through \
-            SOCKS (socks, socks4, socks4a, socks5 or socks5h), and has no TLS connection to a proxy, \
-            so an https proxy would receive its CONNECT request and its credentials unencrypted. \
-            The request was not sent. If the proxy listens for plain HTTP, write the variable as \
+            which is not supported: RequestDL speaks to a proxy over http or through SOCKS (socks, \
+            socks4, socks4a, socks5 or socks5h). There is no TLS connection to a proxy, so an https \
+            proxy would get its CONNECT request and its credentials unencrypted. The request was \
+            not sent. If the proxy listens for plain HTTP, write the variable as \
             http://host:port (for example \(variable)=http://host:port); a proxy that only speaks \
             TLS cannot be used. Declaring a Proxy does not get around this: it has no TLS mode \
             either.
