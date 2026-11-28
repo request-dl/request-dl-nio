@@ -33,10 +33,12 @@ import struct Foundation.Data
 ///    for one that kept answering the query but moving nothing.
 /// 4. Hands the response to the `PATCH` that completes the upload to the caller, as the response
 ///    of the request they wrote, and nothing else: not what answered the creation, an offset
-///    query, or a `PATCH` that had to be sent again. A `PATCH` that was answered "not now" is the
-///    one that completed the upload if the server says, when asked, that it holds the whole body:
-///    that answer is kept (a body of up to `retainedBodyLimit` bytes) while it is asked, and is
-///    the response of the upload then.
+///    query, or a `PATCH` that had to be sent again. An answer that says the upload is complete
+///    (IETF, `Upload-Complete: ?1`) is that response at once, whatever its status. A `PATCH`
+///    answered "not now" by the tus server that holds the upload (`Tus-Resumable`) is kept, up to
+///    `retainedBodyLimit` bytes, while the server is asked what it holds, and is that response if
+///    the server says it holds the whole body. Any other answer of that kind is not what the
+///    server said, and what the server says about the upload takes its place.
 ///
 /// The one exception is a creation that is answered with something that is not a success: that
 /// response is the response of the upload, since it is what the server has to say about the

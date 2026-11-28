@@ -134,7 +134,9 @@ public protocol ResumableUploadDialect: Sendable {
     ///
     /// Asked to know whether that answer may be handed over as the response of the upload, if the
     /// server turns out to hold all of the body: what a gateway said about a request that the server
-    /// went on to complete is not what the server said. `false` unless a dialect can tell.
+    /// went on to complete is not what the server said. `false` unless a dialect can tell: a dialect
+    /// that does not implement this (one written before it existed) never has such an answer kept,
+    /// which is how every dialect behaved before the answer was kept at all.
     func isFromUploadServer(_ head: ResponseHead) -> Bool
 
     /// The response to hand over as the response of the upload, when the server holds all of it but
