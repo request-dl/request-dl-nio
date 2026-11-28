@@ -20,6 +20,7 @@ extension Internals {
                     head: Internals.AsyncStream<Internals.ResponseHead>,
                     bytes: Internals.AsyncStream<Internals.Chunk>
                 )?
+            package let notModified: NotModified?
 
             // MARK: - Internal methods
 
@@ -31,7 +32,8 @@ extension Internals {
                         upload: upload,
                         decompressionDispatch: decompressionDispatch,
                         readingMode: readingMode,
-                        download: download
+                        download: download,
+                        notModified: notModified
                     )
 
                     return .upload(
@@ -52,13 +54,33 @@ extension Internals {
                     lastHead = head
                 }
 
+                var bytes = data
+                var dispatch = decompressionDispatch
+
+                // The answer to a conditional request that says the response the caller already
+                // has is the one to use: the caller is given that one, which is whole, and not an
+                // answer with no body.
+                if let notModified, let head = lastHead, head.status.code == 304 {
+                    let replacement = try await notModified(head)
+                    var replacementHead: Internals.ResponseHead?
+
+                    for try await head in replacement.head {
+                        replacementHead = head
+                    }
+
+                    lastHead = replacementHead
+                    bytes = replacement.download
+                    dispatch = replacement.decompressionDispatch
+                }
+
                 self = .init(
                     logger: logger,
                     uploadingBytes: uploadingBytes,
                     upload: nil,
                     decompressionDispatch: decompressionDispatch,
                     readingMode: readingMode,
-                    download: nil
+                    download: nil,
+                    notModified: nil
                 )
 
                 return try lastHead.map { head in
@@ -69,9 +91,9 @@ extension Internals {
                         .compactMap { Int($0) }
                         .max()
 
-                    let resolvedStream = try decompressionDispatch.resolvedStream(
+                    let resolvedStream = try dispatch.resolvedStream(
                         for: head,
-                        source: data,
+                        source: bytes,
                         readingMode: readingMode
                     )
 
@@ -91,6 +113,14 @@ extension Internals {
 
         package typealias Element = ResponseStep
 
+        /// What stands in for a `304` that answers a conditional request: the response that was
+        /// held back to be used when the origin confirmed it.
+        ///
+        /// Called with the `304`'s head, once, when the head arrives. What it throws is what the
+        /// caller gets instead of a response, for the case where the response that was held back
+        /// can no longer be given.
+        package typealias NotModified = @Sendable (Internals.ResponseHead) async throws -> AsyncResponse
+
         // MARK: - Internal properties
 
         package let logger: Internals.TaskLogger?
@@ -103,6 +133,7 @@ extension Internals {
         private let readingMode: Internals.DownloadStep.ReadingMode
         private let head: Internals.AsyncStream<Internals.ResponseHead>
         private let download: Internals.AsyncStream<Internals.Chunk>
+        private let notModified: NotModified?
 
         // MARK: - Inits
 
@@ -113,8 +144,10 @@ extension Internals {
             decompressionDispatch: Internals.ManualDecompressionDispatch,
             readingMode: Internals.DownloadStep.ReadingMode,
             head: Internals.AsyncStream<Internals.ResponseHead>,
-            download: Internals.AsyncStream<Internals.Chunk>
+            download: Internals.AsyncStream<Internals.Chunk>,
+            notModified: NotModified? = nil
         ) {
+            self.notModified = notModified
             self.logger = logger
             self.uploadingBytes = uploadingBytes
             self.upload = upload
@@ -126,6 +159,20 @@ extension Internals {
 
         // MARK: - Internal methods
 
+        /// This response, with `notModified` standing in for it when the origin answers `304`.
+        package func replacingNotModified(with notModified: @escaping NotModified) -> AsyncResponse {
+            AsyncResponse(
+                logger: logger,
+                uploadingBytes: uploadingBytes,
+                upload: upload,
+                decompressionDispatch: decompressionDispatch,
+                readingMode: readingMode,
+                head: head,
+                download: download,
+                notModified: notModified
+            )
+        }
+
         package func makeAsyncIterator() -> Iterator {
             Iterator(
                 logger: logger,
@@ -133,7 +180,8 @@ extension Internals {
                 upload: upload.makeAsyncIterator(),
                 decompressionDispatch: decompressionDispatch,
                 readingMode: readingMode,
-                download: (head, download)
+                download: (head, download),
+                notModified: notModified
             )
         }
     }

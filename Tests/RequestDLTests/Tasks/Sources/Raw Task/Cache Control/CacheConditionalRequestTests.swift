@@ -1,0 +1,501 @@
+//
+// See LICENSE for this package's licensing information.
+//
+
+import RequestDLInternals
+import Testing
+
+@testable import RequestDL
+@testable import RequestDLTestSupport
+
+#if canImport(FoundationEssentials)
+import FoundationEssentials
+#else
+import Foundation
+#endif
+
+#if canImport(NIOCore)
+
+/// A stored response that is not fresh is asked about by the request that would have replaced it:
+/// the request carries `If-None-Match` / `If-Modified-Since`, and an answer of `304` is the stored
+/// response, whole, with the headers the `304` carried.
+///
+/// Every test runs on each executor, against a server that answers what it is scripted to and keeps
+/// what it was sent.
+struct CacheConditionalRequestTests {
+
+    // MARK: - Private methods
+
+    private func makeCache() async -> DataCache {
+        let cache = DataCache(suiteName: UUID().uuidString)
+        await cache.removeAll()
+        cache.memoryCapacity = 8 * 1_024 * 1_024
+        cache.diskCapacity = 8 * 1_024 * 1_024
+        return cache
+    }
+
+    /// Stores `body` under `path` as an answer that was fetched `age` seconds ago.
+    private func store(
+        _ body: String,
+        path: String,
+        headers: [(String, String)],
+        age: Double,
+        policy: DataCache.Policy.Set = .all,
+        server: ScriptedServer,
+        cache: DataCache
+    ) async {
+        await cache.setCachedData(
+            CachedData(
+                cachedResponse: CachedResponse(
+                    response: .init(
+                        url: "",
+                        status: .init(code: 200, reason: "OK"),
+                        version: .init(minor: 1, major: 1),
+                        headers: (headers + [("Content-Length", String(body.utf8.count))])
+                            .map { .init(name: $0.0, value: $0.1) },
+                        isKeepAlive: true
+                    ),
+                    policy: policy,
+                    date: Date().addingTimeInterval(-age)
+                ),
+                buffer: await Internals.DataBuffer(Data(body.utf8))
+            ),
+            forKey: server.origin + path
+        )
+    }
+
+    private func fetch(
+        _ path: String,
+        from server: ScriptedServer,
+        cache: DataCache,
+        executor: TransferTestExecutor,
+        strategy: CacheStrategy = .returnCachedDataElseLoad,
+        encryptionKey: DataCache.EncryptionKey? = nil,
+        headers: [(String, String)] = []
+    ) async throws -> (status: UInt, body: String, headers: HTTPHeaders) {
+        let result = try await completing(within: 30) {
+            try await DataTask {
+                BaseURL(.http, host: "127.0.0.1:\(server.port)")
+                Path(path)
+
+                PropertyForEach(headers, id: \.0) {
+                    CustomHeader(name: $0.0, value: $0.1)
+                }
+
+                executor.pinnedSession
+                    .cachePolicy(.all)
+                    .cacheStrategy(strategy)
+                    .cache(memoryCapacity: 0, diskCapacity: 0, url: cache.directoryURL, encryptionKey: encryptionKey)
+            }
+            .result()
+        }
+
+        await cache.waitUntilIdle()
+
+        return (
+            result.head.status.code,
+            String(decoding: result.payload, as: UTF8.self),
+            result.head.headers
+        )
+    }
+
+    private func conditions(of request: ScriptedServer.Received) -> String {
+        [request.header("If-None-Match"), request.header("If-Modified-Since")]
+            .compactMap { $0 }
+            .joined(separator: " | ")
+    }
+
+    // MARK: - What the request carries
+
+    /// The same table as a stored response meets URLSession: fresh, stale with a validator, stale
+    /// with none, and a validator with nothing to say how long it lasts.
+    @Test(arguments: TransferTestExecutor.allCases)
+    func aStoredResponse_isAskedAboutOnlyWhenItIsStaleAndHasAValidator(executor: TransferTestExecutor) async throws {
+        // Given
+        let server = try await ScriptedServer { received in
+            if received.header("If-None-Match") == "\"v1\"" {
+                return .init(status: 304, headers: [("ETag", "\"v1\"")], body: "")
+            }
+
+            return .init(status: 200, headers: [("Cache-Control", "max-age=60")], body: "from the network")
+        }
+
+        let cache = await makeCache()
+        let validators = [("ETag", "\"v1\"")]
+
+        await store(
+            "fresh",
+            path: "/fresh",
+            headers: validators + [("Cache-Control", "max-age=600")],
+            age: 0,
+            server: server,
+            cache: cache
+        )
+        await store(
+            "stale",
+            path: "/stale",
+            headers: validators + [("Cache-Control", "max-age=1")],
+            age: 100,
+            server: server,
+            cache: cache
+        )
+        await store(
+            "no validator",
+            path: "/none",
+            headers: [("Cache-Control", "max-age=1")],
+            age: 100,
+            server: server,
+            cache: cache
+        )
+        await store("only an etag", path: "/etag", headers: validators, age: 100, server: server, cache: cache)
+
+        // When
+        let fresh = try await fetch("/fresh", from: server, cache: cache, executor: executor)
+        let stale = try await fetch("/stale", from: server, cache: cache, executor: executor)
+        let none = try await fetch("/none", from: server, cache: cache, executor: executor)
+        let etagOnly = try await fetch("/etag", from: server, cache: cache, executor: executor)
+        let etagOnlyAgain = try await fetch("/etag", from: server, cache: cache, executor: executor)
+
+        let wire = server.requests.map { "\($0.method) \($0.uri) \(conditions(of: $0))" }
+        await server.shutdown()
+
+        // Then: fresh is not asked about, stale with a validator is, and costs a `304` and no body.
+        #expect(fresh.body == "fresh")
+        #expect(stale.body == "stale")
+        #expect(stale.status == 200)
+        #expect(none.body == "from the network")
+
+        // A validator with nothing about freshness is asked about on every use, as URLSession does.
+        #expect(etagOnly.body == "only an etag")
+        #expect(etagOnlyAgain.body == "only an etag")
+
+        #expect(
+            wire == [
+                "GET /stale \"v1\"",
+                "GET /none ",
+                "GET /etag \"v1\"",
+                "GET /etag \"v1\"",
+            ]
+        )
+    }
+
+    @Test(arguments: TransferTestExecutor.allCases)
+    func aStoredResponse_withOnlyALastModified_isAskedAboutWithIfModifiedSince(
+        executor: TransferTestExecutor
+    ) async throws {
+        // Given
+        let date = "Mon, 01 Jan 2024 00:00:00 GMT"
+
+        let server = try await ScriptedServer { received in
+            received.header("If-Modified-Since") == date
+                ? .init(status: 304, headers: [], body: "")
+                : .init(status: 200, headers: [], body: "from the network")
+        }
+
+        let cache = await makeCache()
+
+        await store(
+            "stored",
+            path: "/a",
+            headers: [("Last-Modified", date), ("Cache-Control", "max-age=1")],
+            age: 100,
+            server: server,
+            cache: cache
+        )
+
+        // When
+        let result = try await fetch("/a", from: server, cache: cache, executor: executor)
+
+        let wire = server.requests.map { conditions(of: $0) }
+        await server.shutdown()
+
+        // Then
+        #expect(result.body == "stored")
+        #expect(wire == [date])
+    }
+
+    // MARK: - What a 304 does
+
+    /// The caller is given the stored response, with the headers the `304` carried, and the entry
+    /// is fresh again for as long as the `304` says.
+    @Test(arguments: TransferTestExecutor.allCases)
+    func a304_givesTheStoredResponseRenewedWithItsHeaders(executor: TransferTestExecutor) async throws {
+        // Given
+        let server = try await ScriptedServer { _ in
+            .init(
+                status: 304,
+                headers: [("ETag", "\"v2\""), ("Cache-Control", "max-age=600"), ("X-Revision", "2")],
+                body: ""
+            )
+        }
+
+        let cache = await makeCache()
+
+        await store(
+            "stored body",
+            path: "/a",
+            headers: [("ETag", "\"v1\""), ("Cache-Control", "max-age=1"), ("X-Revision", "1"), ("X-Kept", "yes")],
+            age: 100,
+            server: server,
+            cache: cache
+        )
+
+        // When
+        let first = try await fetch("/a", from: server, cache: cache, executor: executor)
+        let second = try await fetch("/a", from: server, cache: cache, executor: executor)
+
+        let wire = server.requests.map { conditions(of: $0) }
+        await server.shutdown()
+
+        // Then: given as a `200`, with the stored body and the headers of both responses.
+        #expect(first.status == 200)
+        #expect(first.body == "stored body")
+        #expect(first.headers["X-Revision"] == ["2"])
+        #expect(first.headers["X-Kept"] == ["yes"])
+        #expect(first.headers["ETag"] == ["\"v2\""])
+
+        // And it is fresh now: the next request does not go out, and the one before asked with the old tag.
+        #expect(second.body == "stored body")
+        #expect(wire == ["\"v1\""])
+    }
+
+    /// A body that is longer than what is handed over at a time (65 536 bytes), and sealed: it is
+    /// read from the entry after the response has been given, not before.
+    @Test(arguments: TransferTestExecutor.allCases)
+    func a304_givesALongSealedBodyWhole(executor: TransferTestExecutor) async throws {
+        // Given
+        let server = try await ScriptedServer { _ in .init(status: 304, headers: [], body: "") }
+        let cache = await makeCache()
+        let key = DataCache.EncryptionKey(Data(repeating: 0x07, count: 32))
+        cache.encryptionKey = key
+
+        let body = String(repeating: "0123456789", count: 30_000)
+
+        await store(
+            body,
+            path: "/big",
+            headers: [("ETag", "\"v1\""), ("Cache-Control", "max-age=1")],
+            age: 100,
+            server: server,
+            cache: cache
+        )
+
+        // When
+        let result = try await fetch("/big", from: server, cache: cache, executor: executor, encryptionKey: key)
+        await server.shutdown()
+
+        // Then
+        #expect(result.status == 200)
+        #expect(result.body == body)
+    }
+
+    /// RFC 9111 §4.3.4: what the origin confirmed is used for the request that asked, and, since it
+    /// says not to store it, not kept.
+    @Test(arguments: TransferTestExecutor.allCases)
+    func a304_thatSaysNoStore_isUsedOnceAndRemoved(executor: TransferTestExecutor) async throws {
+        // Given
+        let server = try await ScriptedServer { received in
+            received.header("If-None-Match") != nil
+                ? .init(status: 304, headers: [("Cache-Control", "no-store")], body: "")
+                : .init(status: 200, headers: [("Cache-Control", "no-store")], body: "from the network")
+        }
+
+        let cache = await makeCache()
+
+        await store(
+            "stored",
+            path: "/a",
+            headers: [("ETag", "\"v1\""), ("Cache-Control", "max-age=1")],
+            age: 100,
+            server: server,
+            cache: cache
+        )
+
+        // When
+        let first = try await fetch("/a", from: server, cache: cache, executor: executor)
+        let second = try await fetch("/a", from: server, cache: cache, executor: executor)
+        await server.shutdown()
+
+        // Then
+        #expect(first.body == "stored")
+        #expect(second.body == "from the network")
+    }
+
+    // MARK: - What anything else does
+
+    /// A response that is not a `304` is the response, and replaces the entry as it always did.
+    @Test(arguments: TransferTestExecutor.allCases)
+    func a200_replacesTheStoredResponse_andTheNextRequestAsksWithItsTag(executor: TransferTestExecutor) async throws {
+        // Given
+        let server = try await ScriptedServer { received in
+            received.header("If-None-Match") == "\"v2\""
+                ? .init(status: 304, headers: [], body: "")
+                : .init(status: 200, headers: [("ETag", "\"v2\""), ("Cache-Control", "max-age=1")], body: "new body")
+        }
+
+        let cache = await makeCache()
+
+        await store(
+            "old body",
+            path: "/a",
+            headers: [("ETag", "\"v1\""), ("Cache-Control", "max-age=1")],
+            age: 100,
+            server: server,
+            cache: cache
+        )
+
+        // When
+        let first = try await fetch("/a", from: server, cache: cache, executor: executor)
+        try await Task.sleep(nanoseconds: 1_300_000_000)
+        let second = try await fetch("/a", from: server, cache: cache, executor: executor)
+
+        let wire = server.requests.map { conditions(of: $0) }
+        await server.shutdown()
+
+        // Then
+        #expect(first.body == "new body")
+        #expect(second.body == "new body")
+        #expect(wire == ["\"v1\"", "\"v2\""])
+    }
+
+    /// An error is the response too: a request that asks about a stored response is not told it
+    /// is still good by a server that has failed.
+    @Test(arguments: TransferTestExecutor.allCases, [405, 403, 503])
+    func anErrorStatus_isTheResponse_andTheStoredOneStays(executor: TransferTestExecutor, status: Int) async throws {
+        // Given
+        let server = try await ScriptedServer { _ in .init(status: status, headers: [], body: "no") }
+        let cache = await makeCache()
+
+        await store(
+            "stored",
+            path: "/a",
+            headers: [("ETag", "\"v1\""), ("Cache-Control", "max-age=1")],
+            age: 100,
+            server: server,
+            cache: cache
+        )
+
+        // When
+        let result = try await fetch("/a", from: server, cache: cache, executor: executor)
+        let offline = try await fetch(
+            "/a",
+            from: server,
+            cache: cache,
+            executor: executor,
+            strategy: .useCachedDataOnly
+        )
+
+        await server.shutdown()
+
+        // Then
+        #expect(result.status == UInt(status))
+        #expect(offline.body == "stored")
+    }
+
+    /// A request with conditions of its own is about those: what comes back is the answer to them.
+    @Test(arguments: TransferTestExecutor.allCases)
+    func aRequestWithItsOwnCondition_isNotAskedAboutTheStoredResponse(executor: TransferTestExecutor) async throws {
+        // Given
+        let server = try await ScriptedServer { _ in .init(status: 304, headers: [], body: "") }
+        let cache = await makeCache()
+
+        await store(
+            "stored",
+            path: "/a",
+            headers: [("ETag", "\"v1\""), ("Cache-Control", "max-age=1")],
+            age: 100,
+            server: server,
+            cache: cache
+        )
+
+        // When
+        let result = try await fetch(
+            "/a",
+            from: server,
+            cache: cache,
+            executor: executor,
+            headers: [("If-None-Match", "\"mine\"")]
+        )
+
+        let wire = server.requests.map { conditions(of: $0) }
+        await server.shutdown()
+
+        // Then
+        #expect(result.status == 304)
+        #expect(wire == ["\"mine\""])
+    }
+
+    /// Never asked to send anything: what is under test is what the cache decides before a request goes out.
+    private struct UnusedClient: RequestExecutingClient {
+
+        func execute(
+            configuration: RequestConfiguration,
+            decompression: Internals.Decompression,
+            cache: (@Sendable (Internals.ResponseHead) -> Internals.AsyncStream<Internals.Chunk>?)?,
+            logger: Internals.TaskLogger?,
+            transferControl: Internals.TransferControl?
+        ) async throws -> SessionTask {
+            fatalError("Nothing here sends a request")
+        }
+
+        func revalidationHead(
+            configuration: RequestConfiguration,
+            logger: Internals.TaskLogger?,
+            metrics: Internals.RequestMetricsCollector?
+        ) async throws -> Internals.ResponseHead {
+            fatalError("Nothing here sends a request")
+        }
+    }
+
+    /// A `304` from where the request was sent on to (a redirect) is not about the stored response,
+    /// and is not given it.
+    @Test
+    func a304FromARedirectTarget_isNotGivenTheStoredResponse() async throws {
+        // Given
+        let cache = await makeCache()
+        let server = try await ScriptedServer { _ in .init(status: 304, headers: [], body: "") }
+
+        await store(
+            "stored",
+            path: "/a",
+            headers: [("ETag", "\"v1\""), ("Cache-Control", "max-age=1")],
+            age: 100,
+            server: server,
+            cache: cache
+        )
+
+        var configuration = RequestConfiguration()
+        configuration.baseURL = server.origin + "/a"
+        configuration.cachePolicy = .all
+        configuration.cacheStrategy = .returnCachedDataElseLoad
+
+        let output = await Internals.CacheControl(requestConfiguration: configuration, dataCache: cache, logger: nil)(
+            UnusedClient()
+        )
+
+        guard case .cache(_, _, let conditional?) = output else {
+            Issue.record("Expected a conditional request")
+            return
+        }
+
+        func answer(from url: String) -> Internals.ResponseHead {
+            .init(
+                url: url,
+                status: .init(code: 304, reason: ""),
+                version: .init(minor: 1, major: 1),
+                headers: [],
+                isKeepAlive: true
+            )
+        }
+
+        // When / Then
+        await #expect(throws: CachedResponseUnavailableError.self) {
+            _ = try await conditional.notModified(answer(from: "http://elsewhere.example/a"), nil)
+        }
+
+        _ = try await conditional.notModified(answer(from: configuration.url), nil)
+        await server.shutdown()
+    }
+}
+
+#endif

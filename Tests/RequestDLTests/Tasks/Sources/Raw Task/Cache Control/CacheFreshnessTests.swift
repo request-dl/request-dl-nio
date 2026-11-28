@@ -470,7 +470,7 @@ struct CacheFreshnessTests {
         let dataCache = makeCache()
         let configuration = makeConfiguration(strategy: .returnCachedDataElseLoad)
 
-        guard case .cache(let writer, _) = await decide(configuration, in: dataCache) else {
+        guard case .cache(let writer, _, _) = await decide(configuration, in: dataCache) else {
             Issue.record("Nothing was stored, so the request should go out")
             return
         }

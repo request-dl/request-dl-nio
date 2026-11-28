@@ -3,6 +3,7 @@
 //
 
 import RequestDLInternals
+import SwiftAsyncStream
 import Tracing
 
 #if canImport(FoundationEssentials)
@@ -627,7 +628,7 @@ struct RawTask<Content: Property>: RequestTask {
                 }
 
                 return (task, nil)
-            case .cache(let cache, let revalidation):
+            case .cache(let cache, let revalidation, let conditional):
                 // The revalidation happened before the request that follows it, and no executor
                 // reports it: it is a request the caller did not make.
                 for transaction in revalidation {
@@ -639,6 +640,7 @@ struct RawTask<Content: Property>: RequestTask {
                     client: client,
                     isURLSessionExecutor: isURLSessionExecutor,
                     cache: cache,
+                    conditional: conditional,
                     logger: logger,
                     transferControl: transferControl
                 )
@@ -682,6 +684,7 @@ struct RawTask<Content: Property>: RequestTask {
         client: any RequestExecutingClient,
         isURLSessionExecutor: Bool,
         cache: (@Sendable (Internals.ResponseHead) -> Internals.AsyncStream<Internals.Chunk>?)?,
+        conditional: Internals.CacheControl.Conditional? = nil,
         logger: Internals.TaskLogger?,
         transferControl: Internals.TransferControl?
     ) async throws -> (task: SessionTask, onResponseHead: OnResponseHead?) {
@@ -693,13 +696,19 @@ struct RawTask<Content: Property>: RequestTask {
         // when the request has no `User-Agent`.
         configuration.applyDefaultUserAgent(isURLSessionExecutor: isURLSessionExecutor)
 
+        // A stored response that is not fresh is asked about with this request: what the origin
+        // answers `304` to is the stored response, which `conditional` gives in its place.
+        for header in conditional?.headers ?? [] {
+            configuration.headers.add(name: header.name, value: header.value)
+        }
+
         try configuration.applyCompression()
 
         let tracer = resolved.session.configuration.tracer
         let span = startRequestSpan(tracer: tracer, configuration: &configuration)
 
         do {
-            let task = try await client.execute(
+            var task = try await client.execute(
                 configuration: configuration,
                 decompression: resolved.session.configuration.decompression,
                 cache: cache,
@@ -707,12 +716,41 @@ struct RawTask<Content: Property>: RequestTask {
                 transferControl: transferControl
             )
 
+            if let conditional {
+                let metrics = task.metrics
+                let retained = RetainedSeed()
+
+                task = SessionTask(
+                    seed: task.seed,
+                    response: task.response.replacingNotModified { head in
+                        let (response, seed) = try await conditional.notModified(head, metrics)
+
+                        // Ends with the response that was handed out: the replay is parked on a
+                        // reader, and goes when the reader does.
+                        retained.hold(seed)
+                        return response
+                    },
+                    metrics: metrics
+                )
+            }
+
             return (task, { result in endRequestSpan(span, with: result) })
         } catch {
             span.recordError(error)
             span.setStatus(.init(code: .error))
             span.end()
             throw error
+        }
+    }
+
+    /// Holds the seed of the stored response that stood in for a `304`.
+    private final class RetainedSeed: @unchecked Sendable {
+
+        private let lock = SwiftAsyncStream.Lock()
+        private var seed: Internals.TaskSeed?
+
+        func hold(_ seed: Internals.TaskSeed) {
+            lock.withLock { self.seed = seed }
         }
     }
 

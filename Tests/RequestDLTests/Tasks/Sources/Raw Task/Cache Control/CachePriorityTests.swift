@@ -133,7 +133,7 @@ struct CachePriorityTests {
                 observed.set(_Concurrency.Task.currentPriority)
             }
 
-            guard case .cache(let onHead?, _) = await control(UnusedClient()) else {
+            guard case .cache(let onHead?, _, _) = await control(UnusedClient()) else {
                 return nil
             }
 
