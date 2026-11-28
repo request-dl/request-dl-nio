@@ -210,6 +210,14 @@ extension RDLWrapper where Base: WKInterfaceImage {
         completion: (@Sendable (Result<UIImage, Error>) -> Void)? = nil
     ) {
         cancelLoad()
+
+        // An image from memory that an earlier call showed and nobody confirmed is taken off first:
+        // this call may keep the current image and leave the interface image alone, and the copy
+        // would then stay on it if this request failed.
+        if let unconfirmed = unconfirmedImage {
+            base.setImage(unconfirmed.placeholder)
+        }
+
         unconfirmedImage = nil
 
         // An image this loader already loaded is shown at once. This needs no reading of what the

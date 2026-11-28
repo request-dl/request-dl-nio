@@ -21,18 +21,17 @@ private nonisolated(unsafe) var rdlLoadTaskKey: UInt8 = 0
 /// request has not confirmed yet.
 private nonisolated(unsafe) var rdlUnconfirmedImageKey: UInt8 = 0
 
-/// An image from memory shown while its request runs, what the view showed before it, and what it
-/// goes back to when the request fails or is cancelled. Kept on the view so that a later call,
-/// which cancels that request, does not take the copy for what the view was showing.
+/// An image from memory shown while its request runs, and what the view goes back to when the
+/// request fails or is cancelled: what the call would have shown without the copy. Kept on the view
+/// so that a later call, which cancels that request, does not take the copy for what the view was
+/// showing, and does not bring back what the view showed before it when that call replaced it.
 private final class RDLUnconfirmedImage {
 
     let image: UIImage
-    let before: UIImage?
     let fallback: UIImage?
 
-    init(image: UIImage, before: UIImage?, fallback: UIImage?) {
+    init(image: UIImage, fallback: UIImage?) {
         self.image = image
-        self.before = before
         self.fallback = fallback
     }
 }
@@ -139,10 +138,11 @@ extension RDLWrapper where Base: UIImageView {
         cancelLoad()
 
         // An image from memory that `setImage(id:task:)` showed and nobody confirmed is not what the
-        // view was showing: put back what it showed before it, so that keeping the current image
-        // keeps that, and a failed load by URL does not leave the copy as the final image.
+        // view was showing: put back what that call would have shown without it (its placeholder, or
+        // what it kept), so that keeping the current image keeps that, and a failed load by URL does
+        // not leave the copy as the final image, nor the image of the view's previous owner.
         if let unconfirmed = unconfirmedImage, unconfirmed.image === base.image {
-            base.image = unconfirmed.before
+            base.image = unconfirmed.fallback
         }
 
         unconfirmedImage = nil
@@ -229,12 +229,12 @@ extension RDLWrapper where Base: UIImageView {
         //
         // When the view still shows a copy that an earlier call put there and its request has not
         // confirmed (this call is cancelling that request), what the view showed is what that call
-        // saw, not the copy: the request that follows may fail, and the copy is the image of
-        // another account.
+        // would have shown without the copy, not the copy: the request that follows may fail, and
+        // the copy is the image of another account.
         let before: UIImage?
 
         if let unconfirmed = unconfirmedImage, unconfirmed.image === base.image {
-            before = unconfirmed.before
+            before = unconfirmed.fallback
         } else {
             before = base.image
         }
@@ -252,7 +252,7 @@ extension RDLWrapper where Base: UIImageView {
 
         if let cached = loader.cachedImage(id: id) {
             imageView.image = cached
-            unconfirmedImage = RDLUnconfirmedImage(image: cached, before: before, fallback: fallback)
+            unconfirmedImage = RDLUnconfirmedImage(image: cached, fallback: fallback)
             restore = { [weak imageView] in imageView?.image = fallback }
         } else {
             imageView.image = fallback

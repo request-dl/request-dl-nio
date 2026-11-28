@@ -945,6 +945,68 @@ struct NSImageViewRequestDLTests {
         #expect(imageView.image === placeholder)
     }
 
+    /// A reused cell shows the image of its previous owner. A call that does not keep it shows a
+    /// copy in its place, and a later call that does keep the current image must not bring the
+    /// previous owner's image back: what to keep is what the first call would have shown without
+    /// the copy, its placeholder.
+    @Test
+    func aURLCallThatKeepsAfterACopyThatReplacedAnotherOwnersImageEndsOnThePlaceholder() async throws {
+        // Given
+        let (loader, cached) = try await Self.warmedLoader(id: "avatar")
+        let imageView = NSImageView()
+        let previousOwner = NSImage()
+        let placeholder = NSImage()
+        imageView.image = previousOwner
+        let signal = AsyncSignal()
+
+        imageView.rdl.setImage(id: "avatar", task: Self.slow(), placeholder: placeholder, loader: loader)
+        #expect(imageView.image === cached)
+
+        // When
+        imageView.rdl.setImage(with: Self.unreachable, loader: loader, keepsCurrentImageWhileLoading: true) { _ in
+            signal.signal()
+        }
+
+        try await signal.wait()
+
+        // Then
+        #expect(imageView.image === placeholder)
+    }
+
+    @Test
+    func aSecondCallThatKeepsAfterACopyThatReplacedAnotherOwnersImageEndsOnThePlaceholder() async throws {
+        // Given
+        let (loader, cached) = try await Self.warmedLoader(id: "avatar")
+        let imageView = NSImageView()
+        let previousOwner = NSImage()
+        let placeholder = NSImage()
+        imageView.image = previousOwner
+        let signal = AsyncSignal()
+
+        imageView.rdl.setImage(
+            id: "avatar",
+            task: Self.slowFailing(),
+            placeholder: placeholder,
+            loader: loader
+        )
+        #expect(imageView.image === cached)
+
+        // When
+        imageView.rdl.setImage(
+            id: "avatar",
+            task: Self.failing(),
+            loader: loader,
+            keepsCurrentImageWhileLoading: true
+        ) { _ in
+            signal.signal()
+        }
+
+        try await signal.wait()
+
+        // Then
+        #expect(imageView.image === placeholder)
+    }
+
     /// `cancel()` ends the load that was going to confirm the copy, so the copy goes too.
     @Test
     func cancelTakesAnImageFromMemoryThatNobodyConfirmedOffTheView() async throws {
