@@ -490,6 +490,67 @@ struct ResumableUploadExecutionTests {
         }
     }
 
+    // MARK: - Where the server puts the upload
+
+    /// The task, as the caller writes it, from the headers a caller marks to the upload the server
+    /// places on another origin: the wiring from the session's `hiddenOnRedirect` names (kept by
+    /// `RawTask`) to the requests of the upload. The server is the same, under another name.
+    @Test(arguments: cases, [false, true])
+    private func anUploadTheServerPutsOnAnotherOrigin_leavesBehindTheHeadersTheCallerMarked(
+        _ scenario: Case,
+        _ marksTheKey: Bool
+    ) async throws {
+        try await Self.withUploadServer(scenario) { server in
+            // Given
+            server.answersCreationWithLocationAtOrigin = "http://localhost:\(server.port)"
+            server.patchStatuses = [503]
+
+            let payload = Data(Self.body())
+
+            let upload = UploadTask {
+                BaseURL(.http, host: "127.0.0.1:\(server.port)")
+                Path("/files/report.bin")
+                RequestMethod(.put)
+                scenario.executor.session
+
+                if marksTheKey {
+                    CustomHeader(name: "X-Api-Key", value: "secret").hiddenOnRedirect()
+                } else {
+                    CustomHeader(name: "X-Api-Key", value: "secret")
+                }
+
+                CustomHeader(name: "X-Plain", value: "kept")
+                Payload(data: payload)
+            }
+            .collectData()
+
+            let task =
+                switch scenario.kind {
+                case .ietf:
+                    upload.resumingUploads(.ietf, delay: 0.01)
+                case .tus:
+                    upload.resumingUploads(.tus, delay: 0.01)
+                }
+
+            // When
+            _ = try await task.result()
+
+            // Then: the creation went to the origin that was written, so it has the key. What went to
+            // the other one has it only when the caller did not mark it, and keeps everything else.
+            let requests = server.requests
+            #expect(requests.first?.header("X-Api-Key") == "secret")
+
+            let toTheUpload = requests.dropFirst()
+            #expect(toTheUpload.map(\.method).contains("PATCH"))
+            #expect(toTheUpload.map(\.method).contains("HEAD"))
+
+            for request in toTheUpload {
+                #expect(request.header("X-Api-Key") == (marksTheKey ? nil : "secret"))
+                #expect(request.header("X-Plain") == "kept")
+            }
+        }
+    }
+
     // MARK: - Compression
 
     @Test(arguments: Executor.allCases)
