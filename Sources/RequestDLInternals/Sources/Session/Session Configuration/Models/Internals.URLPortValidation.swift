@@ -40,6 +40,21 @@ extension Internals {
 
             let authority = afterScheme.prefix { $0 != "/" && $0 != "?" && $0 != "#" && $0 != "\\" }
 
+            // In a URL, a host that is not in brackets has at most one `:`, the one of its port
+            // (what comes before an `@` is the userinfo, and is not looked at). More than one is not
+            // a place to connect to, whatever follows the last: `u:p＠host:12ab`, with a full-width
+            // `@`, is a host called `u` and a password-looking port. `isValid(hostAndPort:)` is not
+            // as strict: `BaseURL` takes a bare `::1` and leaves it to whoever parses it.
+            var authorityWithoutUserInfo = authority
+
+            if let at = authority.lastIndex(of: "@") {
+                authorityWithoutUserInfo = authority[authority.index(after: at)...]
+            }
+
+            if !authorityWithoutUserInfo.hasPrefix("["), authorityWithoutUserInfo.filter({ $0 == ":" }).count > 1 {
+                return false
+            }
+
             return isValid(hostAndPort: authority)
         }
 

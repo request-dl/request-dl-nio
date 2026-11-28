@@ -254,6 +254,33 @@ public struct RequestConfiguration: Sendable {
     #endif
 }
 
+extension RequestConfiguration {
+
+    /// Refuses a URL whose port is not a number from 0 to 65535 with the public `FlexibleURLError`,
+    /// the one a `FlexibleURL` gives for the same URL (a `BaseURL` has its own, `BaseURLError`):
+    /// this is where a URL that did not come from a property (a `CURLTask` command, the
+    /// `Location` of a resumable upload) meets the rule, when the request is built and not when it
+    /// is resolved. What the error carries of the URL is in
+    /// ``describing(url:)``.
+    fileprivate func validatePort() throws {
+        guard Internals.URLPortValidation.isValid(url: url) else {
+            throw FlexibleURLError(context: .invalidURL, url: Self.describing(url: url))
+        }
+    }
+
+    /// `url` as an error says it: with no user, password, query or fragment. A URL that did not
+    /// come from a property is one a caller did not write as a URL (a command line, an answer of a
+    /// server), and its query is often the capability the server gave the upload; an error ends up
+    /// in logs. The full-width and small commercial at signs are read as the `@` that ends the
+    /// userinfo, so a URL that only looks like one is redacted too.
+    fileprivate static func describing(url: String) -> String {
+        let normalized = url.prefix { $0 != "?" && $0 != "#" }
+            .map { $0 == "\u{FF20}" || $0 == "\u{FE6B}" ? "@" : $0 }
+
+        return URLUserInfo.redacting(url: String(normalized))
+    }
+}
+
 #if canImport(Darwin)
 
 #if canImport(FoundationEssentials)
@@ -305,12 +332,16 @@ extension RequestConfiguration {
     /// would be dead weight the caller has to know to not rely on rather than something actually
     /// used.
     func buildURLRequestWithoutBody() throws -> URLRequest {
-        guard let requestURL = URL(string: url) else {
-            throw InvalidRequestURLError(url: url)
-        }
-
-        // `URLSession` answers it with a connection error: the same one the other executor gives.
+        // Before the URL is parsed: the one that is refused for its port can be one `URL(string:)`
+        // refuses too, and an error that carries it carries what is in it.
+        //
+        // `URLSession` answers a port that does not fit with a connection error: the same one the
+        // other executor gives is thrown here.
         try validatePort()
+
+        guard let requestURL = URL(string: url) else {
+            throw InvalidRequestURLError(url: Self.describing(url: url))
+        }
 
         // Before anything is added: `URLRequest` checks nothing, so a name of `X-A: injected` would
         // go out as the line `X-A: injected: v` and a NUL in a value as a NUL. `.nio` refuses both
@@ -364,19 +395,6 @@ extension RequestConfiguration {
         }
 
         return request
-    }
-}
-
-extension RequestConfiguration {
-
-    /// Refuses a URL whose port is not a number from 0 to 65535 with the public `FlexibleURLError`,
-    /// the one a `FlexibleURL` or a `BaseURL` gives for the same URL: this is where a URL that did
-    /// not come from a property (a `CURLTask` command, the `Location` of a resumable upload)
-    /// meets the rule. The user and password of the URL, if it has any, are not in the error.
-    fileprivate func validatePort() throws {
-        guard Internals.URLPortValidation.isValid(url: url) else {
-            throw FlexibleURLError(context: .invalidURL, url: URLUserInfo.redacting(url: url))
-        }
     }
 }
 

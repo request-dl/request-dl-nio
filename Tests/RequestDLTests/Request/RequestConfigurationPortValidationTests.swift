@@ -24,6 +24,25 @@ struct RequestConfigurationPortValidationTests {
         "http://[::1]:70000/",
     ]
 
+    /// A URL a caller did not write as a URL: a credential in the userinfo, a capability in the
+    /// query. The full-width `@` is not one for the parser, so it is a URL the parser refuses too.
+    static let secretURLs = [
+        "http://user:SECRET@127.0.0.1:99999/x?token=SECRET#SECRET",
+        "http://u:SECRET\u{FF20}127.0.0.1:12ab/x?token=SECRET",
+    ]
+
+    private func expectNoSecret(in error: any Error) {
+        guard let error = error as? FlexibleURLError else {
+            Issue.record("Expected FlexibleURLError, got \(error)")
+            return
+        }
+
+        #expect(error.context == .invalidURL)
+        #expect(!error.url.contains("SECRET"))
+        #expect(!"\(error)".contains("SECRET"))
+        #expect(error.url.hasPrefix("http://"))
+    }
+
     private func configuration(url: String) -> RequestConfiguration {
         var configuration = RequestConfiguration()
         configuration.exactURL = url
@@ -38,6 +57,18 @@ struct RequestConfigurationPortValidationTests {
 
         #expect(throws: FlexibleURLError.self) {
             try configuration.build(eventLoop: MultiThreadedEventLoopGroup.singleton.any())
+        }
+    }
+
+    @Test(arguments: secretURLs)
+    func nio_whenTheURLIsRefused_theErrorHasNoUserPasswordQueryOrFragment(_ url: String) {
+        let configuration = configuration(url: url)
+
+        do {
+            _ = try configuration.build(eventLoop: MultiThreadedEventLoopGroup.singleton.any())
+            Issue.record("Not expecting success")
+        } catch {
+            expectNoSecret(in: error)
         }
     }
 
@@ -58,6 +89,34 @@ struct RequestConfigurationPortValidationTests {
 
         #expect(throws: FlexibleURLError.self) {
             try configuration.buildURLRequestWithoutBody()
+        }
+    }
+
+    @Test(arguments: secretURLs)
+    func urlSession_whenTheURLIsRefused_theErrorHasNoUserPasswordQueryOrFragment(_ url: String) {
+        let configuration = configuration(url: url)
+
+        do {
+            _ = try configuration.buildURLRequestWithoutBody()
+            Issue.record("Not expecting success")
+        } catch {
+            expectNoSecret(in: error)
+        }
+    }
+
+    /// A URL the parser refuses and whose port is fine: the error is the internal one, with the
+    /// same redaction.
+    @Test
+    func urlSession_whenTheURLDoesNotParse_theErrorHasNoUserPasswordOrQuery() {
+        let configuration = configuration(url: "http://user:SECRET@exa mple.com/x?token=SECRET")
+
+        do {
+            _ = try configuration.buildURLRequestWithoutBody()
+            Issue.record("Not expecting success")
+        } catch let error as InvalidRequestURLError {
+            #expect(!error.url.contains("SECRET"))
+        } catch {
+            Issue.record("Expected InvalidRequestURLError, got \(error)")
         }
     }
     #endif

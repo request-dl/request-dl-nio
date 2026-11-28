@@ -65,12 +65,15 @@ struct CURLTaskTests {
     }
 
     /// A port that does not fit in 16 bits ended the process on `.nio`. It is the public
-    /// `FlexibleURLError` the caller gets, and the credentials of the URL are
-    /// not in it.
-    @Test
-    func aPortThatDoesNotFitSurfacesAsFlexibleURLError() async throws {
+    /// `FlexibleURLError` the caller gets, and the user, the password and the query of the URL are
+    /// not in it: a command line is not a place anyone put a URL meant for an error.
+    @Test(arguments: [
+        "curl http://user:SECRET@127.0.0.1:99999/never-contacted?token=SECRET",
+        "curl 'http://u:SECRET\u{FF20}127.0.0.1:12ab/x?token=SECRET'",
+    ])
+    func aPortThatDoesNotFitSurfacesAsFlexibleURLError(command: String) async throws {
         // Given
-        let task = CURLTask("curl http://user:secret@127.0.0.1:99999/never-contacted")
+        let task = CURLTask(command)
 
         // When
         var thrown: FlexibleURLError?
@@ -83,7 +86,7 @@ struct CURLTaskTests {
 
         // Then
         #expect(thrown?.context == .invalidURL)
-        #expect(thrown?.url == "http://REDACTED@127.0.0.1:99999/never-contacted")
+        #expect(thrown?.url.contains("SECRET") == false)
     }
 
     @Test

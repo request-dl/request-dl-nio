@@ -469,16 +469,18 @@ public struct Session: Property {
     /// > Note: A port must be a number from 0 to 65535. A `Location` with any other port
     /// (`http://127.0.0.1:99999/`, `:65536`, a number too long to be one, `:12ab`) fails the
     /// request on every executor with a ``RedirectError`` whose reason is
-    /// ``RedirectError/Reason/invalidURL``, and nothing is sent to that port (on `.nio` and
-    /// `.nioTransportServices` the package refuses it, and so does AsyncHTTPClient 1.42.5 and later
-    /// if it gets that far). A redirect strategy is
+    /// ``RedirectError/Reason/invalidURL``, and nothing is sent to that port. On `.nio` and
+    /// `.nioTransportServices`, AsyncHTTPClient 1.42.5 and later refuses it first, and the package
+    /// does too, so the rule does not depend on which fork is resolved. A redirect strategy is
     /// not asked about such a `Location`, so `.doNotFollow` cannot keep its `3xx`, which is what it
     /// does for a `Location` that is not a URL at all (see the note above). A strategy that answers
     /// with such a port fails the request the same way. The other places a URL comes from refuse it
-    /// with their own error, when the request is resolved: ``BaseURLError`` for a ``BaseURL``,
-    /// ``FlexibleURLError`` for a ``FlexibleURL`` and for a URL that does not come from a property (a
-    /// ``CURLTask`` command, the `Location` an upload answers with), and ``URLOverrideError`` for a
-    /// ``URLOverride``. `host:` with no port, `:0` and leading zeros are accepted.
+    /// with their own error. When the request is resolved: ``BaseURLError`` for a ``BaseURL``,
+    /// ``FlexibleURLError`` for a ``FlexibleURL``, and ``URLOverrideError`` for a ``URLOverride``.
+    /// When the request is built, right before it is sent: ``FlexibleURLError`` for a URL that does
+    /// not come from a property (a ``CURLTask`` command, the `Location` an upload answers with),
+    /// without the user, password, query or fragment of the URL. `host:` with no port, `:0` and
+    /// leading zeros are accepted.
     ///
     /// A `304` or `305` is never followed, with a `Location` or not, by any executor.
     ///

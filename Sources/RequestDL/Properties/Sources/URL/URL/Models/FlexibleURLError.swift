@@ -19,7 +19,8 @@ public struct FlexibleURLError: Error {
         /// The provided string could not be interpreted as a valid URL, or its port is not a
         /// number from 0 to 65535. A URL that does not come from a property but reaches the request
         /// anyway (a ``CURLTask`` command, the `Location` an upload is answered with) is refused
-        /// for its port with this error too.
+        /// for its port with this error too, when the request is built, and ``url`` then leaves out
+        /// its user, password, query and fragment.
         case invalidURL
         /// A host component was expected but was missing or invalid.
         case invalidHost

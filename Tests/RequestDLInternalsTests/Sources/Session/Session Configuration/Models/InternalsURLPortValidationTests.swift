@@ -19,6 +19,7 @@ struct InternalsURLPortValidationTests {
         "http://[::1]/",
         "http://[::1]:8080/x?y=http://h:99999/",
         "http://user:secret@host:8080/",
+        "http://a:b:c@host/",
         "http://user:99999@host/",
         "https://host#frag:99999",
         "https://host?q=:99999",
@@ -41,6 +42,8 @@ struct InternalsURLPortValidationTests {
         "http://127.0.0.1:-1/",
         "http://127.0.0.1:+80/",
         "http://127.0.0.1:٨٠/",
+        "http://u:p\u{FF20}127.0.0.1:12ab/x",
+        "http://127.0.0.1:80:90/",
     ])
     func isValid_whenThePortDoesNotFit_rejects(url: String) {
         #expect(!Internals.URLPortValidation.isValid(url: url))
