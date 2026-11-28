@@ -616,10 +616,13 @@ extension Internals {
 
         /// Drops expired cookies, then the least valuable, until the limits hold.
         ///
-        /// What goes first is RFC 6265bis section 5.7's order: a cookie without `Secure` before one
-        /// with it, and among equals the least recently used. Otherwise a response over plaintext,
-        /// which may set `Domain=` cookies up to the limit, could push a `Secure` cookie out and
-        /// then set one of the same name that the shadow check in `insert` would have refused.
+        /// What goes first is a cookie without `Secure` before one with it, and among equals the least
+        /// recently used. RFC 6265bis section 5.7 asks for that order for the cookies of one domain.
+        /// For the total limit it is plain least recently used, and this is stricter on purpose: with
+        /// it, a flood over plaintext across many hosts cannot push the `Secure` cookies of other
+        /// sites out either. Otherwise a response over plaintext, which may set `Domain=` cookies up
+        /// to the limit, could push a `Secure` cookie out and then set one of the same name that the
+        /// shadow check in `insert` would have refused.
         private func enforceLimits(domain: String, now: Date) {
             let sameDomain = { (cookie: Cookie) in cookie.domain == domain }
 
@@ -666,11 +669,7 @@ extension Internals {
                     .prefix(excess)
             )
 
-            var index = 0
-            cookies.removeAll { _ in
-                defer { index += 1 }
-                return doomed.contains(index)
-            }
+            cookies = cookies.enumerated().filter { !doomed.contains($0.offset) }.map(\.element)
         }
 
         // MARK: - Private static methods
