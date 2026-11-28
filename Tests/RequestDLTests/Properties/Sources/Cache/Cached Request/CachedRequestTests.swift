@@ -1243,7 +1243,7 @@ struct CachedRequestTests {
         defer { _ = testState }
 
         // Given
-        let cacheKey = "https://localhost:8888" + testState.uri
+        let cacheKey = "https://" + testState.localServer.baseURL + testState.uri
 
         // When
         _ = try await performCacheRequest(
@@ -1264,8 +1264,25 @@ struct CachedRequestTests {
         let testState = try await TestState()
         defer { _ = testState }
 
-        // Given
-        let cacheKey = "https://localhost:8888" + testState.uri
+        // Given: the same request with a response that may be stored, to show that the key is the
+        // one an entry is written under.
+        let control = try await TestState()
+        defer { _ = control }
+
+        _ = try await performCacheRequest(
+            testState: control,
+            headers: [("Cache-Control", "max-age=60"), ("ETag", "\"v1\"")],
+            cacheStrategy: .returnCachedDataElseLoad
+        )
+
+        await control.dataCache.waitUntilIdle()
+
+        let controlEntry = await control.dataCache.getCachedData(
+            forKey: "https://" + control.localServer.baseURL + control.uri,
+            policy: .all
+        )
+
+        #expect(controlEntry != nil)
 
         // When
         _ = try await performCacheRequest(
@@ -1277,6 +1294,7 @@ struct CachedRequestTests {
         await testState.dataCache.waitUntilIdle()
 
         // Then
+        let cacheKey = "https://" + testState.localServer.baseURL + testState.uri
         #expect(await testState.dataCache.getCachedData(forKey: cacheKey, policy: .all) == nil)
     }
 
