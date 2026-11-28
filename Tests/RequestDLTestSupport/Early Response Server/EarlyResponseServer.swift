@@ -54,7 +54,14 @@ package final class EarlyResponseServer: @unchecked Sendable {
 
     // MARK: - Inits
 
-    package init(status: Int, keepAlive: Bool = false, requestBody: RequestBody = .read) async throws {
+    /// - Parameter emptyBody: Answers with no body at all: `Content-Length: 0` for a status that
+    /// allows one (a `204` never has it). `false` answers with two bytes.
+    package init(
+        status: Int,
+        keepAlive: Bool = false,
+        requestBody: RequestBody = .read,
+        emptyBody: Bool = false
+    ) async throws {
         let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
         let received = NIOLockedValueBox(0)
 
@@ -72,6 +79,7 @@ package final class EarlyResponseServer: @unchecked Sendable {
                                 status: status,
                                 keepAlive: keepAlive,
                                 requestBody: requestBody,
+                                emptyBody: emptyBody,
                                 received: received
                             )
                         )
@@ -106,14 +114,22 @@ package final class EarlyResponseServer: @unchecked Sendable {
         private let status: Int
         private let keepAlive: Bool
         private let requestBody: RequestBody
+        private let emptyBody: Bool
         private let received: NIOLockedValueBox<Int>
         private var answered = false
         private var pump: RepeatedTask?
 
-        init(status: Int, keepAlive: Bool, requestBody: RequestBody, received: NIOLockedValueBox<Int>) {
+        init(
+            status: Int,
+            keepAlive: Bool,
+            requestBody: RequestBody,
+            emptyBody: Bool,
+            received: NIOLockedValueBox<Int>
+        ) {
             self.status = status
             self.keepAlive = keepAlive
             self.requestBody = requestBody
+            self.emptyBody = emptyBody
             self.received = received
         }
 
@@ -150,11 +166,12 @@ package final class EarlyResponseServer: @unchecked Sendable {
             }
 
             // 1xx, 204 and 304 carry no body by definition, and no `Content-Length` either.
-            let hasBody = !(status < 200 || status == 204 || status == 304)
+            let allowsBody = !(status < 200 || status == 204 || status == 304)
+            let hasBody = allowsBody && !emptyBody
 
             var headers = HTTPHeaders()
-            if hasBody {
-                headers.add(name: "Content-Length", value: "2")
+            if allowsBody {
+                headers.add(name: "Content-Length", value: hasBody ? "2" : "0")
             }
 
             if !keepAlive {

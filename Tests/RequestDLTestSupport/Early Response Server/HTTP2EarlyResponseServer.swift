@@ -40,7 +40,15 @@ package final class HTTP2EarlyResponseServer: @unchecked Sendable {
 
     // MARK: - Inits
 
-    package init(requestBody: EarlyResponseServer.RequestBody) async throws {
+    /// - Parameters:
+    ///   - status: The status of the answer.
+    ///   - emptyBody: Answers with no body: no `content-length` for a `204`, `content-length: 0` for
+    ///   any other status. `false` answers with two bytes.
+    package init(
+        requestBody: EarlyResponseServer.RequestBody,
+        status: HTTPResponseStatus = .ok,
+        emptyBody: Bool = false
+    ) async throws {
         var tlsConfiguration = try LocalServer.TLSOption.none.build()
         tlsConfiguration.applicationProtocols = ["h2"]
         let sslContext = try NIOSSLContext(configuration: tlsConfiguration)
@@ -71,7 +79,12 @@ package final class HTTP2EarlyResponseServer: @unchecked Sendable {
                                 stream.eventLoop.makeCompletedFuture {
                                     try stream.pipeline.syncOperations.addHandlers([
                                         HTTP2FramePayloadToHTTP1ServerCodec(),
-                                        AnswerOnHead(requestBody: requestBody, received: received),
+                                        AnswerOnHead(
+                                            requestBody: requestBody,
+                                            status: status,
+                                            emptyBody: emptyBody,
+                                            received: received
+                                        ),
                                     ])
                                 }
                             }
@@ -105,12 +118,21 @@ package final class HTTP2EarlyResponseServer: @unchecked Sendable {
         typealias OutboundOut = HTTPServerResponsePart
 
         private let requestBody: EarlyResponseServer.RequestBody
+        private let status: HTTPResponseStatus
+        private let emptyBody: Bool
         private let received: NIOLockedValueBox<Int>
         private var answered = false
         private var pump: RepeatedTask?
 
-        init(requestBody: EarlyResponseServer.RequestBody, received: NIOLockedValueBox<Int>) {
+        init(
+            requestBody: EarlyResponseServer.RequestBody,
+            status: HTTPResponseStatus,
+            emptyBody: Bool,
+            received: NIOLockedValueBox<Int>
+        ) {
             self.requestBody = requestBody
+            self.status = status
+            self.emptyBody = emptyBody
             self.received = received
         }
 
@@ -146,14 +168,22 @@ package final class HTTP2EarlyResponseServer: @unchecked Sendable {
                 }
             }
 
+            let allowsBody = status != .noContent
             var headers = HTTPHeaders()
-            headers.add(name: "content-length", value: "2")
+
+            if allowsBody {
+                headers.add(name: "content-length", value: emptyBody ? "0" : "2")
+            }
 
             context.write(
-                wrapOutboundOut(.head(HTTPResponseHead(version: .http2, status: .ok, headers: headers))),
+                wrapOutboundOut(.head(HTTPResponseHead(version: .http2, status: status, headers: headers))),
                 promise: nil
             )
-            context.write(wrapOutboundOut(.body(.byteBuffer(ByteBuffer(string: "{}")))), promise: nil)
+
+            if allowsBody && !emptyBody {
+                context.write(wrapOutboundOut(.body(.byteBuffer(ByteBuffer(string: "{}")))), promise: nil)
+            }
+
             context.writeAndFlush(wrapOutboundOut(.end(nil)), promise: nil)
         }
 

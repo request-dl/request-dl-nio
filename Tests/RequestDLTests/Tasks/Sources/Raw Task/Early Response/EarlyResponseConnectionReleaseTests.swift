@@ -15,15 +15,19 @@ import FoundationEssentials
 import struct Foundation.Data
 #endif
 
-/// A server that answers a streaming upload with a `2xx`, keep-alive and a body as soon as it has
-/// the head, and keeps the connection open while the client is still sending.
+/// A server that answers a streaming upload with a `2xx`, keep-alive, with a body or without one (a
+/// `204`, or a `Content-Length: 0`), as soon as it has the head, and keeps the connection open
+/// while the client is still sending.
 ///
 /// AsyncHTTPClient used to finish the task here and keep the connection (or, over HTTP/2, the
 /// stream) leased until the server closed it: the answer arrived, and every later request to that
 /// host waited for a connection that never came back. With a limit of one connection per host,
 /// the second request of the same session failed with its deadline. The fork this package
-/// requires (1.42.4) cancels the request once the task is finished and its body is not, so the
-/// connection is closed and the next request opens another.
+/// requires (1.42.5) cancels the request once the task is finished and its body is not, so the
+/// connection is closed and the next request opens another. 1.42.4 did it for an answer with a
+/// body; an answer with none (a `204`, a `Content-Length: 0`) finishes the task at the head, and
+/// the connection stayed leased until 1.42.5. The upload ends there: the server may answer before
+/// it has all of the body, and what the client had not sent is not sent.
 ///
 /// The two uploads are the two ways the body can be when the answer arrives: parked, because the
 /// server is not reading it, and still being written, because the server reads it slowly. Either
@@ -43,17 +47,49 @@ struct EarlyResponseConnectionReleaseTests {
     /// Every executor built on AsyncHTTPClient that this build has.
     static let executors = TransferTestExecutor.allCases.filter(\.isNIO)
 
-    static let bodies: [EarlyResponseServer.RequestBody] = [.stalled, .trickle]
+    /// What the server answers with, and what it does with the rest of the upload.
+    struct Scenario: Sendable, CustomTestStringConvertible {
+
+        enum Answer: String, Sendable {
+            case withBody = "200 with a body"
+            case noContent = "204"
+            case emptyContentLength = "200 with Content-Length: 0"
+        }
+
+        let answer: Answer
+        let requestBody: EarlyResponseServer.RequestBody
+
+        var status: Int {
+            answer == .noContent ? 204 : 200
+        }
+
+        var emptyBody: Bool {
+            answer != .withBody
+        }
+
+        var testDescription: String {
+            "\(answer.rawValue), \(requestBody == .stalled ? "body stalled" : "body still being written")"
+        }
+    }
+
+    static let scenarios: [Scenario] = [Scenario.Answer.withBody, .noContent, .emptyContentLength].flatMap { answer in
+        [EarlyResponseServer.RequestBody.stalled, .trickle].map { Scenario(answer: answer, requestBody: $0) }
+    }
 
     // MARK: - Tests
 
-    @Test(.timeLimit(.minutes(2)), arguments: executors, bodies)
+    @Test(.timeLimit(.minutes(2)), arguments: executors, scenarios)
     func http1_whenTheServerAnswersWhileTheBodyIsStillOpen_theNextRequestOfTheSessionIsServed(
         executor: TransferTestExecutor,
-        body: EarlyResponseServer.RequestBody
+        scenario: Scenario
     ) async throws {
         // Given
-        let server = try await EarlyResponseServer(status: 200, keepAlive: true, requestBody: body)
+        let server = try await EarlyResponseServer(
+            status: scenario.status,
+            keepAlive: true,
+            requestBody: scenario.requestBody,
+            emptyBody: scenario.emptyBody
+        )
         let session = executor.pinnedSession.maximumConnectionsPerHost(1)
 
         // When
@@ -90,19 +126,23 @@ struct EarlyResponseConnectionReleaseTests {
         await server.stop()
 
         // Then
-        #expect(first.head.status.code == 200)
-        #expect(second.head.status.code == 200)
+        #expect(first.head.status.code == scenario.status)
+        #expect(second.head.status.code == scenario.status)
         #expect(uploaded < Self.bodySize)
     }
 
-    @Test(.timeLimit(.minutes(2)), arguments: executors, bodies)
+    @Test(.timeLimit(.minutes(2)), arguments: executors, scenarios)
     func http2_whenTheServerAnswersWhileTheBodyIsStillOpen_theNextRequestOfTheSessionIsServed(
         executor: TransferTestExecutor,
-        body: EarlyResponseServer.RequestBody
+        scenario: Scenario
     ) async throws {
         // Given: the server only speaks `h2`, so a request that completes went over it, and it
         // allows one stream at a time.
-        let server = try await HTTP2EarlyResponseServer(requestBody: body)
+        let server = try await HTTP2EarlyResponseServer(
+            requestBody: scenario.requestBody,
+            status: scenario.status == 204 ? .noContent : .ok,
+            emptyBody: scenario.emptyBody
+        )
         let certificate = Certificates().server()
         let trustedCertificate = certificate.certificateURL.absolutePath(percentEncoded: false)
         let session = executor.pinnedSession.maximumConnectionsPerHost(1)
@@ -150,8 +190,8 @@ struct EarlyResponseConnectionReleaseTests {
         await server.stop()
 
         // Then
-        #expect(first.head.status.code == 200)
-        #expect(second.head.status.code == 200)
+        #expect(first.head.status.code == scenario.status)
+        #expect(second.head.status.code == scenario.status)
         #expect(uploaded < Self.bodySize)
     }
 
