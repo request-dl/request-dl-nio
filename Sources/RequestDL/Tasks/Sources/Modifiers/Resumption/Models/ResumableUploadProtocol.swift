@@ -26,6 +26,13 @@ public protocol ResumableUploadProtocol: Sendable {
 /// it stands. The response to the request that completes the upload is the response to the
 /// request that was written.
 ///
+/// Every request carries `Upload-Draft-Interop-Version: 9`, the interop version of revision 12,
+/// which the draft says a client MUST send. The servers that implement the draft today recognise
+/// it by that header and accept older versions only: tusd and swift-nio-extras'
+/// `NIOResumableUpload` take 3 to 6, the ones URLSession sends. Neither is known to accept this
+/// protocol, so check that the server speaks revision 12 before relying on it, and use
+/// ``TUSResumableUpload`` for tusd. The revision it is written against can change in a later release.
+///
 /// - Important: The draft is not an RFC and can still change, and nothing is negotiated: the
 ///   server has to speak it, and it is only spoken where it is asked for. Experimental.
 public struct IETFResumableUpload: ResumableUploadProtocol {

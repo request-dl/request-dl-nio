@@ -156,7 +156,7 @@ try await UploadTask {
 
 There are two protocols, and the server has to speak the one that is asked for: it is never negotiated, since an upload that was created for a protocol the server doesn't speak isn't one it can be asked about afterwards.
 
-- ``IETFResumableUpload``, written `.ietf`, is the one of the IETF HTTP working group (`draft-ietf-httpbis-resumable-upload`, written against revision 12). It is what `.resumingUploads()` uses when no protocol is given. The request you wrote is the one that creates the upload, and the response to the request that completes it is the response to the request you wrote.
+- ``IETFResumableUpload``, written `.ietf`, is the one of the IETF HTTP working group (`draft-ietf-httpbis-resumable-upload`, written against revision 12). It is what `.resumingUploads()` uses when no protocol is given. The request you wrote is the one that creates the upload, and the response to the request that completes it is the response to the request you wrote. Every request carries `Upload-Draft-Interop-Version: 9`, which the draft requires of a client for revision 12. tusd and swift-nio-extras' `NIOResumableUpload` recognise a draft request by that header but accept only versions 3 to 6, so neither is known to take this protocol (tusd answers `412`): use `.tus` against tusd, and check that a server speaks revision 12 before using `.ietf`.
 - ``TUSResumableUpload``, written `.tus`, is tus 1.0. The upload is created by a `POST` to the URL of the request you wrote, whatever its method, and the response is tus's: it has no body, and it isn't a response of your application.
 
 > Important: The IETF draft is not an RFC and can still change, so ``IETFResumableUpload`` is experimental.

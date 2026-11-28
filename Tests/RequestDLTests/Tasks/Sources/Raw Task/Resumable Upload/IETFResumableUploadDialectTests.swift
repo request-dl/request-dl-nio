@@ -58,6 +58,42 @@ struct IETFResumableUploadDialectTests {
         #expect(append.headers.first(name: "Upload-Offset") == "10")
     }
 
+    /// What a client of the draft MUST send (appendix B): 9 is the one of revision 12.
+    @Test
+    func everyRequest_carriesTheInteropVersionOfTheRevision() async {
+        // Given
+        let request = await Fixtures.request(method: "PUT")
+
+        // When
+        let requests = [
+            dialect.creation(for: request, length: nil),
+            dialect.offsetQuery(for: Fixtures.resource, like: request),
+            dialect.append(to: Fixtures.resource, from: 0, like: request),
+            dialect.cancellation(of: Fixtures.resource, like: request),
+        ].compactMap { $0 }
+
+        // Then
+        #expect(requests.count == 4)
+
+        for configuration in requests {
+            #expect(configuration.headers["Upload-Draft-Interop-Version"] == ["9"])
+        }
+    }
+
+    @Test
+    func aCallersOwnInteropVersion_isReplaced() async {
+        // Given
+        var request = await Fixtures.request(method: "PUT")
+        request.headers.set(name: "Upload-Draft-Interop-Version", value: "6")
+
+        // Then: the requests speak revision 12, whatever the request that was written says.
+        #expect(dialect.creation(for: request, length: nil).headers["Upload-Draft-Interop-Version"] == ["9"])
+        #expect(
+            dialect.append(to: Fixtures.resource, from: 0, like: request).headers["Upload-Draft-Interop-Version"]
+                == ["9"]
+        )
+    }
+
     // MARK: - What the server says
 
     @Test(arguments: [("?1", true), ("?0", false), ("1", false), ("", false)])

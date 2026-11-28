@@ -18,9 +18,19 @@
 /// - A `HEAD` of the upload says how much of it the server has.
 /// - The response to the `PATCH` that completes the upload is the response to the whole request.
 ///
+/// Every request carries `Upload-Draft-Interop-Version`, which the draft's appendix on interop
+/// versions says a client MUST send: 9 for revision 12. The servers that implement the draft today
+/// (tusd, swift-nio-extras' `NIOResumableUpload`) recognise a draft request by that header and
+/// accept only versions 3 to 6, so none of them is known to take this dialect.
+///
 /// - Important: The draft is not an RFC and can still change. Nothing here is negotiated; it is
 ///   spoken only where the caller asked for it.
 struct IETFResumableUploadDialect: ResumableUploadDialect {
+
+    // MARK: - Private static properties
+
+    /// The interop version of the revision this is written against (revision 12, appendix B).
+    private static let interopVersion = "9"
 
     // MARK: - Internal properties
 
@@ -42,6 +52,7 @@ struct IETFResumableUploadDialect: ResumableUploadDialect {
         configuration.headers.remove(name: "Content-Length")
         configuration.headers.remove(name: "Transfer-Encoding")
         configuration.headers.set(name: "Upload-Complete", value: "?0")
+        configuration.headers.set(name: "Upload-Draft-Interop-Version", value: Self.interopVersion)
 
         if let length {
             configuration.headers.set(name: "Upload-Length", value: String(length))
@@ -66,7 +77,9 @@ struct IETFResumableUploadDialect: ResumableUploadDialect {
     }
 
     func offsetQuery(for resource: UploadResource, like request: RequestConfiguration) -> RequestConfiguration {
-        request.derived(method: "HEAD", url: resource.url)
+        var configuration = request.derived(method: "HEAD", url: resource.url)
+        configuration.headers.set(name: "Upload-Draft-Interop-Version", value: Self.interopVersion)
+        return configuration
     }
 
     func report(from head: ResponseHead) throws -> UploadOffsetReport {
@@ -95,6 +108,7 @@ struct IETFResumableUploadDialect: ResumableUploadDialect {
         configuration.headers.set(name: "Content-Type", value: "application/partial-upload")
         configuration.headers.set(name: "Upload-Offset", value: String(offset))
         configuration.headers.set(name: "Upload-Complete", value: "?1")
+        configuration.headers.set(name: "Upload-Draft-Interop-Version", value: Self.interopVersion)
 
         return configuration
     }
@@ -128,6 +142,8 @@ struct IETFResumableUploadDialect: ResumableUploadDialect {
     }
 
     func cancellation(of resource: UploadResource, like request: RequestConfiguration) -> RequestConfiguration? {
-        request.derived(method: "DELETE", url: resource.url)
+        var configuration = request.derived(method: "DELETE", url: resource.url)
+        configuration.headers.set(name: "Upload-Draft-Interop-Version", value: Self.interopVersion)
+        return configuration
     }
 }
