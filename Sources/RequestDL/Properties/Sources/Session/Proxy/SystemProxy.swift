@@ -32,8 +32,9 @@ import RequestDLInternals
 /// its `CONNECT` request and credentials unencrypted, or being skipped. There is no TLS
 /// connection to a proxy here, and a declared ``Proxy`` has none either, so the remedy is a
 /// proxy that listens for plain HTTP, named with `http://` (`https_proxy=http://proxy.corp:3128`).
-/// A value with no scheme (`proxy.corp:3128`) is an HTTP proxy, as in curl, with the port
-/// `http://` gets when there is none.
+/// A value with no scheme (`proxy.corp:3128`) is an HTTP proxy, as in curl. A proxy with no port
+/// (`http://proxy.corp`) is on port 8080 for HTTP and 1080 for SOCKS, where curl uses 1080 for
+/// both and ``CURLTask`` follows curl: write the port.
 ///
 /// > Note: Which environment variables are read is close to curl's, with these differences, for
 /// the platforms that read them: `https` URLs read `https_proxy` (or `HTTPS_PROXY`) and every

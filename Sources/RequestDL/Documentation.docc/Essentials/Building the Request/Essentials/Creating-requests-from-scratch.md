@@ -231,6 +231,7 @@ Learn more in:
 - ``RequestDL/ProxyAuthorizationError``
 - ``RequestDL/SystemProxy``
 - ``RequestDL/ProxyAutoConfigurationError``
+- ``RequestDL/UnsupportedProxySchemeError``
 - ``RequestDL/DNSOverride``
 - ``RequestDL/URLOverride``
 - ``RequestDL/URLOverrideError``
