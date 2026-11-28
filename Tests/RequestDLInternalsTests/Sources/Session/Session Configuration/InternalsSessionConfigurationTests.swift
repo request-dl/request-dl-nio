@@ -203,6 +203,22 @@ struct InternalsSessionConfigurationTests {
         #expect(urlSessionConfiguration.timeoutIntervalForRequest > 365 * 24 * 3_600)
     }
 
+    /// `.reloadIgnoringLocalCacheData` stops URLSession from reading its cache and not from
+    /// writing to it: without a cache of its own, nothing is kept there that `DataCache.removeAll()`
+    /// could not clear.
+    @Test
+    func configuration_urlSessionKeepsNoCacheOfItsOwn() async throws {
+        // Given
+        let configuration = Internals.Session.Configuration()
+
+        // When
+        let urlSessionConfiguration = configuration.buildURLSessionConfiguration()
+
+        // Then
+        #expect(urlSessionConfiguration.urlCache == nil)
+        #expect(urlSessionConfiguration.requestCachePolicy == .reloadIgnoringLocalCacheData)
+    }
+
     /// `minimumTLSVersion`/`maximumTLSVersion` must not be silently dropped under `.urlSession`:
     /// both are reachable via `tlsMinimumSupportedProtocolVersion`/
     /// `tlsMaximumSupportedProtocolVersion` (public API since iOS 13/macOS 10.15, both already
