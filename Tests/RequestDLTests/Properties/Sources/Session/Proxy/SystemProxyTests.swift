@@ -31,6 +31,41 @@ struct SystemProxyTests {
         _ = resolved.session.configuration.proxy
     }
 
+    /// What `BackgroundDownloadTask` does: the system's own process applies the system's settings,
+    /// so a `SystemProxy` is not looked up (no PAC script is fetched for it), and the session has no
+    /// proxy of its own for the task to refuse, on any network.
+    @Test
+    func systemProxy_whenTheBuildDoesNotResolveIt_leavesTheSessionWithoutAProxy() async throws {
+        // Given / When
+        let resolved = try await Resolve(
+            root: TestProperty {
+                SystemProxy(onPACFailure: .fail)
+            },
+            environment: .init(),
+            resolvesSystemProxy: false
+        ).build()
+
+        // Then
+        #expect(resolved.session.configuration.proxy == nil)
+    }
+
+    /// The same build still sees an explicit `Proxy`, which is what the task refuses.
+    @Test
+    func systemProxy_whenTheBuildDoesNotResolveIt_stillCarriesAnExplicitProxy() async throws {
+        // Given / When
+        let resolved = try await Resolve(
+            root: TestProperty {
+                Proxy(host: "proxy.example.com", port: 8_080, connection: .http)
+                SystemProxy()
+            },
+            environment: .init(),
+            resolvesSystemProxy: false
+        ).build()
+
+        // Then
+        #expect(resolved.session.configuration.proxy?.host == "proxy.example.com")
+    }
+
     @Test
     func systemProxy_whenExplicitProxyDeclared_explicitWins() async throws {
         // Given

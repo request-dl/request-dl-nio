@@ -65,12 +65,14 @@ import struct Foundation.URL
 ///
 /// The download runs in the system's own process, which uses the cookie storage and the proxy
 /// settings the system gives a background session. A ``CookieJar`` given with
-/// ``Session/cookieJar(_:)`` and a ``Proxy`` (or a ``SystemProxy`` that finds one) can't be
-/// honored, so ``result()`` refuses them with ``BackgroundDownloadUnsupportedConfigurationError``
+/// ``Session/cookieJar(_:)`` and a ``Proxy`` can't be honored, so ``result()`` refuses them with
+/// ``BackgroundDownloadUnsupportedConfigurationError``
 /// (``BackgroundDownloadUnsupportedConfigurationError/Reason/cookieJar`` and
 /// ``BackgroundDownloadUnsupportedConfigurationError/Reason/proxy``) instead of ignoring them.
 /// Without them the system's own storage and settings apply, so a background download is not the
-/// "no cookies" a foreground request is.
+/// "no cookies" a foreground request is. A ``SystemProxy`` is not refused, whatever network the
+/// device is on: it asks for the system's proxy settings, which are the ones a background download
+/// uses, and it is not looked up (no PAC script is fetched for it).
 ///
 /// ## Request body
 ///
@@ -230,9 +232,14 @@ public struct BackgroundDownloadTask<Content: Property> {
             throw CocoaError(.fileWriteUnsupportedScheme)
         }
 
+        // Without the system's proxy: a `SystemProxy` asks for the settings the system applies to a
+        // background download anyway, so it is neither refused nor looked up (a PAC script is
+        // fetched and run for that). What is refused below is a `Proxy`, which the system's own
+        // process would not know about.
         let resolved = try await Resolve(
             root: content,
-            environment: RequestEnvironmentValues()
+            environment: RequestEnvironmentValues(),
+            resolvesSystemProxy: false
         ).build()
 
         // The system follows the redirects of a background download by itself, so a header marked

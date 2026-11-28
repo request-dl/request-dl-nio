@@ -13,6 +13,7 @@ struct Resolve<Root: Property>: Sendable {
     private let namespaceID: PropertyNamespace.ID
     private let seedFactory: SeedFactory
     private let defaultReadingMode: Internals.DownloadStep.ReadingMode?
+    private let resolvesSystemProxy: Bool
 
     // MARK: - Inits
 
@@ -36,18 +37,24 @@ struct Resolve<Root: Property>: Sendable {
     ///   instead of getting independent instances.
     ///   - defaultReadingMode: What the body is chunked by unless a ``ReadingMode`` property says
     ///   otherwise. `nil` keeps `RequestConfiguration`'s own default.
+    ///   - resolvesSystemProxy: Whether a ``SystemProxy`` in the tree is asked for the system's
+    ///   proxy, which can mean fetching and running a PAC script. `false` leaves it unasked and
+    ///   the configuration without a proxy of its own: for a request the system runs by itself,
+    ///   which applies those same settings without being told.
     init(
         root: Root,
         environment: RequestEnvironmentValues,
         namespaceID: PropertyNamespace.ID = .global,
         seedFactory: SeedFactory = SeedFactory(),
-        defaultReadingMode: Internals.DownloadStep.ReadingMode? = nil
+        defaultReadingMode: Internals.DownloadStep.ReadingMode? = nil,
+        resolvesSystemProxy: Bool = true
     ) {
         self.root = .root(.init(body: root))
         self.environment = environment
         self.namespaceID = namespaceID
         self.seedFactory = seedFactory
         self.defaultReadingMode = defaultReadingMode
+        self.resolvesSystemProxy = resolvesSystemProxy
     }
 
     // MARK: - Internal methods
@@ -160,7 +167,7 @@ struct Resolve<Root: Property>: Sendable {
     /// - Throws: ``ProxyAutoConfigurationError`` when the system's proxy is a PAC script that
     /// cannot be asked and the request declared ``SystemProxy/PACFailurePolicy/fail``.
     private func sessionConfiguration(for make: Make) async throws -> Internals.Session.Configuration {
-        guard make.resolvesSystemProxy, make.sessionConfiguration.proxy == nil else {
+        guard resolvesSystemProxy, make.resolvesSystemProxy, make.sessionConfiguration.proxy == nil else {
             // An explicit `Proxy` wins. Declaring both leaves the explicit one in effect.
             return make.sessionConfiguration
         }

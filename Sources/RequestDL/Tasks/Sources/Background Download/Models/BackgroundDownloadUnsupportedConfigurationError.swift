@@ -84,11 +84,12 @@ public struct BackgroundDownloadUnsupportedConfigurationError: Error, Sendable {
         /// ignoring the jar. A foreground task uses it.
         case cookieJar
 
-        /// A ``Proxy`` was declared, or ``SystemProxy`` found one. A background download runs in the system's
-        /// own process, which connects the way the system is configured to and does not take a
-        /// proxy from the request, so the download would go through a different proxy than the one
-        /// declared, or none. It is refused when it is scheduled instead of ignoring the proxy. A
-        /// foreground task uses it.
+        /// A ``Proxy`` was declared. A background download runs in the system's own process,
+        /// which connects the way the system is configured to and does not take a proxy from the
+        /// request, so the download would go through a different proxy than the one declared, or
+        /// none. It is refused when it is scheduled instead of ignoring the proxy. A foreground
+        /// task uses it. ``SystemProxy`` is not refused: the system's settings are what it asks
+        /// for, and what a background download uses.
         case proxy
 
         /// A ``Decompressor`` of your own declares `gzip`, `x-gzip`, `deflate`, `br`, `identity` or
@@ -223,7 +224,7 @@ extension BackgroundDownloadUnsupportedConfigurationError.Reason: CustomStringCo
         case .proxy:
             return
                 """
-                Proxy, and SystemProxy when it finds a proxy, can't be used here -- a background download runs in the \
+                Proxy can't be used here -- a background download runs in the \
                 system's own process, which connects the way the system is configured to and does \
                 not take a proxy from the request, so the download would not go through the one \
                 declared. Remove the proxy, or use DownloadTask in the foreground.
