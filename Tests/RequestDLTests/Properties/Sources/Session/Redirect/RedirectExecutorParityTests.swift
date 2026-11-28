@@ -182,6 +182,44 @@ struct RedirectExecutorParityTests {
         #expect(requests.map(\.uri) == ["/start"])
     }
 
+    /// A port that does not fit in an `Int` is no port to the parser, which reads it as the scheme's
+    /// default, so the `Location` is on the origin a rule covers. The rule must not turn it into a
+    /// URL that is fine: it is refused before the rule is applied.
+    @Test(arguments: TransferTestExecutor.allCases, [Mode.standard, .follow, .strategy])
+    func dataTask_whenTheLocationHasAPortThatOverflowsAndARuleCoversTheHost_failsWithTheRedirectError(
+        executor: TransferTestExecutor,
+        mode: Mode
+    ) async throws {
+        // Given
+        let server = try await ScriptedServer { _ in
+            .redirect(to: "http://staging.example.test:99999999999999999999/next")
+        }
+
+        // When
+        var thrown: RedirectError?
+
+        do {
+            _ = try await DataTask {
+                BaseURL(.http, host: "staging.example.test")
+                Path("/start")
+
+                URLOverride("http://127.0.0.1:\(server.port)", from: "http://staging.example.test")
+
+                mode.apply(to: executor.pinnedSession)
+            }
+            .result()
+        } catch let error as RedirectError {
+            thrown = error
+        }
+
+        let requests = server.requests
+        await server.shutdown()
+
+        // Then
+        #expect(thrown?.reason == .invalidURL)
+        #expect(requests.map(\.uri) == ["/start"])
+    }
+
     /// A `Location` that names no place to send the request to is not offered to a strategy, so
     /// `.doNotFollow` cannot keep the `3xx` as it can for a `Location` that is no URL at all: the
     /// request fails, on every executor, and the strategy is never asked.

@@ -1858,15 +1858,18 @@ extension Internals.URLSessionClient {
             _ proposedRequest: URLRequest,
             after response: HTTPURLResponse
         ) throws -> URLRequest {
-            var request = try rewrittenByURLOverrides(proposedRequest)
-            let previous = lock.withLock { _lastRequest }
-
-            // The system follows a `Location` with a port that does not fit in 16 bits and fails
-            // with its own connection error, where `.nio` ends the process. The same error as
-            // every other `Location` that cannot be followed.
-            guard Internals.URLPortValidation.isValid(url: request.url?.absoluteString ?? "") else {
+            // Before a rule rewrites it: a rule that covers the host replaces the port, and a
+            // `Location` that names no place to send the request to would be followed to the
+            // destination of the rule instead of failing, as it does without one. The system
+            // follows a `Location` with a port that does not fit in 16 bits and fails with its own
+            // connection error, where `.nio` ended the process. The same error as every other
+            // `Location` that cannot be followed.
+            guard Internals.URLPortValidation.isValid(url: proposedRequest.url?.absoluteString ?? "") else {
                 throw Internals.RedirectError(.invalidURL(nil))
             }
+
+            var request = try rewrittenByURLOverrides(proposedRequest)
+            let previous = lock.withLock { _lastRequest }
 
             // `Authorization` and `Proxy-Authorization` stay with a redirect that does not leave
             // the origin they were sent to, as with AsyncHTTPClient and as `RedirectRequest`
