@@ -29,17 +29,19 @@ import NIOCore
 ///
 /// ## What a session does when it says nothing
 ///
-/// - **Redirects** are followed, up to 5 of them and never back to a URL already visited, on every
-///   executor. That is the same on `.urlSession`, which on its own would follow 20: a chain of 6 to
-///   20 hops that a plain `URLSession` completes fails here with ``RedirectError`` (``RedirectError/Reason/limitReached``)
-///   unless ``enableRedirectFollow(max:allowCycles:)`` raises the limit.
+/// - **Redirects** are followed, up to 20 of them and never back to a URL already visited, on
+///   every executor. That is what `URLSession`, OkHttp and the Fetch standard follow. A longer chain
+///   fails with ``RedirectError`` (``RedirectError/Reason/limitReached``); see
+///   ``enableRedirectFollow(max:allowCycles:)`` for asking for more, or for none.
 /// - **Decompression** is off. `.urlSession` asks for `Accept-Encoding: identity` when the request
 ///   sets none, and `.nio` and `.nioTransportServices` send no `Accept-Encoding` at all, so a
 ///   server that compresses by default sends the full size. ``decompressionAlgorithms(_:limit:)``
 ///   turns it on.
-/// - **`User-Agent`**: `.nio` and `.nioTransportServices` send none, which some servers refuse (the
-///   GitHub API answers `403`), and `.urlSession` sends the system's own
-///   (`app/version CFNetwork/… Darwin/…`). Add ``UserAgentHeader`` to send one on every executor.
+/// - **`User-Agent`**: `.nio` and `.nioTransportServices` send RequestDL's default
+///   (`app/version OS/version`, or `app OS/version` when the application has no version), which is
+///   what ``UserAgentHeader/init()`` writes, unless the request has a `User-Agent` of its own.
+///   `.urlSession` sends the system's (`app/version CFNetwork/… Darwin/…`) in its place. A
+///   ``UserAgentHeader`` with a value of your own is sent as written on every executor.
 public struct Session: Property {
 
     private struct Node: PropertyNode {
@@ -420,7 +422,7 @@ public struct Session: Property {
     ///
     /// Disables redirect for the session.
     ///
-    /// Without this, or ``enableRedirectFollow(max:allowCycles:)``, a session follows up to 5
+    /// Without this, or ``enableRedirectFollow(max:allowCycles:)``, a session follows up to 20
     /// redirects on every executor. With it, the `3xx` response is the result.
     ///
     /// - Returns: The modified `Session` instance with redirect disabled.
@@ -432,17 +434,26 @@ public struct Session: Property {
     ///
     /// Enables redirect follow for the session.
     ///
-    /// A session that does not call this, or ``disableRedirect()``, follows up to 5 redirects and
-    /// does not allow cycles (`max: 5, allowCycles: false`), on every executor. Five is fewer than
-    /// `URLSession` (20), OkHttp (20), the Fetch standard (20) and curl (50) follow on their own:
-    /// a chain of SSO, tracker or locale hops can be longer, and fails with a ``RedirectError``
-    /// whose reason is ``RedirectError/Reason/limitReached`` instead of arriving. Raise `max` for
-    /// an API whose chains are longer.
+    /// A session that does not call this, or ``disableRedirect()``, follows up to 20 redirects and
+    /// does not allow cycles (`max: 20, allowCycles: false`), on every executor: what `URLSession`,
+    /// OkHttp and the Fetch standard follow on their own (curl follows 50). A longer chain fails
+    /// with a ``RedirectError`` whose reason is ``RedirectError/Reason/limitReached``.
     ///
-    /// > Note: The `URLSession` executor stops a chain at 20 redirects, the system's own limit,
-    /// whatever `max` is. The request then fails with a ``RedirectError`` whose reason is
-    /// ``RedirectError/Reason/limitReached``, as it does when `max` is reached. The other
-    /// executors honor `max`.
+    /// ## No limit
+    ///
+    /// There is no value that means "no limit": `0` fails at the first redirect, and `max` is the
+    /// number of redirects followed. To ask for none of your own, pass `Int.max`. How far that goes depends
+    /// on the executor:
+    ///
+    /// - `.nio` and `.nioTransportServices` follow a chain of any length. With `allowCycles: true`
+    ///   a loop is followed for as long as the server keeps redirecting, bounded only by the
+    ///   request's `Timeout`.
+    /// - `.urlSession` stops at the 20th redirect whatever `max` is, because that is the system's
+    ///   own limit and it cannot be raised: the 21st fails with a ``RedirectError`` whose reason
+    ///   is ``RedirectError/Reason/limitReached``, the same error as when `max` is reached, not the
+    ///   system's (`NSURLErrorHTTPTooManyRedirects`). A chain longer than 20 needs the NIO
+    ///   executors (``Session/requiredExecutor(_:)``), or a ``redirectStrategy(_:)`` that
+    ///   answers `.doNotFollow` and follows the `Location` itself.
     ///
     /// > Note: A `Location` that is not a URL at all (`http://[bad`, `http://exa mple.com/`) is not
     /// followed by the `.nio` and `.nioTransportServices` executors, which return the `3xx`

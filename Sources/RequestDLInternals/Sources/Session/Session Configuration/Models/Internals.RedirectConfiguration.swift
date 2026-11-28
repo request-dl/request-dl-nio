@@ -22,9 +22,13 @@ extension Internals {
 
         // MARK: - Internal methods
 
-        /// What a session that declares no redirect configuration follows: AsyncHTTPClient's own
-        /// default, which `URLSession` is made to match.
-        package static let `default`: Self = .follow(max: 5, allowCycles: false)
+        /// How many redirects a session that declares no redirect configuration follows: the number
+        /// `URLSession` itself stops at, and OkHttp and the Fetch standard too. AsyncHTTPClient's own
+        /// default is 5, which a chain of SSO, tracker or locale hops can pass.
+        package static let defaultMaximum = 20
+
+        /// What a session that declares no redirect configuration follows, on every executor.
+        package static let `default`: Self = .follow(max: defaultMaximum, allowCycles: false)
 
         #if canImport(NIOCore)
         /// - Parameter urlOverrides: The rules each hop is rewritten with before it is followed.

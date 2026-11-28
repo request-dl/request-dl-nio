@@ -527,11 +527,61 @@ struct RedirectExecutorParityTests {
         )
     }
 
+    /// A session that says nothing about redirects follows 20, as `URLSession` does on its own, on
+    /// every executor: a chain of 20 arrives, and the 21st hop fails with the limit being reached.
+    /// It was 5 on every executor, where URLSession, OkHttp and the Fetch standard follow 20.
+    @Test(arguments: TransferTestExecutor.allCases, [(hops: 6, arrives: true), (20, true), (21, false)])
+    func dataTask_whenTheSessionSaysNothingAboutRedirects_follows20(
+        executor: TransferTestExecutor,
+        chain: (hops: Int, arrives: Bool)
+    ) async throws {
+        // Given
+        let hops = chain.hops
+
+        let server = try await ScriptedServer { received in
+            let hop = received.uri.split(separator: "/").last.flatMap { Int($0) } ?? 0
+            return hop < hops ? .redirect(to: "/hop/\(hop + 1)") : .ok()
+        }
+
+        // When
+        let outcome: Result<Int, any Error> = await {
+            do {
+                let result = try await completing(within: 60) {
+                    try await DataTask {
+                        BaseURL(.http, host: "127.0.0.1:\(server.port)")
+                        Path("/hop/0")
+
+                        executor.pinnedSession
+                    }
+                    .result()
+                }
+
+                return .success(Int(result.head.status.code))
+            } catch {
+                return .failure(error)
+            }
+        }()
+
+        await server.shutdown()
+
+        // Then
+        if chain.arrives {
+            #expect((try? outcome.get()) == 200)
+        } else {
+            let error = try #require(outcome.failureValue as? RedirectError)
+            #expect(error.reason == .limitReached)
+        }
+    }
+
     /// `.urlSession` stops a chain at 20 redirects on its own, whatever `max` is: what it fails
     /// with is the limit being reached, not the system's error.
-    @Test(arguments: TransferTestExecutor.allCases)
+    ///
+    /// `Int.max` is how a caller asks for no limit of its own: the NIO executors then follow
+    /// whatever length, and `.urlSession` still stops at the system's 20.
+    @Test(arguments: TransferTestExecutor.allCases, [100, Int.max])
     func dataTask_whenTheChainIsLongerThanWhatTheExecutorCanFollow_failsOrFollowsButNeverWithTheSystemError(
-        executor: TransferTestExecutor
+        executor: TransferTestExecutor,
+        max: Int
     ) async throws {
         // Given: 25 redirects, and a `max` that allows them all.
         let hops = 25
@@ -549,7 +599,7 @@ struct RedirectExecutorParityTests {
                         BaseURL(.http, host: "127.0.0.1:\(server.port)")
                         Path("/hop/0")
 
-                        executor.pinnedSession.enableRedirectFollow(max: 100, allowCycles: false)
+                        executor.pinnedSession.enableRedirectFollow(max: max, allowCycles: false)
                     }
                     .result()
                 }

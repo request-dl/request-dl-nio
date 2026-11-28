@@ -77,9 +77,8 @@ extension Internals {
         /// identity, and cached for the lifetime of this client, mirroring
         /// NIOSSL's own per-connection `TLSConfiguration` caching in `Internals.ClientManager`.
         /// `nil` when the resolved request carries no TLS customization at all.
-        /// - Parameter redirectConfiguration: Defaults to AsyncHTTPClient's own default
-        /// (`.follow(max: 5, allowCycles: false)`, see `HTTPClient.Configuration.RedirectConfiguration.init()`)
-        /// so a caller that does not set `Internals.Session.Configuration.redirectConfiguration`
+        /// - Parameter redirectConfiguration: Defaults to what a session that declares none
+        /// follows (``Internals/RedirectConfiguration/default``) so a caller that does not set `Internals.Session.Configuration.redirectConfiguration`
         /// gets identical behavior regardless of which executor the session resolves to.
         /// - Parameter urlOverrides: The rules every redirect hop is rewritten with before it is
         /// followed, the way the first request already was. See ``Internals/URLOverrides``.
@@ -107,7 +106,7 @@ extension Internals {
         package init(
             configuration: URLSessionConfiguration,
             secureConnection: Internals.SecureConnection? = nil,
-            redirectConfiguration: Internals.RedirectConfiguration = .follow(max: 5, allowCycles: false),
+            redirectConfiguration: Internals.RedirectConfiguration = .default,
             urlOverrides: Internals.URLOverrides = .init(),
             hiddenHeaders: Internals.RedirectHiddenHeaders = .init(),
             proxy: Internals.Proxy? = nil,
