@@ -2,6 +2,7 @@
 // See LICENSE for this package's licensing information.
 //
 
+import RequestDLInternals
 import Testing
 
 @testable import RequestDL
@@ -102,6 +103,81 @@ struct SystemProxyTests {
                 connection: .http,
                 authorization: nil
             )
+        }
+    }
+
+    // MARK: - What is done with the system's answer
+
+    /// The environment variables are only read off Apple platforms, so the lookup is handed in: this
+    /// is what a request on Linux, Windows or Android does with `https_proxy=https://...`, run on
+    /// any platform.
+    @Test
+    func systemProxy_whenTheSchemeOfTheProxyIsRefused_throwsThePublicError() async throws {
+        let error = await #expect(throws: UnsupportedProxySchemeError.self) {
+            try await Self.resolving(
+                SystemProxy(),
+                answering: { _, _, _ in
+                    throw Internals.UnsupportedProxySchemeError(variable: "https_proxy", scheme: "https")
+                }
+            )
+        }
+
+        #expect(error?.variable == "https_proxy")
+        #expect(error?.scheme == "https")
+    }
+
+    @Test
+    func systemProxy_whenThePACScriptCannotBeAsked_stillThrowsItsOwnError() async throws {
+        let error = await #expect(throws: ProxyAutoConfigurationError.self) {
+            try await Self.resolving(
+                SystemProxy(onPACFailure: .fail),
+                answering: { _, _, _ in
+                    throw Internals.PACEvaluationFailure(reason: .timedOut)
+                }
+            )
+        }
+
+        #expect(error?.reason == .timedOut)
+    }
+
+    @Test
+    func systemProxy_putsTheLookupsAnswerInTheConfiguration() async throws {
+        let resolved = try await Self.resolving(
+            SystemProxy(),
+            answering: { _, _, _ in
+                Internals.Proxy(host: "proxy.example", port: 3_128, connection: .http, authorization: nil)
+            }
+        )
+
+        #expect(resolved.session.configuration.proxy?.host == "proxy.example")
+        #expect(resolved.session.configuration.proxy?.port == 3_128)
+    }
+
+    /// An explicit `Proxy` is never asked about, so a refused scheme in the environment cannot fail it.
+    @Test
+    func systemProxy_whenExplicitProxyDeclared_theLookupIsNeverAsked() async throws {
+        let resolved = try await Self.resolving(
+            PropertyGroup {
+                Proxy(host: "explicit.example", port: 1_090, connection: .http)
+                SystemProxy()
+            },
+            answering: { _, _, _ in
+                throw Internals.UnsupportedProxySchemeError(variable: "https_proxy", scheme: "https")
+            }
+        )
+
+        #expect(resolved.session.configuration.proxy?.host == "explicit.example")
+    }
+
+    /// Resolves `content` against a stand-in for what the system answers.
+    private static func resolving<Content: Property>(
+        _ content: Content,
+        answering resolver: @escaping SystemProxyLookup.Resolver
+    ) async throws -> Resolved {
+        let root = TestProperty(content)
+
+        return try await SystemProxyLookup.$resolver.withValue(resolver) {
+            try await resolve(root)
         }
     }
 
