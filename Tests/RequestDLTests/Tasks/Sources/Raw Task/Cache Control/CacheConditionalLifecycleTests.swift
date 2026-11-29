@@ -2,7 +2,6 @@
 // See LICENSE for this package's licensing information.
 //
 
-import Dispatch
 @_spi(Testing) import RequestDLInternals
 @_spi(Testing) import SwiftAsyncStream
 import Testing
@@ -26,12 +25,16 @@ struct CacheConditionalLifecycleTests {
 
     // MARK: - Private properties
 
-    /// The budgets the tests of a request made again that waits are run with. The first request
-    /// is held by the server until the second one is in line, so a budget that is short enough to
-    /// be spent by that wait on a machine that is busy would end the first request before the
-    /// test got to what it is about. What they measure is what comes after.
-    private static let shortReadTimeout: Int64 = 3
-    private static let shortResourceTimeout: Int64 = 8
+    /// The budgets the tests of a request made again that waits are run with. The resource one
+    /// starts with the first request, which has to wait for the connection before it is asked
+    /// anything, so it leaves room for that; what they measure is what comes after.
+    private static let shortReadTimeout: Int64 = 2
+
+    /// The read timeout of the tests of a response that is read late, and how long they wait before
+    /// they read it: longer than the timeout by the same amount whatever the timeout is.
+    private static let lateReadTimeout: Int64 = 2
+    private static let lateDelay: UInt64 = 4_500_000_000
+    private static let shortResourceTimeout: Int64 = 6
 
     // MARK: - Private methods
 
@@ -125,22 +128,6 @@ struct CacheConditionalLifecycleTests {
         .result()
     }
 
-    /// A point the server waits at until the test lets it go on, so what the test does is ordered by
-    /// what it saw happen and not by how long something took. The wait has a limit only so a test
-    /// that fails does not hang the process.
-    private final class Gate: @unchecked Sendable {
-
-        private let semaphore = DispatchSemaphore(value: 0)
-
-        func open() {
-            semaphore.signal()
-        }
-
-        func wait() {
-            _ = semaphore.wait(timeout: .now() + 30)
-        }
-    }
-
     /// The answer that never comes, as far as the request that waits for it is concerned.
     private final class Stall: @unchecked Sendable {
 
@@ -156,10 +143,28 @@ struct CacheConditionalLifecycleTests {
         private var _startedAt: ContinuousClock.Instant?
         private var _isReleased = false
 
-        func hold(until gate: Gate) {
+        func hold(until gate: ServerGate) {
             lock.withLock { _startedAt = _startedAt ?? .now }
             gate.wait()
             lock.withLock { _isReleased = true }
+        }
+    }
+
+    private func waiting(_ count: Int, in provider: String, step: String, server: ScriptedServer) async throws {
+        do {
+            try await line(of: provider).waitForWaiters(count, timeout: 30)
+        } catch {
+            throw WaitFailure(step: step, wire: server.requests.map(\.uri), error: "\(error)")
+        }
+    }
+
+    private struct WaitFailure: Error, CustomStringConvertible {
+        let step: String
+        let wire: [String]
+        let error: String
+
+        var description: String {
+            "\(step): \(error), wire \(wire)"
         }
     }
 
@@ -193,11 +198,11 @@ struct CacheConditionalLifecycleTests {
             cache: cache,
             executor: executor,
             monitor: monitor,
-            readTimeout: 1
+            readTimeout: Self.lateReadTimeout
         )
 
         // When: it is read well after the read timeout.
-        try await _Concurrency.Task.sleep(nanoseconds: 2_500_000_000)
+        try await _Concurrency.Task.sleep(nanoseconds: Self.lateDelay)
         let statesBeforeTheRead = monitor.states()
 
         let count = try await Self.read(response)
@@ -256,7 +261,7 @@ struct CacheConditionalLifecycleTests {
 
     /// The request made again has the whole read timeout to be answered, whenever the response is
     /// read: what was left of the budget when the reader came back is not what it is owed.
-    @Test(arguments: TransferTestExecutor.allCases, [1.5, 1.9, 2.4])
+    @Test(arguments: TransferTestExecutor.allCases, [3.0, 3.8, 4.8])
     func aRequestMadeAgainAfterALateRead_hasTheWholeReadTimeout(
         executor: TransferTestExecutor,
         delay: Double
@@ -271,7 +276,7 @@ struct CacheConditionalLifecycleTests {
                 return .init(status: 304, headers: [], body: "")
             }
 
-            Thread.sleep(forTimeInterval: 0.7)
+            Thread.sleep(forTimeInterval: 1.4)
             return .init(status: 200, headers: [], body: "target")
         }
 
@@ -285,7 +290,7 @@ struct CacheConditionalLifecycleTests {
             cache: cache,
             executor: executor,
             monitor: monitor,
-            readTimeout: 1
+            readTimeout: Self.lateReadTimeout
         )
 
         // When: it is read later than the read timeout, at a point of the timeout's own cycle that
@@ -302,9 +307,12 @@ struct CacheConditionalLifecycleTests {
 
     // MARK: - A request made again that waits for a connection
 
-    /// What the next two tests have in common: the only connection is held by the request the first
-    /// one asks about while a second request waits for it, and so the first one's request made again
-    /// waits behind the second. Each step waits for what the one before it did, not for a time.
+    /// What the next tests have in common: the only connection is held by one request while the
+    /// request that is asked about, and a third one behind it, wait for it. The first of them is
+    /// answered at once when its turn comes, and its `304` gives the connection to the third, so
+    /// its request made again waits behind it. Each step waits for what the one before it did, not
+    /// for a time, and no server holds back the answer of a request that has a read timeout: a
+    /// short one would be spent by the wait on a machine that is busy.
     ///
     /// The cap is of a provider of its own: another test that is capped to one connection through
     /// the default provider, which runs at the same time, would be in this line.
@@ -312,13 +320,13 @@ struct CacheConditionalLifecycleTests {
 
         let server: ScriptedServer
         let first: _Concurrency.Task<Int, any Error>
-        let second: _Concurrency.Task<Int, any Error>
-        let slow: Gate
+        let third: _Concurrency.Task<Int, any Error>
+        let slow: ServerGate
 
-        /// Ends when the second request has been answered.
+        /// Ends when the request that holds the connection has been answered.
         func release() async {
             slow.open()
-            _ = await second.result
+            _ = await third.result
         }
     }
 
@@ -328,22 +336,24 @@ struct CacheConditionalLifecycleTests {
         readTimeout: Int64,
         resourceTimeout: Int64? = nil,
         stall: Stall? = nil,
-        stalled: Gate? = nil
+        stalled: ServerGate? = nil
     ) async throws -> Line {
         let provider = "com.requestdl.tests.cache-lifecycle.\(UUID())"
-        let conditional = Gate()
-        let slow = Gate()
+        let hold = ServerGate()
+        let slow = ServerGate()
 
         let server = try await ScriptedServer { received in
             switch received.uri {
             case "/a":
                 return .redirect(301, to: "/b")
+            case "/hold":
+                hold.wait()
+                return .init(status: 200, headers: [], body: "hold")
             case "/slow":
                 slow.wait()
                 return .init(status: 200, headers: [], body: "slow")
             default:
                 if received.header("If-None-Match") != nil {
-                    conditional.wait()
                     return .init(status: 304, headers: [], body: "")
                 }
 
@@ -359,58 +369,58 @@ struct CacheConditionalLifecycleTests {
         let cache = await makeCache()
         await store("stored", path: "/a", server: server, cache: cache)
 
+        // The budgets are the first request's: the ones that hold the connection are not the test
+        // of anything, and ending them early would free the connection.
         @PropertyBuilder
-        func session() -> some Property {
+        func session(isTheFirst: Bool) -> some Property {
             executor.pinnedSession(provider: provider)
                 .maximumConcurrentConnections(1)
                 .cachePolicy(.all)
                 .cacheStrategy(.returnCachedDataElseLoad)
                 .cache(memoryCapacity: 0, diskCapacity: 0, url: cache.directoryURL)
 
-            Timeout(.seconds(readTimeout), for: .read)
+            Timeout(.seconds(isTheFirst ? readTimeout : 600), for: .read)
 
-            if let resourceTimeout {
+            if let resourceTimeout, isTheFirst {
                 Timeout(.seconds(resourceTimeout), for: .resource)
             }
         }
 
-        let first = _Concurrency.Task { () -> Int in
-            let task = DataTask {
-                BaseURL(.http, host: "127.0.0.1:\(server.port)")
-                Path("/a")
-                session()
-            }
+        func request(_ path: String) -> _Concurrency.Task<Int, any Error> {
+            _Concurrency.Task { () -> Int in
+                let task = DataTask {
+                    BaseURL(.http, host: "127.0.0.1:\(server.port)")
+                    Path(path)
+                    session(isTheFirst: path == "/a")
+                }
 
-            if let monitor {
-                return try await task.monitor(monitor).extractPayload().result().count
-            }
+                if path == "/a", let monitor {
+                    return try await task.monitor(monitor).extractPayload().result().count
+                }
 
-            return try await task.extractPayload().result().count
+                return try await task.extractPayload().result().count
+            }
         }
 
-        // The first request is asking about what is stored, and holds the connection.
-        try await eventually(timeout: 30) { server.requests.count >= 2 }
+        // One request has the connection, and the one that asks about what is stored waits for it,
+        // and then a third.
+        let holder = request("/hold")
+        try await eventually(timeout: 30) { server.requests.contains { $0.uri == "/hold" } }
 
-        let second = _Concurrency.Task { () -> Int in
-            try await DataTask {
-                BaseURL(.http, host: "127.0.0.1:\(server.port)")
-                Path("/slow")
-                session()
-            }
-            .extractPayload()
-            .result()
-            .count
-        }
+        let first = request("/a")
+        try await waiting(1, in: provider, step: "first", server: server)
 
-        try await line(of: provider).waitForWaiters(1, timeout: 30)
+        let third = request("/slow")
+        try await waiting(2, in: provider, step: "third", server: server)
 
-        // The answer of the first request comes; the connection goes to the second, and the first
-        // makes its request again, which waits behind it.
-        conditional.open()
+        // The first one is answered when it is let in, and the connection goes to the third, so the
+        // first makes its request again behind it.
+        hold.open()
+        _ = await holder.result
         try await eventually(timeout: 30) { server.requests.contains { $0.uri == "/slow" } }
-        try await line(of: provider).waitForWaiters(1, timeout: 30)
+        try await waiting(1, in: provider, step: "made again", server: server)
 
-        return Line(server: server, first: first, second: second, slow: slow)
+        return Line(server: server, first: first, third: third, slow: slow)
     }
 
     /// The wait for a place in the line is not time the server was silent, and what follows it is
@@ -421,7 +431,7 @@ struct CacheConditionalLifecycleTests {
     ) async throws {
         // Given: the request made again has waited for the connection for longer than its read timeout.
         let stall = Stall()
-        let stalled = Gate()
+        let stalled = ServerGate()
 
         let line = try await queueTheRequestMadeAgain(
             executor: executor,
@@ -463,7 +473,7 @@ struct CacheConditionalLifecycleTests {
             readTimeout: 30
         )
 
-        // When: the first is cancelled while its request made again waits behind the second.
+        // When: the first is cancelled while its request made again waits behind the third.
         let clock = ContinuousClock()
         let cancelledAt = clock.now
         line.first.cancel()
@@ -477,9 +487,9 @@ struct CacheConditionalLifecycleTests {
         await line.server.shutdown()
 
         #expect(monitor.states().last == "failed")
-        // Nothing was made again for it, and the second request was the one that got the connection.
-        #expect(wire == ["/a", "/b", "/slow"])
-        // It did not wait for the connection: the second request was held until the first had ended.
+        // Nothing was made again for it, and the third request was the one that got the connection.
+        #expect(wire == ["/hold", "/a", "/b", "/slow"])
+        // It did not wait for the connection: the third request was held until the first had ended.
         #expect(took < .seconds(10), "\(took)")
     }
 
@@ -519,7 +529,7 @@ struct CacheConditionalLifecycleTests {
         #expect(error is ResourceTimeoutError, "\(error)")
         #expect(took < .seconds(20), "\(took)")
         #expect(monitor.states().last == "failed")
-        #expect(wire == ["/a", "/b", "/slow"])
+        #expect(wire == ["/hold", "/a", "/b", "/slow"])
     }
 
     // MARK: - A stored response that is served
@@ -565,7 +575,7 @@ struct CacheConditionalLifecycleTests {
                 .cacheStrategy(.returnCachedDataElseLoad)
                 .cache(memoryCapacity: 0, diskCapacity: 0, url: cache.directoryURL)
 
-            Timeout(.seconds(1), for: .read)
+            Timeout(.seconds(Self.lateReadTimeout), for: .read)
         }
         .result()
 
@@ -575,7 +585,7 @@ struct CacheConditionalLifecycleTests {
             count += chunk.count
 
             if count == chunk.count {
-                try await _Concurrency.Task.sleep(nanoseconds: 2_500_000_000)
+                try await _Concurrency.Task.sleep(nanoseconds: Self.lateDelay)
             }
         }
 

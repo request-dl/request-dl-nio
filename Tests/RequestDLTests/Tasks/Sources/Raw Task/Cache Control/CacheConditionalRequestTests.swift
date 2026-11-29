@@ -552,13 +552,16 @@ struct CacheConditionalRequestTests {
     func aRequestMadeAgainAfterA304_isBoundedByTheReadTimeout(executor: TransferTestExecutor) async throws {
         // Given
         let first = Counter()
+        let stalled = ServerGate()
+        let release = Counter()
 
         let server = try await ScriptedServer { received in
             switch received.uri {
             case "/a":
                 // The one that is made again stalls the server's only thread.
                 if first.next() > 1 {
-                    Thread.sleep(forTimeInterval: 8)
+                    stalled.wait()
+                    _ = release.next()
                 }
 
                 return .redirect(301, to: "/b")
@@ -581,22 +584,21 @@ struct CacheConditionalRequestTests {
         )
 
         // When
-        let clock = ContinuousClock()
         var failure: (any Error)?
 
-        let elapsed = await clock.measure {
-            do {
-                _ = try await fetch("/a", from: server, cache: cache, executor: executor, readTimeout: 1)
-            } catch {
-                failure = error
-            }
+        do {
+            _ = try await fetch("/a", from: server, cache: cache, executor: executor, readTimeout: 1)
+        } catch {
+            failure = error
         }
 
+        // Then: it ended at the timeout, while the server was still stalling it.
+        let wasStillStalled = release.current == 0
+        stalled.open()
         await server.shutdown()
 
-        // Then: it ended at the timeout, not when the server was done.
         #expect(failure != nil)
-        #expect(elapsed < .seconds(6))
+        #expect(wasStillStalled)
     }
 
     /// A request that is made again and fails is the failure of the execution, which a monitor is told.
@@ -736,6 +738,10 @@ struct CacheConditionalRequestTests {
 
         private let lock = SwiftAsyncStream.Lock()
         private var value = 0
+
+        var current: Int {
+            lock.withLock { value }
+        }
 
         func next() -> Int {
             lock.withLock {
