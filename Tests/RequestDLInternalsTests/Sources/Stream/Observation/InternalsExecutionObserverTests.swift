@@ -512,7 +512,9 @@ struct InternalsExecutionObserverTests {
         let deadline = clock.makeDeadline(nanoseconds: budget)
         let observer = Internals.ExecutionObserver(idle: deadline)
 
-        deadline.attach(Internals.TaskSeed {})
+        // The deadline holds the seed it is given weakly, and stops watching when it is gone.
+        let seed = Internals.TaskSeed {}
+        deadline.attach(seed)
         deadline.start()
 
         observer.holdEndOfNotModified()
@@ -526,5 +528,6 @@ struct InternalsExecutionObserverTests {
 
         // Then
         #expect(!deadline.isExpired)
+        withExtendedLifetime(seed) {}
     }
 }
