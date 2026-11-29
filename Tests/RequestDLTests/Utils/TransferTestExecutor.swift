@@ -90,4 +90,26 @@ enum TransferTestExecutor: Sendable, CaseIterable, CustomTestStringConvertible {
         #endif
         }
     }
+
+    /// The same session, under a provider of its own.
+    ///
+    /// A cap of `maximumConcurrentConnections` belongs to a provider and a limit, and every
+    /// `Session()` of the process is the same provider: a test that counts on who is in line for
+    /// a cap uses this, or another test of the same limit running at the same time is in its line.
+    func pinnedSession(provider identifier: String) -> Session {
+        switch self {
+        #if canImport(NIOCore)
+        case .nio:
+            return Session(identifier).requiredExecutor(.nio)
+        #endif
+        #if canImport(NIOCore) && canImport(Darwin)
+        case .nioTransportServices:
+            return Session(identifier).requiredExecutor(.nioTransportServices)
+        #endif
+        #if canImport(Darwin)
+        case .urlSession:
+            return Session(identifier).requiredExecutor(.urlSession)
+        #endif
+        }
+    }
 }

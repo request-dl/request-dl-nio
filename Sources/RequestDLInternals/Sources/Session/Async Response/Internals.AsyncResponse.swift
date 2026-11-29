@@ -145,7 +145,13 @@ extension Internals {
                     return task
                 }
 
-                return try await task.value
+                // What was asked for is cancelled with the one who asked: a reader that is cancelled
+                // while the request made again waits for a connection does not wait for it.
+                return try await withTaskCancellationHandler {
+                    try await task.value
+                } onCancel: {
+                    task.cancel()
+                }
             }
         }
 

@@ -776,6 +776,9 @@ struct RawTask<Content: Property>: RequestTask {
                             // `304` could change what the jar holds.
                             do {
                                 try replays.throwIfCancelled(timedOut: observer?.idle)
+
+                                // Whoever reads the response being cancelled is cancelling this.
+                                try _Concurrency.Task.checkCancellation()
                                 observer?.resolveNotModified(.resend)
 
                                 // The wait for a connection is not idle time, as it is not for the
