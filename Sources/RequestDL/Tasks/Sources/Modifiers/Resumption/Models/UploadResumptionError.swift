@@ -33,7 +33,8 @@ public struct UploadResumptionError: Error, Sendable, Hashable, CustomStringConv
         case lengthMismatch(declared: Int64, length: Int64)
 
         /// The server holds the whole body, but the response to the request that completed it never
-        /// arrived, and the protocol has no way to get it again. The IETF draft's response is the
+        /// arrived (the connection was lost, or the answer was too long to keep), and the protocol has
+        /// no way to get it again. The IETF draft's response is the
         /// application's, so nothing else the server says takes its place; tus's carries nothing
         /// but the offset, so there it doesn't come to this.
         case completedWithoutResponse

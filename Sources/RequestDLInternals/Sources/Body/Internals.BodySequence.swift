@@ -204,9 +204,12 @@ extension Internals {
             // partially read buffer made this overstate the body and left the declared length
             // larger than what actually goes out. It also drops a stat call per file backed
             // buffer.
-            let totalSize = buffers.lazy
-                .map(\.readableBytes)
-                .reduce(.zero, +)
+            //
+            // Added with overflow checked: on a 32-bit platform two files of 1.5 GiB make a body
+            // that `Int` cannot count, and a plain sum would trap. The sizes that reach here from a
+            // `Form` or a cURL command were checked already (`RequestBody.checked(chunkSize:buffers:)`),
+            // so this only keeps a body that was not from being read as a smaller one.
+            let totalSize = Self.totalSize(of: buffers.lazy.map(\.readableBytes)) ?? .max
 
             // A non-positive explicit `chunkSize` (`payloadChunkSize(0)`, or a caller-computed
             // value that can evaluate to `0`/negative) is treated the same as `nil`, mirroring how
@@ -222,6 +225,25 @@ extension Internals {
             }
             self.totalSize = totalSize
             self.buffers = buffers
+        }
+
+        // MARK: - Package static methods
+
+        /// The sum of `sizes`, or `nil` when it is more than an `Int` can count.
+        package static func totalSize<Sizes: Sequence>(of sizes: Sizes) -> Int? where Sizes.Element == Int {
+            var total = Int.zero
+
+            for size in sizes {
+                let (sum, overflow) = total.addingReportingOverflow(size)
+
+                guard !overflow else {
+                    return nil
+                }
+
+                total = sum
+            }
+
+            return total
         }
 
         // MARK: - Private static methods

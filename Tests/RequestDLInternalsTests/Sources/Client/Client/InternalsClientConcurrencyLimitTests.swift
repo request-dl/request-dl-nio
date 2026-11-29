@@ -76,6 +76,57 @@ struct InternalsClientConcurrencyLimitTests {
         }
     }
 
+    /// The slot is held by a `ThrottlePermit` that only the completion of the request refers to, so a
+    /// response that is dropped without being read or cancelled gives it back, and does so once: a
+    /// second request of a session with a limit of one gets in, and the permits are not more than
+    /// there were.
+    ///
+    /// What this cannot reach is the case the permit was made for: a request whose event loop was
+    /// shut down, so that the closure that gives the slot back is dropped and never runs. A client
+    /// whose loops are gone cannot be shut down (NIO traps on it), so that is only covered by the
+    /// tests of `ThrottlePermit` itself.
+    @Test
+    func execute_whenTheResponseIsDropped_givesTheSlotBackOnce() async throws {
+        try await withHangingServer { port in
+            let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+            let client = Internals.Client(
+                eventLoopGroupProvider: .shared(group),
+                configuration: .init(),
+                maximumConcurrentConnections: 1
+            )
+
+            let semaphore = try #require(client.connectionSemaphoreForTesting)
+            let url = "http://127.0.0.1:\(port)/"
+
+            // Given: the only slot, taken by a request in flight.
+            var holder: Internals.UnsafeTask<HTTPClient.Response>? = try await client.execute(
+                request: try HTTPClient.Request(url: url),
+                logger: nil
+            )
+
+            #expect(semaphore.availablePermits == 0)
+
+            // When: nobody holds it any more.
+            holder = nil
+            _ = holder
+
+            // Then: the slot comes back, and the next request can have it.
+            try await eventually(timeout: 30) { semaphore.availablePermits == 1 }
+
+            let next = try await client.execute(request: try HTTPClient.Request(url: url), logger: nil)
+            #expect(semaphore.availablePermits == 0)
+
+            let nextResponse = _Concurrency.Task { try? await next.response() }
+            nextResponse.cancel()
+            _ = await nextResponse.value
+
+            #expect(semaphore.availablePermits == 1)
+
+            _ = try? await client.shutdown()
+            try await group.shutdownGracefully()
+        }
+    }
+
     /// A request that is cancelled while it waits for a slot is over: it must not stay queued behind
     /// requests that can be in flight for as long as the server cares to keep them, nor take a slot when
     /// its turn comes.

@@ -89,6 +89,14 @@ public struct AsyncResponse: Sendable, AsyncSequence {
                 let error = RequestBodyUnreadableError(error)
                 onResponseHead?(.failure(error))
                 throw error
+            } catch let error as Internals.InvalidHeaderError {
+                let error = InvalidHeaderError(error)
+                onResponseHead?(.failure(error))
+                throw error
+            } catch let error as Internals.InvalidMethodError {
+                let error = InvalidMethodError(error)
+                onResponseHead?(.failure(error))
+                throw error
             } catch let error as Internals.UnsupportedContentEncodingError {
                 let error = UnsupportedContentEncodingError(value: error.value)
                 onResponseHead?(.failure(error))

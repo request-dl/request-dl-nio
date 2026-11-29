@@ -112,7 +112,7 @@ struct FormNode: PropertyNode {
 
         let buffers = await constructor()
 
-        let body = RequestBody(
+        let body = try RequestBody.checked(
             chunkSize: chunkSize,
             buffers: buffers
         )

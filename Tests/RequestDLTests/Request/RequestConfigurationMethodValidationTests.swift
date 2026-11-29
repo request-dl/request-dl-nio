@@ -47,7 +47,7 @@ struct RequestConfigurationMethodValidationTests {
         #"curl -X 'GE T' http://127.0.0.1:9/"#,
     ])
     func curlTask_whenMethodIsNotAToken_failsBeforeAnythingIsSent(_ command: String) async {
-        await #expect(throws: Internals.InvalidMethodError.self) {
+        await #expect(throws: InvalidMethodError.self) {
             _ = try await CURLTask(command, allowing: []).result()
         }
     }

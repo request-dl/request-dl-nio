@@ -16,6 +16,11 @@ struct ResumableUploadClient: RequestExecutingClient {
     let base: any RequestExecutingClient
     let setup: ResumableUploadSetup
 
+    /// The headers the caller marked `hiddenOnRedirect(_:)`, which the session keeps for the
+    /// redirects. The requests of an upload that the server sends to another origin are checked
+    /// against them as a redirect would be.
+    var redirectHiddenHeaders = Internals.RedirectHiddenHeaders()
+
     // MARK: - Internal methods
 
     func execute(
@@ -51,7 +56,8 @@ struct ResumableUploadClient: RequestExecutingClient {
             source: source,
             decompression: decompression,
             logger: logger,
-            control: transferControl
+            control: transferControl,
+            redirectHiddenHeaders: redirectHiddenHeaders
         )
 
         execution.start()

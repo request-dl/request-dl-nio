@@ -131,7 +131,13 @@ struct RawTask<Content: Property>: RequestTask {
         // An upload that asked to be resumable is sent by a client that does that on top of the
         // one picked for the executor, so every executor gets it the same way.
         let client: any RequestExecutingClient =
-            environment.resumableUploadSetup.map { ResumableUploadClient(base: resolvedClient, setup: $0) }
+            environment.resumableUploadSetup.map {
+                ResumableUploadClient(
+                    base: resolvedClient,
+                    setup: $0,
+                    redirectHiddenHeaders: resolved.session.configuration.redirectHiddenHeaders
+                )
+            }
             ?? resolvedClient
 
         warnIfConnectTimeoutIsIgnored(
@@ -363,6 +369,10 @@ struct RawTask<Content: Property>: RequestTask {
             throw ProxyAuthorizationError(error)
         } catch let error as Internals.RequestBodyPartUnreadableError {
             throw RequestBodyUnreadableError(error)
+        } catch let error as Internals.InvalidHeaderError {
+            throw InvalidHeaderError(error)
+        } catch let error as Internals.InvalidMethodError {
+            throw InvalidMethodError(error)
         }
     }
 

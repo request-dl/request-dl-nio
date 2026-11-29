@@ -15,6 +15,10 @@ import FoundationEssentials
 import struct Foundation.Data
 #endif
 
+#if canImport(Darwin)
+import struct Foundation.URLError
+#endif
+
 /// The execution of a resumable upload against a client that does what the test says, for what no
 /// server can be made to do: an executor that fails to start a request, a cancellation that lands
 /// at an exact point, a response body that breaks after its head.
@@ -879,6 +883,653 @@ struct ResumableUploadExecutionStubTests {
         #expect(body == Data("first".utf8) + whole[4..<10] + Data("last".utf8))
     }
 
+    // MARK: - A server that fails after it kept everything
+
+    /// The application answered the `PATCH` that completed the upload, after the server stored
+    /// every byte of it, with a `500` and a body of its own, and said the upload is complete. That is
+    /// what the caller is owed, as it was before a `5xx` on a `PATCH` was retried, and it is handed
+    /// over at once: the upload may be gone from the server by the time it is asked, and the draft
+    /// says not to resume after such an answer.
+    @Test
+    func anIETFFailureThatSaysTheUploadIsComplete_isTheResponseOfTheUploadWithoutAskingTheServer() async throws {
+        // Given: the server removed the upload once it was complete.
+        let methods = LockedValueBox<[String]>([])
+        let failure = Data(#"{"error":"validation failed"}"#.utf8)
+
+        let execution = try await Self.execution(
+            client: ScriptedClient { configuration in
+                methods.withLockedValue { $0.append(configuration.method ?? "") }
+
+                switch configuration.method {
+                case "PATCH":
+                    return await Self.sessionTask(
+                        head: Self.head(status: 500, headers: [("Upload-Complete", "?1")]),
+                        body: .pieces([failure])
+                    )
+                case "HEAD":
+                    return await Self.sessionTask(head: Self.head(status: 404))
+                default:
+                    return await Self.sessionTask(head: Self.head(status: 201, headers: [("Location", "/uploads/1")]))
+                }
+            }
+        )
+
+        // When
+        execution.start()
+        let (status, body) = try await Self.response(of: execution)
+
+        // Then: what the application said, and the server was not asked anything.
+        #expect(status == 500)
+        #expect(body == failure)
+        #expect(methods.withLockedValue { $0 } == ["PUT", "PATCH"])
+    }
+
+    /// The server says the upload is complete, so what it answered is the application's, whichever
+    /// the status: a `409` for a name that is taken, a `404` for a folder that is not there. Neither is
+    /// an offset that disagrees (which has to say `?0`) or an upload that is lost.
+    @Test(arguments: [409, 404, 410] as [UInt])
+    func anIETFAnswerThatSaysTheUploadIsComplete_isTheResponseWhateverItsStatus(_ status: UInt) async throws {
+        // Given: the upload is gone from the server once it is complete.
+        let methods = LockedValueBox<[String]>([])
+        let answer = Data(#"{"error":"conflict"}"#.utf8)
+
+        let execution = try await Self.execution(
+            client: ScriptedClient { configuration in
+                methods.withLockedValue { $0.append(configuration.method ?? "") }
+
+                switch configuration.method {
+                case "PATCH":
+                    return await Self.sessionTask(
+                        head: Self.head(status: status, headers: [("Upload-Complete", "?1")]),
+                        body: .pieces([answer])
+                    )
+                case "HEAD":
+                    return await Self.sessionTask(head: Self.head(status: 404))
+                default:
+                    return await Self.sessionTask(head: Self.head(status: 201, headers: [("Location", "/uploads/1")]))
+                }
+            }
+        )
+
+        // When
+        execution.start()
+        let (code, body) = try await Self.response(of: execution)
+
+        // Then: handed over at once, with the server asked nothing and nothing sent again.
+        #expect(code == status)
+        #expect(body == answer)
+        #expect(methods.withLockedValue { $0 } == ["PUT", "PATCH"])
+    }
+
+    /// An IETF failure that does not say the upload is complete may be anything in front of the
+    /// server: it is not handed over, and when the server then says it holds everything there is
+    /// no answer of the application to give.
+    @Test
+    func anIETFFailureThatDoesNotSayTheUploadIsComplete_isNotTheResponseOfTheUpload() async throws {
+        // Given
+        let execution = try await Self.execution(
+            client: ScriptedClient { configuration in
+                switch configuration.method {
+                case "PATCH":
+                    return await Self.sessionTask(
+                        head: Self.head(status: 504),
+                        body: .pieces([Data("<html>gateway timeout</html>".utf8)])
+                    )
+                case "HEAD":
+                    return await Self.sessionTask(head: Self.completeHead)
+                default:
+                    return await Self.sessionTask(head: Self.head(status: 201, headers: [("Location", "/uploads/1")]))
+                }
+            }
+        )
+
+        // When
+        execution.start()
+
+        // Then
+        await #expect(throws: UploadResumptionError(.completedWithoutResponse)) {
+            for try await _ in execution.response {}
+        }
+    }
+
+    /// A tus server failed after it stored everything (a hook that refuses the finished upload, say):
+    /// the answer is the server's, as `Tus-Resumable` says, so it is what the caller is owed.
+    @Test
+    func aTusFailureOfTheTusServer_whenItHoldsTheWholeBody_isTheResponseOfTheUpload() async throws {
+        // Given
+        let methods = LockedValueBox<[String]>([])
+        let failure = Data(#"{"error":"validation failed"}"#.utf8)
+
+        let execution = try await Self.execution(
+            dialect: TUSResumableUploadDialect(),
+            client: ScriptedClient { configuration in
+                methods.withLockedValue { $0.append(configuration.method ?? "") }
+
+                switch configuration.method {
+                case "PATCH":
+                    return await Self.sessionTask(
+                        head: Self.head(status: 500, headers: [("Tus-Resumable", "1.0.0")]),
+                        body: .pieces([failure])
+                    )
+                case "HEAD":
+                    return await Self.sessionTask(head: Self.completeHead)
+                default:
+                    return await Self.sessionTask(head: Self.head(status: 201, headers: [("Location", "/uploads/1")]))
+                }
+            }
+        )
+
+        // When
+        execution.start()
+        let (status, body) = try await Self.response(of: execution)
+
+        // Then
+        #expect(status == 500)
+        #expect(body == failure)
+        #expect(methods.withLockedValue { $0 } == ["POST", "PATCH", "HEAD"])
+    }
+
+    /// A load balancer timed out after the tus server stored the last byte. The page it answered is
+    /// not the server's, and the upload did succeed: the caller must not read a 504 and send it all
+    /// again.
+    @Test
+    func aTusFailureOfAGateway_whenTheServerHoldsTheWholeBody_endsWithWhatTheServerSays() async throws {
+        // Given
+        let execution = try await Self.execution(
+            dialect: TUSResumableUploadDialect(),
+            client: ScriptedClient { configuration in
+                switch configuration.method {
+                case "PATCH":
+                    return await Self.sessionTask(
+                        head: Self.head(status: 504),
+                        body: .pieces([Data("<html>gateway timeout</html>".utf8)])
+                    )
+                case "HEAD":
+                    return await Self.sessionTask(head: Self.completeHead)
+                default:
+                    return await Self.sessionTask(head: Self.head(status: 201, headers: [("Location", "/uploads/1")]))
+                }
+            }
+        )
+
+        // When
+        execution.start()
+        let (status, body) = try await Self.response(of: execution)
+
+        // Then
+        #expect(status == 204)
+        #expect(body.isEmpty)
+    }
+
+    /// The same, for the answer that tus does keep: the `PATCH` was failed by the tus server, which
+    /// then says it holds only part of the body, so what it answered was not the end of the upload.
+    @Test
+    func aTusFailureOfTheTusServer_whenItHoldsPartOfTheBody_isSentAgainAndNotHandedOver() async throws {
+        // Given
+        let patches = LockedValueBox(0)
+
+        let execution = try await Self.execution(
+            dialect: TUSResumableUploadDialect(),
+            client: ScriptedClient { configuration in
+                switch configuration.method {
+                case "PATCH":
+                    let count = patches.withLockedValue { value -> Int in
+                        value += 1
+                        return value
+                    }
+
+                    guard count > 1 else {
+                        return await Self.sessionTask(
+                            head: Self.head(status: 503, headers: [("Tus-Resumable", "1.0.0")]),
+                            body: .pieces([Data("try later".utf8)])
+                        )
+                    }
+
+                    return await Self.sessionTask(
+                        head: Self.head(status: 204, headers: [("Upload-Offset", "1000")])
+                    )
+                case "HEAD":
+                    return await Self.sessionTask(
+                        head: Self.head(status: 200, headers: [("Upload-Offset", "0"), ("Upload-Length", "1000")])
+                    )
+                default:
+                    return await Self.sessionTask(head: Self.head(status: 201, headers: [("Location", "/uploads/1")]))
+                }
+            }
+        )
+
+        // When
+        execution.start()
+        let (status, body) = try await Self.response(of: execution)
+
+        // Then
+        #expect(status == 204)
+        #expect(body.isEmpty)
+        #expect(patches.withLockedValue { $0 } == 2)
+    }
+
+    #if canImport(Darwin)
+    /// What was kept from an attempt does not outlive it. The first attempt is failed by the tus
+    /// server and the server holds part of the body; the second loses its connection and the server
+    /// then holds all of it. The answer of the first is not the answer to the request that completed
+    /// the upload, so it is not what the caller gets: the answer to the offset query is.
+    @Test
+    func aKeptTusFailure_doesNotOutliveTheAttemptItAnswered() async throws {
+        // Given
+        let patches = LockedValueBox(0)
+        let heads = LockedValueBox(0)
+
+        let execution = try await Self.execution(
+            dialect: TUSResumableUploadDialect(),
+            client: ScriptedClient { configuration in
+                switch configuration.method {
+                case "PATCH":
+                    let count = patches.withLockedValue { value -> Int in
+                        value += 1
+                        return value
+                    }
+
+                    guard count > 1 else {
+                        return await Self.sessionTask(
+                            head: Self.head(status: 503, headers: [("Tus-Resumable", "1.0.0")]),
+                            body: .pieces([Data("stale".utf8)])
+                        )
+                    }
+
+                    throw URLError(.networkConnectionLost)
+                case "HEAD":
+                    let count = heads.withLockedValue { value -> Int in
+                        value += 1
+                        return value
+                    }
+
+                    let offset = count == 1 ? "500" : "1000"
+
+                    return await Self.sessionTask(
+                        head: Self.head(status: 200, headers: [("Upload-Offset", offset), ("Upload-Length", "1000")])
+                    )
+                default:
+                    return await Self.sessionTask(head: Self.head(status: 201, headers: [("Location", "/uploads/1")]))
+                }
+            }
+        )
+
+        // When
+        execution.start()
+        let (status, body) = try await Self.response(of: execution)
+
+        // Then
+        #expect(status == 200)
+        #expect(body.isEmpty)
+    }
+    #endif
+
+    @Test
+    func aFailedPatchOfAnUploadTheServerHoldsPartOf_isSentAgainAndTheFailureIsNotHandedOver() async throws {
+        // Given: the first `PATCH` fails, and the server says it holds nothing.
+        let patches = LockedValueBox(0)
+
+        let execution = try await Self.execution(
+            client: ScriptedClient { configuration in
+                switch configuration.method {
+                case "PATCH":
+                    let count = patches.withLockedValue { value -> Int in
+                        value += 1
+                        return value
+                    }
+
+                    guard count > 1 else {
+                        return await Self.sessionTask(
+                            head: Self.head(status: 503),
+                            body: .pieces([Data("try later".utf8)])
+                        )
+                    }
+
+                    return await Self.sessionTask(head: Self.head(status: 200), body: .pieces([Data("done".utf8)]))
+                case "HEAD":
+                    return await Self.sessionTask(
+                        head: Self.head(
+                            status: 204,
+                            headers: [("Upload-Offset", "0"), ("Upload-Length", "1000"), ("Upload-Complete", "?0")]
+                        )
+                    )
+                default:
+                    return await Self.sessionTask(head: Self.head(status: 201, headers: [("Location", "/uploads/1")]))
+                }
+            }
+        )
+
+        // When
+        execution.start()
+        let (status, body) = try await Self.response(of: execution)
+
+        // Then
+        #expect(status == 200)
+        #expect(body == Data("done".utf8))
+        #expect(patches.withLockedValue { $0 } == 2)
+    }
+
+    /// A body that is longer than what is kept is not the sort of thing an application answers with,
+    /// and the upload ends as it does when the answer is lost.
+    @Test
+    func aTusFailureWithABodyTooLongToKeep_endsWithWhatTheServerSays() async throws {
+        // Given
+        let execution = try await Self.execution(
+            dialect: TUSResumableUploadDialect(),
+            client: ScriptedClient { configuration in
+                switch configuration.method {
+                case "PATCH":
+                    return await Self.sessionTask(
+                        head: Self.head(status: 500, headers: [("Tus-Resumable", "1.0.0")]),
+                        body: .pieces([Data(repeating: 1, count: 2_000_000)])
+                    )
+                case "HEAD":
+                    return await Self.sessionTask(head: Self.completeHead)
+                default:
+                    return await Self.sessionTask(head: Self.head(status: 201, headers: [("Location", "/uploads/1")]))
+                }
+            }
+        )
+
+        // When
+        execution.start()
+        let (status, body) = try await Self.response(of: execution)
+
+        // Then: the answer that was not kept is not given, the server's own answer is.
+        #expect(status == 204)
+        #expect(body.isEmpty)
+    }
+
+    @Test
+    func aTusFailureWhoseBodyBreaks_endsWithWhatTheServerSays() async throws {
+        // Given
+        let execution = try await Self.execution(
+            dialect: TUSResumableUploadDialect(),
+            client: ScriptedClient { configuration in
+                switch configuration.method {
+                case "PATCH":
+                    return await Self.sessionTask(
+                        head: Self.head(status: 500, headers: [("Tus-Resumable", "1.0.0")]),
+                        body: .failure(StubError())
+                    )
+                case "HEAD":
+                    return await Self.sessionTask(head: Self.completeHead)
+                default:
+                    return await Self.sessionTask(head: Self.head(status: 201, headers: [("Location", "/uploads/1")]))
+                }
+            }
+        )
+
+        // When
+        execution.start()
+        let (status, body) = try await Self.response(of: execution)
+
+        // Then: the body that broke is a reason not to keep it, and not one to fail.
+        #expect(status == 204)
+        #expect(body.isEmpty)
+    }
+
+    // MARK: - A server that holds every byte and has not been told it is the last
+
+    /// IETF: every byte stored is not the upload complete. The `PATCH` that says it is the last has
+    /// to be sent, with nothing to carry, and its answer is the response of the upload.
+    @Test
+    func anIETFUploadHeldWholeButNotComplete_isCompletedWithAnEmptyPatch() async throws {
+        // Given
+        let patches = LockedValueBox<[(offset: String?, complete: String?)]>([])
+
+        let execution = try await Self.execution(
+            client: ScriptedClient { configuration in
+                switch configuration.method {
+                case "PATCH":
+                    let count = patches.withLockedValue { value -> Int in
+                        value.append(
+                            (
+                                configuration.headers.first(name: "Upload-Offset"),
+                                configuration.headers.first(name: "Upload-Complete")
+                            )
+                        )
+
+                        return value.count
+                    }
+
+                    return await Self.sessionTask(head: Self.head(status: count == 1 ? 503 : 200))
+                case "HEAD":
+                    return await Self.sessionTask(
+                        head: Self.head(
+                            status: 204,
+                            headers: [("Upload-Offset", "1000"), ("Upload-Length", "1000"), ("Upload-Complete", "?0")]
+                        )
+                    )
+                default:
+                    return await Self.sessionTask(head: Self.head(status: 201, headers: [("Location", "/uploads/1")]))
+                }
+            }
+        )
+
+        // When
+        execution.start()
+        let (status, _) = try await Self.response(of: execution)
+
+        // Then
+        #expect(status == 200)
+
+        let sent = patches.withLockedValue { $0 }
+        #expect(sent.map(\.offset) == ["0", "1000"])
+        #expect(sent.map(\.complete) == ["?1", "?1"])
+    }
+
+    // MARK: - A tus answer that is not one
+
+    /// A gateway answers the `PATCH` in the place of the server, with a `200` and no offset. What
+    /// the server holds is asked, and the upload goes on from there.
+    @Test
+    func aTusSuccessWithoutAnOffset_isNotTakenForTheEndOfTheUpload() async throws {
+        // Given
+        let patches = LockedValueBox(0)
+
+        let execution = try await Self.execution(
+            dialect: TUSResumableUploadDialect(),
+            client: ScriptedClient { configuration in
+                switch configuration.method {
+                case "PATCH":
+                    let count = patches.withLockedValue { value -> Int in
+                        value += 1
+                        return value
+                    }
+
+                    guard count > 1 else {
+                        return await Self.sessionTask(
+                            head: Self.head(status: 200),
+                            body: .pieces([Data("<html>login</html>".utf8)])
+                        )
+                    }
+
+                    return await Self.sessionTask(
+                        head: Self.head(status: 204, headers: [("Upload-Offset", "1000")])
+                    )
+                case "HEAD":
+                    return await Self.sessionTask(
+                        head: Self.head(status: 200, headers: [("Upload-Offset", "0"), ("Upload-Length", "1000")])
+                    )
+                default:
+                    return await Self.sessionTask(head: Self.head(status: 201, headers: [("Location", "/uploads/1")]))
+                }
+            }
+        )
+
+        // When
+        execution.start()
+        let (status, body) = try await Self.response(of: execution)
+
+        // Then: the answer that is handed over is the one of the server.
+        #expect(status == 204)
+        #expect(body.isEmpty)
+        #expect(patches.withLockedValue { $0 } == 2)
+    }
+
+    /// The server did get all of it, though what answered did not say so: the answer to the offset
+    /// query is tus's own, and is what is handed over, not the page of the gateway.
+    @Test
+    func aTusSuccessWithoutAnOffset_whenTheServerHoldsEverything_endsWithWhatTheServerSays() async throws {
+        // Given
+        let execution = try await Self.execution(
+            dialect: TUSResumableUploadDialect(),
+            client: ScriptedClient { configuration in
+                switch configuration.method {
+                case "PATCH":
+                    return await Self.sessionTask(
+                        head: Self.head(status: 200),
+                        body: .pieces([Data("<html>login</html>".utf8)])
+                    )
+                case "HEAD":
+                    return await Self.sessionTask(
+                        head: Self.head(status: 200, headers: [("Upload-Offset", "1000"), ("Upload-Length", "1000")])
+                    )
+                default:
+                    return await Self.sessionTask(head: Self.head(status: 201, headers: [("Location", "/uploads/1")]))
+                }
+            }
+        )
+
+        // When
+        execution.start()
+        let (status, body) = try await Self.response(of: execution)
+
+        // Then
+        #expect(status == 200)
+        #expect(body.isEmpty)
+    }
+
+    @Test
+    func aTusServerThatKeepsAnsweringSuccessWithoutAnOffset_failsWithTheOffsetItNeverGave() async throws {
+        // Given
+        let execution = try await Self.execution(
+            dialect: TUSResumableUploadDialect(),
+            client: ScriptedClient { configuration in
+                switch configuration.method {
+                case "PATCH":
+                    return await Self.sessionTask(head: Self.head(status: 200))
+                case "HEAD":
+                    return await Self.sessionTask(
+                        head: Self.head(status: 200, headers: [("Upload-Offset", "0"), ("Upload-Length", "1000")])
+                    )
+                default:
+                    return await Self.sessionTask(head: Self.head(status: 201, headers: [("Location", "/uploads/1")]))
+                }
+            }
+        )
+
+        // When
+        execution.start()
+
+        // Then
+        await #expect(throws: UploadResumptionError(.offsetRejected(status: 200))) {
+            for try await _ in execution.response {}
+        }
+    }
+
+    // MARK: - Headers the caller marked not to follow a redirect
+
+    @Test(arguments: [false, true], [false, true])
+    func anUploadTheServerPutsOnAnotherOrigin_leavesBehindWhatTheCallerMarkedNotToFollowARedirect(
+        _ forwards: Bool,
+        _ anyRedirect: Bool
+    ) async throws {
+        // Given: a key that must not follow the server to another origin, whichever the scope.
+        var hidden = Internals.RedirectHiddenHeaders()
+        hidden.insert(name: "X-Api-Key", onAnyRedirect: anyRedirect)
+
+        let sent = LockedValueBox<[String: [String: String]]>([:])
+        let patches = LockedValueBox(0)
+
+        let execution = try await Self.execution(
+            forwardsCredentialsToOtherOrigins: forwards,
+            headers: [("X-Api-Key", "secret"), ("X-Plain", "kept")],
+            redirectHiddenHeaders: hidden,
+            client: ScriptedClient { configuration in
+                let method = configuration.method ?? ""
+
+                sent.withLockedValue {
+                    $0[method, default: [:]]["key"] = configuration.headers.first(name: "X-Api-Key") ?? "absent"
+                    $0[method, default: [:]]["plain"] = configuration.headers.first(name: "X-Plain") ?? "absent"
+                    $0[method, default: [:]]["authorization"] =
+                        configuration.headers.first(name: "Authorization") ?? "absent"
+                }
+
+                switch method {
+                case "PATCH":
+                    let count = patches.withLockedValue { value -> Int in
+                        value += 1
+                        return value
+                    }
+
+                    return await Self.sessionTask(head: Self.head(status: count == 1 ? 503 : 200))
+                case "HEAD":
+                    return await Self.sessionTask(
+                        head: Self.head(status: 204, headers: [("Upload-Offset", "0"), ("Upload-Length", "1000")])
+                    )
+                default:
+                    return await Self.sessionTask(
+                        head: Self.head(status: 201, headers: [("Location", "https://uploads.example.net/u/1")])
+                    )
+                }
+            }
+        )
+
+        // When
+        execution.start()
+        _ = try await Self.response(of: execution)
+
+        // Then: the creation went to the origin the caller named, so it has the key. Nothing that
+        // went to the other one does, though the credentials do when the caller asked.
+        let requests = sent.withLockedValue { $0 }
+
+        #expect(requests["PUT"]?["key"] == "secret")
+
+        for method in ["HEAD", "PATCH"] {
+            #expect(requests[method]?["key"] == "absent")
+            #expect(requests[method]?["plain"] == "kept")
+            #expect(requests[method]?["authorization"] == (forwards ? "Bearer token" : "absent"))
+        }
+    }
+
+    @Test
+    func anUploadOnTheOriginOfTheRequest_keepsWhatTheCallerMarkedNotToFollowARedirect() async throws {
+        // Given: the upload is on the same origin, which is not a redirect to another one.
+        var hidden = Internals.RedirectHiddenHeaders()
+        hidden.insert(name: "X-Api-Key", onAnyRedirect: false)
+        hidden.insert(name: "X-Other-Key", onAnyRedirect: true)
+
+        let sent = LockedValueBox<[String?]>([])
+
+        let execution = try await Self.execution(
+            headers: [("X-Api-Key", "secret"), ("X-Other-Key", "secret")],
+            redirectHiddenHeaders: hidden,
+            client: ScriptedClient { configuration in
+                if configuration.method == "PATCH" {
+                    sent.withLockedValue {
+                        $0 = [
+                            configuration.headers.first(name: "X-Api-Key"),
+                            configuration.headers.first(name: "X-Other-Key"),
+                        ]
+                    }
+
+                    return await Self.sessionTask(head: Self.head(status: 200))
+                }
+
+                return await Self.sessionTask(head: Self.head(status: 201, headers: [("Location", "/uploads/1")]))
+            }
+        )
+
+        // When
+        execution.start()
+        _ = try await Self.response(of: execution)
+
+        // Then
+        #expect(sent.withLockedValue { $0 } == ["secret", "secret"])
+    }
+
     // MARK: - The client
 
     @Test
@@ -1015,6 +1666,36 @@ struct ResumableUploadExecutionStubTests {
         )
     }
 
+    /// What a server that holds the whole upload and has finished with it says when asked.
+    private static var completeHead: Internals.ResponseHead {
+        head(
+            status: 204,
+            headers: [("Upload-Offset", "1000"), ("Upload-Length", "1000"), ("Upload-Complete", "?1")]
+        )
+    }
+
+    /// The head and the whole body of the response of an execution.
+    private static func response(of execution: ResumableUploadExecution) async throws -> (status: UInt, body: Data) {
+        var iterator = execution.response.makeAsyncIterator()
+        var step = try await iterator.next()
+
+        while case .upload = step {
+            step = try await iterator.next()
+        }
+
+        guard case .download(let download) = step else {
+            throw StubError()
+        }
+
+        var body = Data()
+
+        for try await piece in download.bytes {
+            body.append(piece)
+        }
+
+        return (download.head.status.code, body)
+    }
+
     private enum Body {
         case success(Data)
         case failure(Error)
@@ -1080,6 +1761,8 @@ struct ResumableUploadExecutionStubTests {
         forwardsCredentialsToOtherOrigins: Bool = false,
         delay: UInt64 = 1_000_000,
         sleep: (@Sendable (UInt64) async throws -> Void)? = nil,
+        headers: [(String, String)] = [],
+        redirectHiddenHeaders: Internals.RedirectHiddenHeaders = .init(),
         client: ScriptedClient
     ) async throws -> ResumableUploadExecution {
         var request = RequestConfiguration()
@@ -1087,6 +1770,10 @@ struct ResumableUploadExecutionStubTests {
         request.pathComponents = ["files"]
         request.method = "PUT"
         request.headers.set(name: "Authorization", value: "Bearer token")
+
+        for (name, value) in headers {
+            request.headers.set(name: name, value: value)
+        }
 
         let source = try await ResumableUploadSource(
             RequestBody(buffers: [Internals.DataBuffer(Data(repeating: 1, count: 1_000))])
@@ -1105,7 +1792,8 @@ struct ResumableUploadExecutionStubTests {
             source: source,
             decompression: .disabled,
             logger: nil,
-            control: nil
+            control: nil,
+            redirectHiddenHeaders: redirectHiddenHeaders
         )
     }
 }

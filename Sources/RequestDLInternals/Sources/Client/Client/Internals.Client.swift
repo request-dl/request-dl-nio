@@ -283,12 +283,16 @@ extension Internals {
                 withExtendedLifetime(self) {}
             }
 
+            // Held by the closure below, which is all that refers to it: if that closure is dropped
+            // without being run (see `UnsafeTask`), the slot goes back with it.
+            let permit = ThrottlePermit(release)
+
             return UnsafeTask(task) {
                 // No lock and no task hop. Completing an operation is a counter decrement now,
                 // so wrapping it in `AsyncLock` only bought a suspension on a path that can be
                 // reached from an event loop.
                 operation.complete()
-                release()
+                permit.give()
             }
         }
 

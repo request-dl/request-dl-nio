@@ -33,7 +33,12 @@ import struct Foundation.Data
 ///    for one that kept answering the query but moving nothing.
 /// 4. Hands the response to the `PATCH` that completes the upload to the caller, as the response
 ///    of the request they wrote, and nothing else: not what answered the creation, an offset
-///    query, or a `PATCH` that had to be sent again.
+///    query, or a `PATCH` that had to be sent again. An answer that says the upload is complete
+///    (IETF, `Upload-Complete: ?1`) is that response at once, whatever its status. A `PATCH`
+///    answered "not now" by the tus server that holds the upload (`Tus-Resumable`) is kept, up to
+///    `retainedBodyLimit` bytes, while the server is asked what it holds, and is that response if
+///    the server says it holds the whole body. Any other answer of that kind is not what the
+///    server said, and what the server says about the upload takes its place.
 ///
 /// The one exception is a creation that is answered with something that is not a success: that
 /// response is the response of the upload, since it is what the server has to say about the
@@ -57,6 +62,26 @@ final class ResumableUploadExecution: @unchecked Sendable {
         let relay: ResumableUploadExchangeRelay?
 
         /// Not the response of the upload: nobody wants what is left of it.
+        func discard() {
+            relay?.discard()
+            seed()
+        }
+    }
+
+    /// The answer of the server to a `PATCH` it said "not now" to, kept whole in memory while the
+    /// server is asked what it holds, because that answer is what the caller is owed when the
+    /// server says it holds all of it.
+    ///
+    /// Read to its end before anything else is sent, and not left unread: an exchange that nobody
+    /// reads holds the slot it was given (`maximumConcurrentConnections`), and the offset query
+    /// that follows would wait for it for ever.
+    private struct RetainedAnswer {
+        let head: Internals.ResponseHead
+        let body: [Data]
+        let seed: Internals.TaskSeed
+        let relay: ResumableUploadExchangeRelay?
+
+        /// Not the response of the upload after all: the server did not have all of it.
         func discard() {
             relay?.discard()
             seed()
@@ -93,6 +118,13 @@ final class ResumableUploadExecution: @unchecked Sendable {
         )
     }
 
+    // MARK: - Private static properties
+
+    /// The most of the body of a failed `PATCH` that is kept to be handed over later. A body that
+    /// is longer is not the sort of thing an application answers an upload with, and the upload
+    /// then ends as it would have had the answer been lost.
+    private static let retainedBodyLimit = 1_048_576
+
     // MARK: - Private properties
 
     private let client: any RequestExecutingClient
@@ -128,12 +160,15 @@ final class ResumableUploadExecution: @unchecked Sendable {
         source: ResumableUploadSource,
         decompression: Internals.Decompression,
         logger: Internals.TaskLogger?,
-        control: Internals.TransferControl?
+        control: Internals.TransferControl?,
+        redirectHiddenHeaders: Internals.RedirectHiddenHeaders = .init()
     ) async {
         self.client = client
         self.setup = setup
         var request = request
         request.forwardsCredentialsToOtherOrigins = setup.forwardsCredentialsToOtherOrigins
+        request.headersHiddenAtOtherOrigins =
+            redirectHiddenHeaders.otherOrigins.union(redirectHiddenHeaders.anyRedirect)
 
         self.request = request
         self.source = source
@@ -262,6 +297,11 @@ final class ResumableUploadExecution: @unchecked Sendable {
         // 2. Its body is sent, and sent again from wherever the server says it is.
         var budget = Budget()
 
+        // What the server answered the last `PATCH` with when it said "not now": handed over if the
+        // server turns out to hold the whole body, thrown away if it does not.
+        var answered: RetainedAnswer?
+        defer { answered?.discard() }
+
         while true {
             try checkNotCancelled()
             await control?.waitUntilResumed()
@@ -324,10 +364,22 @@ final class ResumableUploadExecution: @unchecked Sendable {
                     continue
 
                 case .transient:
-                    // Not what the caller is owed: the server failed, it did not answer. What it
-                    // holds is asked for, as after a lost connection, since a `PATCH` it failed
-                    // may have kept some of the body or none.
-                    sent.discard()
+                    // Not what the caller is owed yet: what the server holds is asked for, as
+                    // after a lost connection, since a `PATCH` it failed may have kept some of the
+                    // body or none. If it kept all of it, though, this was the answer to the
+                    // request that completed the upload, and it is the caller's: so it is kept.
+                    //
+                    // Only an answer of the server that holds the upload, and not a success that did
+                    // not say what it holds or a page of a gateway: those are not what the server
+                    // said, and what the offset query says takes their place.
+                    let answer = ResponseHead(sent.head)
+
+                    if !(200..<300).contains(answer.status.code), setup.dialect.isFromUploadServer(answer) {
+                        answered = try await retain(sent)
+                    } else {
+                        sent.discard()
+                    }
+
                     throw ResumableUploadTransientResponse(status: UInt(sent.head.status.code))
 
                 case .gone:
@@ -344,9 +396,18 @@ final class ResumableUploadExecution: @unchecked Sendable {
 
             // 3. The attempt failed, in a way that another one may not.
             if let completed = try await recover(resource, after: failure, budget: &budget) {
-                try await forwardCompletion(completed)
+                if let answer = answered {
+                    answered = nil
+                    try await forward(answer)
+                } else {
+                    try await forwardCompletion(completed)
+                }
+
                 return
             }
+
+            answered?.discard()
+            answered = nil
         }
     }
 
@@ -377,7 +438,7 @@ final class ResumableUploadExecution: @unchecked Sendable {
                 let (report, head) = try await queryOffset(resource)
                 try advance(&budget, to: report.offset, countsAsAttempt: true)
 
-                if report.isComplete || report.offset >= source.length {
+                if setup.dialect.isComplete(report, bodyLength: source.length) {
                     return head
                 }
 
@@ -541,31 +602,87 @@ final class ResumableUploadExecution: @unchecked Sendable {
 
     /// The exchange is the response of the upload: what it says, and its body, are handed over.
     private func forward(_ exchange: Exchange) async throws {
-        // Past this point the upload is whole on the server, if it was ever created.
-        lock.withLock { _isComplete = true }
-        exchange.relay?.decide(final: exchange.head)
-
-        upload.close()
-        head.append(.success(exchange.head))
-        head.close()
+        begin(head: exchange.head, relay: exchange.relay)
 
         do {
             for try await data in exchange.bytes {
-                await window.waitUntilWritable()
-
-                // Opened by a cancellation as much as by a reader that made room: only the first
-                // goes on.
-                try checkNotCancelled()
-
-                // A value that is already in memory: `Internals.DataBuffer` would put each chunk
-                // behind a lock and a handle, for nothing that is read from it.
-                download.append(Internals.Chunk(data))
+                try await deliver(data)
             }
         } catch {
             exchange.seed()
             throw error
         }
 
+        try end()
+    }
+
+    /// The answer to a `PATCH` that was kept is the response of the upload: the server holds the
+    /// whole body, and what it answered the request that completed it is all there is to hand over.
+    private func forward(_ answer: RetainedAnswer) async throws {
+        begin(head: answer.head, relay: answer.relay)
+
+        for data in answer.body {
+            try await deliver(data)
+        }
+
+        try end()
+    }
+
+    /// Reads the answer of the server to a `PATCH` it said "not now" to, to its end, and keeps it.
+    ///
+    /// - Returns: `nil` when the answer cannot be kept: it is longer than `retainedBodyLimit`, or
+    ///   it broke before its end. The server is then asked what it holds, and the upload ends as it
+    ///   would have if the answer had been lost.
+    private func retain(_ sent: Exchange) async throws -> RetainedAnswer? {
+        var body: [Data] = []
+        var size = 0
+
+        do {
+            for try await data in sent.bytes {
+                size += data.count
+
+                guard size <= Self.retainedBodyLimit else {
+                    sent.discard()
+                    return nil
+                }
+
+                body.append(data)
+            }
+        } catch {
+            sent.discard()
+
+            // A cancellation is the end of the upload; anything else is a body that broke, which
+            // is a reason not to keep it and not one to stop.
+            try checkNotCancelled()
+            return nil
+        }
+
+        return RetainedAnswer(head: sent.head, body: body, seed: sent.seed, relay: sent.relay)
+    }
+
+    private func begin(head responseHead: Internals.ResponseHead, relay: ResumableUploadExchangeRelay?) {
+        // Past this point the upload is whole on the server, if it was ever created.
+        lock.withLock { _isComplete = true }
+        relay?.decide(final: responseHead)
+
+        upload.close()
+        head.append(.success(responseHead))
+        head.close()
+    }
+
+    private func deliver(_ data: Data) async throws {
+        await window.waitUntilWritable()
+
+        // Opened by a cancellation as much as by a reader that made room: only the first
+        // goes on.
+        try checkNotCancelled()
+
+        // A value that is already in memory: `Internals.DataBuffer` would put each chunk
+        // behind a lock and a handle, for nothing that is read from it.
+        download.append(Internals.Chunk(data))
+    }
+
+    private func end() throws {
         // An exchange that was cancelled may simply end: that is not a body that is whole.
         try checkNotCancelled()
 
@@ -673,6 +790,11 @@ final class ResumableUploadExecution: @unchecked Sendable {
     private static func surfaced(_ failure: Error) -> Error {
         guard let response = failure as? ResumableUploadTransientResponse else {
             return failure
+        }
+
+        // A success that never said what the server holds is the server refusing to say.
+        if (200..<300).contains(response.status) {
+            return UploadResumptionError(.offsetRejected(status: response.status))
         }
 
         return UploadResumptionError(.serverUnavailable(status: response.status))

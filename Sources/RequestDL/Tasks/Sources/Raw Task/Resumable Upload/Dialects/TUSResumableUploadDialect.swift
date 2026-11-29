@@ -132,8 +132,11 @@ struct TUSResumableUploadDialect: ResumableUploadDialect {
         case 403, 404, 410:
             return .gone
         case 200..<300:
+            // A success that does not say what the server holds is not an answer of a tus server
+            // (the protocol requires the offset in it): a proxy or a gateway that answered in its
+            // place, say. What the server holds is asked for, which is what tus clients do.
             guard let held = head.headers.integer(for: "Upload-Offset") else {
-                return .other
+                return .transient
             }
 
             // Not the whole body: more is to be sent. An offset past it is `.partial` as well, so
@@ -149,6 +152,11 @@ struct TUSResumableUploadDialect: ResumableUploadDialect {
         default:
             return .other
         }
+    }
+
+    func isFromUploadServer(_ head: ResponseHead) -> Bool {
+        // A tus server puts `Tus-Resumable` on every response. A page of a gateway does not.
+        head.headers.first(name: "Tus-Resumable") != nil
     }
 
     func completionResponse(from head: ResponseHead) -> ResponseHead? {

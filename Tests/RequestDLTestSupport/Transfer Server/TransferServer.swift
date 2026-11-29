@@ -241,6 +241,14 @@ package final class TransferServer: @unchecked Sendable {
         set { lock.withLock { _answersCreationWithRelativeLocation = newValue } }
     }
 
+    /// The origin (`http://localhost:1234`, say) that the requests that create an upload answer is
+    /// the one of the upload, as the start of an absolute `Location`. The upload is still served by
+    /// this server: another name for it makes it another origin for the client.
+    package var answersCreationWithLocationAtOrigin: String? {
+        get { lock.withLock { _answersCreationWithLocationAtOrigin } }
+        set { lock.withLock { _answersCreationWithLocationAtOrigin = newValue } }
+    }
+
     /// Per `HEAD` of an upload, the status to answer with in place of the one that says where the
     /// upload stands (consumed in order; once empty the server answers properly again).
     package var headStatuses: [Int] {
@@ -373,6 +381,7 @@ package final class TransferServer: @unchecked Sendable {
     private var _omitsLocationOnCreation = false
     private var _creationRedirects: [String] = []
     private var _answersCreationWithRelativeLocation = false
+    private var _answersCreationWithLocationAtOrigin: String?
     private var _dropsFinalResponse = false
     private var _headStatuses: [Int] = []
     private var _patchStatuses: [Int] = []
@@ -838,6 +847,7 @@ package final class TransferServer: @unchecked Sendable {
         }
 
         let isRelative = lock.withLock { _answersCreationWithRelativeLocation }
+        let locationOrigin = lock.withLock { _answersCreationWithLocationAtOrigin }
 
         if head.path.hasPrefix("/uploads/") || (isRelative && head.path.contains("/uploads/")) {
             return serveHeldUpload(head, dialect: dialect, io: &io)
@@ -895,7 +905,7 @@ package final class TransferServer: @unchecked Sendable {
         var headers: [(String, String)] = [("Content-Length", "0")]
 
         if (200..<300).contains(status), !omitsLocation {
-            headers.append(("Location", isRelative ? "uploads/\(id)" : "/uploads/\(id)"))
+            headers.append(("Location", (locationOrigin ?? "") + (isRelative ? "uploads/\(id)" : "/uploads/\(id)")))
         }
 
         if dialect == .tus {

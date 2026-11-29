@@ -108,6 +108,23 @@ struct TUSResumableUploadDialectTests {
         #expect(try !dialect.report(from: Fixtures.head(200, [("Upload-Offset", "9")])).isComplete)
     }
 
+    /// tus has nothing to say beyond the offset, so holding the whole body is being complete, with
+    /// or without the server saying how long it takes the upload to be.
+    @Test
+    func isComplete_isTheServerHoldingTheWholeBody() throws {
+        let held = try dialect.report(from: Fixtures.head(200, [("Upload-Offset", "10")]))
+        let partly = try dialect.report(from: Fixtures.head(200, [("Upload-Offset", "9")]))
+
+        #expect(dialect.isComplete(held, bodyLength: 10))
+        #expect(!dialect.isComplete(partly, bodyLength: 10))
+    }
+
+    @Test
+    func isFromUploadServer_isWhatCarriesTusResumable() {
+        #expect(dialect.isFromUploadServer(Fixtures.head(500, [("Tus-Resumable", "1.0.0")])))
+        #expect(!dialect.isFromUploadServer(Fixtures.head(504)))
+    }
+
     @Test
     func outcome_isFinishedWhenTheServerHoldsTheWholeBody() {
         // Given
@@ -135,8 +152,14 @@ struct TUSResumableUploadDialectTests {
     }
 
     @Test
-    func outcome_whenTheServerDoesNotSayWhatItHolds_isOther() {
-        #expect(dialect.outcome(of: Fixtures.head(204), offset: 40, length: 100) == .other)
+    func outcome_whenASuccessDoesNotSayWhatTheServerHolds_isNotWhatTheServerHolds() {
+        // tus requires the offset in the answer, so what answered was not a tus server: it is asked.
+        for status: UInt in [200, 204] {
+            #expect(dialect.outcome(of: Fixtures.head(status), offset: 40, length: 100) == .transient)
+        }
+
+        let unreadable = Fixtures.head(204, [("Upload-Offset", "10;x")])
+        #expect(dialect.outcome(of: unreadable, offset: 40, length: 100) == .transient)
     }
 
     @Test

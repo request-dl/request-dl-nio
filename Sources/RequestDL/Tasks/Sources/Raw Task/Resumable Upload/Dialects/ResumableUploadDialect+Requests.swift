@@ -52,6 +52,9 @@ extension RequestConfiguration {
     /// When `url` is not on the origin of this request, which only happens when the server chose
     /// it, the headers that identify the caller stay behind too, unless the caller asked for them
     /// to be forwarded (`Host` stays behind regardless, see ``headersNeverSentToAnotherOrigin``).
+    /// So do the headers the caller marked `hiddenOnRedirect(_:)`, which the caller asked for
+    /// never to follow the server to another origin: forwarding the credentials does not undo
+    /// that. A request to the origin of this one is not a redirect, so those are kept there.
     ///
     /// `url` is kept exactly as it is, to the last character: a server that answers with
     /// `/files/abc/` has a resource at that URL, and not at `/files/abc`.
@@ -74,9 +77,9 @@ extension RequestConfiguration {
         if Self.isSameOrigin(self.url, url) {
             leftBehind = []
         } else if forwardsCredentialsToOtherOrigins {
-            leftBehind = Self.headersNeverSentToAnotherOrigin
+            leftBehind = Self.headersNeverSentToAnotherOrigin.union(headersHiddenAtOtherOrigins)
         } else {
-            leftBehind = Self.headersLeftBehindAtAnotherOrigin
+            leftBehind = Self.headersLeftBehindAtAnotherOrigin.union(headersHiddenAtOtherOrigins)
         }
 
         for name in headers.names {
@@ -182,10 +185,18 @@ extension HTTPHeaders {
         return number >= .zero ? number : nil
     }
 
-    /// The boolean in the header `name`, as an HTTP structured field carries it (`?1`, `?0`);
-    /// `nil` when it is absent or is anything else.
+    /// The boolean in the header `name`, as an HTTP structured field carries it (`?1`, `?0`, with
+    /// or without parameters, which an item may have and this does not read); `nil` when it is
+    /// absent or is anything else. A header that is repeated is not an item once its lines are
+    /// combined, and a field that is not a valid one is ignored (RFC 8941, section 4.2): `nil` too.
     func boolean(for name: String) -> Bool? {
-        switch first(name: name)?.trimming(where: \.isWhitespace) {
+        guard let lines = self[name], lines.count == 1 else {
+            return nil
+        }
+
+        let item = String(lines[0].split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false)[0])
+
+        switch item.trimming(where: \.isWhitespace) {
         case "?1":
             return true
         case "?0":

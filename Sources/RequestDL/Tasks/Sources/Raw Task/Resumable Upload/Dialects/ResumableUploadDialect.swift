@@ -44,7 +44,8 @@ public enum UploadAppendOutcome: Sendable, Hashable {
 
     /// The server says "not now" (a `408`, `425`, `429` or a `5xx`) instead of saying what it holds,
     /// so the request has to be sent again, from where the server says it is once it is asked.
-    /// What the server kept of the body before it failed is not known from this answer.
+    /// What the server kept of the body before it failed is not known from this answer. A success
+    /// that does not say what the server holds, where the protocol requires it to, is the same.
     case transient
 
     /// Anything else. A response that is not about resuming at all, so it goes to the caller as
@@ -114,9 +115,29 @@ public protocol ResumableUploadDialect: Sendable {
         like request: RequestConfiguration
     ) -> RequestConfiguration
 
+    /// Whether the server holds the upload whole and has finished with it, given what it says about
+    /// it and how long the body is.
+    ///
+    /// Asked after a loss, to know whether to send the rest of the body or to hand over what the
+    /// server answered. A protocol in which the server says so itself (`Upload-Complete`) is
+    /// believed, and a body that is all there is no matter: the request that completes the upload
+    /// has still to be sent.
+    func isComplete(_ report: UploadOffsetReport, bodyLength: Int64) -> Bool
+
     /// What the response to ``append(to:from:like:)`` means, given the offset it was sent from and
     /// how long the whole body is.
     func outcome(of head: ResponseHead, offset: Int64, length: Int64?) -> UploadAppendOutcome
+
+    /// Whether `head`, which answered the request that sends the body with a "not now", is the
+    /// answer of the server that holds the upload, and not of something in front of it (a proxy, a
+    /// load balancer, a gateway with a page of its own).
+    ///
+    /// Asked to know whether that answer may be handed over as the response of the upload, if the
+    /// server turns out to hold all of the body: what a gateway said about a request that the server
+    /// went on to complete is not what the server said. `false` unless a dialect can tell: a dialect
+    /// that does not implement this (one written before it existed) never has such an answer kept,
+    /// which is how every dialect behaved before the answer was kept at all.
+    func isFromUploadServer(_ head: ResponseHead) -> Bool
 
     /// The response to hand over as the response of the upload, when the server holds all of it but
     /// the response to the request that completed it was lost, and `head` is what the server just
@@ -132,4 +153,14 @@ extension ResumableUploadDialect {
 
     /// Nothing is refused unless a dialect says it has to be.
     public func validate(_ request: RequestConfiguration) throws {}
+
+    /// A dialect has no way to tell, so no answer of this kind is kept.
+    public func isFromUploadServer(_ head: ResponseHead) -> Bool {
+        false
+    }
+
+    /// The server says so, or it holds as many bytes as the body has.
+    public func isComplete(_ report: UploadOffsetReport, bodyLength: Int64) -> Bool {
+        report.isComplete || report.offset >= bodyLength
+    }
 }

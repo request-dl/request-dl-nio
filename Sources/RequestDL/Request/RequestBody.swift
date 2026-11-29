@@ -108,6 +108,21 @@ public struct RequestBody: Sendable {
         )
     }
 
+    /// A body of `buffers`, refused when they add up to more than an `Int` can count.
+    ///
+    /// For a body that is put together from parts that were each checked alone (a `Form`, a cURL
+    /// command's `-F` fields): on a 32-bit platform two files of 1.5 GiB are each fine and make a
+    /// body that cannot be counted.
+    ///
+    /// - Throws: ``RequestBodyTooLargeError``.
+    static func checked(chunkSize: Int? = nil, buffers: [Internals.AnyBuffer]) throws -> RequestBody {
+        guard Internals.BodySequence.totalSize(of: buffers.lazy.map(\.readableBytes)) != nil else {
+            throw RequestBodyTooLargeError()
+        }
+
+        return RequestBody(chunkSize: chunkSize, buffers: buffers)
+    }
+
     private init(backing: Backing) {
         self.backing = backing
     }

@@ -46,6 +46,8 @@ Using the `multipart/form-data` data format for ``RequestDL/Form``, there are se
 
 ``RequestDL/Form`` follows the same initialization principles as ``RequestDL/Payload`` with one difference, which is the need to specify the `name` parameter and optionally, the `filename`. This requirement is part of the `form-data` standard definition.
 
+> Note: Each file of a form is checked alone (``RequestDL/FilePayloadError``), and so is what they add up to: on a 32-bit platform, such as watchOS' `arm64_32`, two files of 1.5 GiB are each within what an `Int` holds, and the form is not. That body is refused with ``RequestDL/RequestBodyTooLargeError`` instead of being counted wrong.
+
 Additionally, a powerful feature that can be explored according to the needs of each project and service is the ability to specify additional headers for a single `form-data` using the `headers:` parameter during the initialization of ``RequestDL/Form``.
 
 ### URL Encoded
@@ -73,6 +75,7 @@ Payload(userModel, contentType: .formURLEncoded)
 - ``RequestDL/Property/payloadEncoder(_:)``
 - ``RequestDL/EncodingPayloadError``
 - ``RequestDL/FilePayloadError``
+- ``RequestDL/RequestBodyTooLargeError``
 - ``RequestDL/RequestBodyUnreadableError``
 - ``RequestDL/InvalidPayloadOffsetError``
 

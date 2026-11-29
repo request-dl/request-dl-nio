@@ -63,6 +63,8 @@ HTTP requests have a series of methods to perform different operations on the sa
     RequestMethod(.post)
     ```
 
+    A method has to be a token (RFC 9110 §5.6.2). One that is not fails the request before anything is sent, with ``RequestDL/InvalidMethodError``, on every executor.
+
 > Note: Check out the [HTTP request methods](https://developer.mozilla.org/en-US/docs/Web/HTTP/Methods) to learn more.
 
 ### Headers
@@ -72,6 +74,8 @@ The headers of an HTTP request play a fundamental role in establishing settings 
 They are responsible for defining various characteristics of the transmitted object and indicating the client's expectations regarding the response.
 
 Additionally, headers can include API access keys, authentication details, accepted or expected content types, location information, and many other important details.
+
+A header name has to be a token (RFC 9110 §5.6.2) and a value cannot hold a control character other than a horizontal tab. A request with one that does is not sent: it fails with ``RequestDL/InvalidHeaderError``, which names the headers at fault and never their values, and it fails the same way on every executor. `.nio` used to report AsyncHTTPClient's own `HTTPClientError` for the same request; `.urlSession` used to send it, with the header the caller never wrote.
 
 - **[CustomHeader](<doc:RequestDL/CustomHeader>)**
 
@@ -208,6 +212,8 @@ Learn more in:
 - ``RequestDL/Property/headerSeparator(_:)``
 - ``RequestDL/Property/hiddenOnRedirect(_:)``
 - ``RequestDL/RedirectHeaderScope``
+- ``RequestDL/InvalidHeaderError``
+- ``RequestDL/InvalidMethodError``
 
 ### Working with payload
 
