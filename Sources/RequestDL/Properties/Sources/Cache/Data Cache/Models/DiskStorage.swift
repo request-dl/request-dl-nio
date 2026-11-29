@@ -850,16 +850,17 @@ struct DiskStorage: Sendable {
         }
     }
 
-    /// Removes the directories of `key` that are dated `date`, and only those.
+    /// Removes the directories of `key` that are dated `date` or before, and only those.
     ///
-    /// For whoever found the entry of that date unusable or out of date, some time ago: another
-    /// write of the key, finished or not, has a date of its own, and is not what was found.
+    /// For whoever found the entry of that date unusable or out of date, some time ago: the entry
+    /// and what it replaced go, as when a write is finished (see ``finishRecord(at:)``), and
+    /// another write of the key, finished or not, that is newer is not what was found.
     /// ``remove(_:)`` takes every directory of the key, a newer write that is still going on
     /// included.
     func remove(_ key: String, dated date: Date) async {
         let name = entryName(for: key)
 
-        for directory in await directories(forKey: name) where directory.date == date {
+        for directory in await directories(forKey: name) where directory.date <= date {
             await Self.removeItem(at: directory.url.filePath)
             index.remove(name, ifLocation: directory.url)
         }

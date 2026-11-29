@@ -87,6 +87,22 @@ struct MemoryStorage: Sendable {
         records[key] = nil
     }
 
+    /// Removes `key` only if the record it holds is the entry stored at `date`.
+    ///
+    /// The date is checked where the record is removed, so a write of the key that installs its
+    /// record between the two is not removed for being at the key.
+    ///
+    /// - Returns: Whether the record was removed.
+    @discardableResult
+    mutating func remove(_ key: String, ifDated date: Date) -> Bool {
+        guard records[key]?.cachedResponse.date == date else {
+            return false
+        }
+
+        records[key] = nil
+        return true
+    }
+
     /// Records that `key` was just served, so `freeSpace` evicts it after entries that were not.
     mutating func markUsed(_ key: String) {
         records[key]?.lastUsed = Date()

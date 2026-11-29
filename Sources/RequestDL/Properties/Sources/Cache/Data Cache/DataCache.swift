@@ -865,9 +865,10 @@ public struct DataCache: Sendable, Equatable {
             return
         }
 
-        if let memory = await storage.memoryStorage[key], memory.cachedResponse.date == date {
+        // Looked at and removed in one step: what the key holds a moment later may be a write that
+        // began since, and that one is not the entry.
+        if storage.withMemoryStorage({ $0.remove(key, ifDated: date) }) {
             storage.invalidatePromotion(key: key)
-            storage.withMemoryStorage { $0.remove(key) }
         }
 
         if let disk = await storage.diskStorage[key], disk.cachedResponse.date == date {
