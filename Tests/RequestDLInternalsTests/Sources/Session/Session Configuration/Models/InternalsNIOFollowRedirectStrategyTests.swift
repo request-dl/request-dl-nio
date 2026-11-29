@@ -257,6 +257,35 @@ struct InternalsNIOFollowRedirectStrategyTests {
         }
     }
 
+    /// Not covered by the end-to-end test of `.nio`: AsyncHTTPClient 1.42.5 refuses the port itself
+    /// before this is asked. This is the check of the package on its own, so the rule does not
+    /// depend on which fork is resolved: a port that does not fit in an `Int` is read as no port,
+    /// which is the default one, which a rule that covers the host then maps to its destination.
+    @Test
+    func redirectDecision_whenTheLocationHasAPortThatOverflowsAndARuleCoversTheHost_failsInsteadOfFollowingTheRule() {
+        // Given
+        let strategy = Internals.NIOFollowRedirectStrategy(
+            max: 5,
+            allowCycles: false,
+            urlOverrides: .init(rules: [
+                .init(
+                    origin: .init(scheme: "http", host: "staging.example.test", port: nil, pathComponents: []),
+                    destination: .init(scheme: "http", host: "127.0.0.1", port: 8080, pathComponents: [])
+                )
+            ])
+        )
+
+        // When / Then
+        #expect(throws: Internals.RedirectError.self) {
+            try strategy.redirectDecision(
+                for: context(
+                    to: "http://staging.example.test:99999999999999999999/next",
+                    history: ["http://127.0.0.1:8080/start"]
+                )
+            )
+        }
+    }
+
     @Test
     func redirectDecision_whenTheLocationHasTheLargestPort_follows() throws {
         // Given

@@ -95,6 +95,15 @@ extension Internals {
             case .doNotFollow:
                 return .doNotFollow
             case .follow(var redirectRequest):
+                // Before a rule rewrites it: one that covers the host replaces the port, and the
+                // answer would be followed to the destination of the rule instead of failing.
+                // AsyncHTTPClient does not check the port of the URL a strategy answers with: one
+                // that does not fit in 16 bits ended the process in NIOCore (before 1.42.4), and
+                // one that does not fit in an `Int` was read as no port (before 1.42.5).
+                guard Internals.URLPortValidation.isValid(url: redirectRequest.url) else {
+                    throw Internals.RedirectError(.invalidURL(nil))
+                }
+
                 // What the strategy kept of the candidate's URL is already the destination. One it
                 // wrote itself is a URL like any other `Location`; rewriting the first again would
                 // send a destination through the rules a second time.
@@ -105,12 +114,6 @@ extension Internals {
                 // Again, on what the strategy answered with: nothing it did to the URL or the
                 // headers has been checked against the origin it is now going to.
                 sanitize(&redirectRequest, from: previousURL)
-
-                // AsyncHTTPClient does not check the port of the URL a strategy answers with: one
-                // that does not fit in 16 bits ends the process in NIOCore.
-                guard Internals.URLPortValidation.isValid(url: redirectRequest.url) else {
-                    throw Internals.RedirectError(.invalidURL(nil))
-                }
 
                 // `.RAW(value:)` is written on the request line as it is, and this method comes from
                 // a strategy: no more trusted than the caller's own.

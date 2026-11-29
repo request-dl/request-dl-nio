@@ -1753,6 +1753,13 @@ extension Internals.URLSessionClient {
                     // it wrote itself is a URL like any other `Location`; rewriting the first again
                     // would send a destination through the rules a second time.
                     do {
+                        // Before a rule rewrites it, as for the `Location`: one that covers the host
+                        // replaces the port, and the answer would be followed to the destination
+                        // of the rule instead of failing, as it does without one.
+                        guard Internals.URLPortValidation.isValid(url: redirectRequest.url) else {
+                            throw Internals.RedirectError(.invalidURL(nil))
+                        }
+
                         if redirectRequest.url != candidateURL,
                             let url = try urlOverrides.rewriting(redirectRequest.url)
                         {

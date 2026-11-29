@@ -415,6 +415,46 @@ extension InternalsNIORedirectStrategyAdapterTests {
         #expect(strategy.seenContext == nil)
     }
 
+    /// A rule that covers the host maps `:99999999999999999999` (no port to the parser, so the
+    /// default one) to its destination, a URL that is fine: the answer is refused before that, and
+    /// not followed to the destination.
+    @Test(arguments: ["99999999999999999999", "99999", "12ab"])
+    func redirectDecision_whenTheStrategyAnswersWithAPortThatIsNotValidAndARuleCoversTheHost_failsWithInvalidURL(
+        port: String
+    ) {
+        let strategy = RecordingStrategy { context in
+            var request = context.redirectRequest
+            request.url = "http://staging.example.test:\(port)/strategy"
+            return .follow(request)
+        }
+
+        let adapter = Internals.NIORedirectStrategyAdapter(
+            strategy: strategy,
+            urlOverrides: .init(rules: [
+                .init(
+                    origin: .init(scheme: "http", host: "staging.example.test", port: nil, pathComponents: []),
+                    destination: .init(scheme: "http", host: "127.0.0.1", port: 8080, pathComponents: [])
+                )
+            ])
+        )
+
+        let context = HTTPClientRedirectContext(
+            redirectRequest: HTTPClientRequest(url: "http://127.0.0.1:8080/redirected"),
+            response: .init(version: .http1_1, status: .found),
+            history: [
+                HTTPClientRequestResponse(
+                    request: HTTPClientRequest(url: "http://127.0.0.1:8080/start"),
+                    responseHead: .init(version: .http1_1, status: .found)
+                )
+            ],
+            redirectCount: 0
+        )
+
+        #expect(throws: Internals.RedirectError.self) {
+            try adapter.redirectDecision(for: context)
+        }
+    }
+
     /// AsyncHTTPClient does not check the port of the URL a strategy answers with, and NIOCore
     /// traps on one that does not fit in 16 bits: the process ends instead of the redirect failing.
     @Test(arguments: ["http://127.0.0.1:99999/next", "http://127.0.0.1:65536/"])
