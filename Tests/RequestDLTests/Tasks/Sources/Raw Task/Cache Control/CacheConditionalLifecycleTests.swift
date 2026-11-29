@@ -535,6 +535,97 @@ struct CacheConditionalLifecycleTests {
         #expect(wire == ["/hold", "/a", "/b", "/slow"])
     }
 
+    /// Two readers of one response that has not been read meet the `304` together, and the request
+    /// made again is the work of both of them. One of them being cancelled leaves it to the other:
+    /// it is cancelled with the last reader that waits for it.
+    @Test(arguments: TransferTestExecutor.allCases)
+    func aReaderThatIsCancelled_leavesTheRequestMadeAgainToTheOtherReaderOfTheResponse(
+        executor: TransferTestExecutor
+    ) async throws {
+        // Given: the connection is held by another request, and the first reader's request made again
+        // waits for it.
+        let provider = "com.requestdl.tests.cache-lifecycle.\(UUID())"
+        let slow = ServerGate()
+
+        let server = try await ScriptedServer { received in
+            switch received.uri {
+            case "/a":
+                return .redirect(301, to: "/b")
+            case "/slow":
+                slow.wait()
+                return .init(status: 200, headers: [], body: "slow")
+            default:
+                return received.header("If-None-Match") != nil
+                    ? .init(status: 304, headers: [], body: "")
+                    : .init(status: 200, headers: [], body: "late")
+            }
+        }
+
+        let cache = await makeCache()
+        await store("stored", path: "/a", server: server, cache: cache)
+        let monitor = RecordingMonitor()
+
+        @PropertyBuilder
+        func session() -> some Property {
+            executor.pinnedSession(provider: provider)
+                .maximumConcurrentConnections(1)
+                .cachePolicy(.all)
+                .cacheStrategy(.returnCachedDataElseLoad)
+                .cache(memoryCapacity: 0, diskCapacity: 0, url: cache.directoryURL)
+
+            Timeout(.seconds(600), for: .read)
+        }
+
+        let response = try await UploadTask {
+            BaseURL(.http, host: "127.0.0.1:\(server.port)")
+            Path("/a")
+            session()
+        }
+        .monitor(monitor)
+        .result()
+
+        let third = _Concurrency.Task { () -> Int in
+            try await DataTask {
+                BaseURL(.http, host: "127.0.0.1:\(server.port)")
+                Path("/slow")
+                session()
+            }
+            .extractPayload()
+            .result()
+            .count
+        }
+
+        try await eventually(timeout: 30) { server.requests.contains { $0.uri == "/slow" } }
+
+        let readerOne = _Concurrency.Task { try await Self.read(response) }
+        try await waiting(1, in: provider, step: "reader one", server: server)
+
+        let readerTwo = _Concurrency.Task { try await Self.read(response) }
+        try await _Concurrency.Task.sleep(nanoseconds: 500_000_000)
+
+        // When: the second one is cancelled while the first still waits.
+        readerTwo.cancel()
+        _ = await readerTwo.result
+
+        slow.open()
+        _ = await third.result
+        let first = await readerOne.result
+
+        try await eventually(timeout: 10) { monitor.hasEnded }
+        let wire = server.requests.map(\.uri)
+        await server.shutdown()
+
+        // Then: the first got what the request made again answered.
+        guard case .success(let count) = first else {
+            Issue.record("The reader that was not cancelled was ended: \(first)")
+            return
+        }
+
+        #expect(count == "late".utf8.count)
+        #expect(wire == ["/a", "/b", "/slow", "/a", "/b"])
+        #expect(monitor.states() == ["started", "finished"])
+    }
+
     // MARK: - A stored response that is served
 
     /// The common case, with the end of the `304` held back until it is read: the execution ends

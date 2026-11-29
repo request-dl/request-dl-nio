@@ -117,18 +117,31 @@ extension Internals {
 
         /// Runs what stands in for a `304` the first time it is asked, and gives that one's outcome
         /// to every asker after it.
+        ///
+        /// What is run is cancelled when no asker is left that still waits for it: one reader that
+        /// is cancelled leaves it to the others.
         private final class Once: @unchecked Sendable {
+
+            /// One asker, who has left once it was cancelled or given the outcome.
+            private final class Asker: @unchecked Sendable {
+                var hasLeft = false
+            }
 
             private let lock = Lock()
             private let make: NotModified
             private var task: Task<AsyncResponse, any Error>?
+            private var waiting = 0
 
             init(_ make: @escaping NotModified) {
                 self.make = make
             }
 
             func value(for head: Internals.ResponseHead) async throws -> AsyncResponse {
+                let asker = Asker()
+
                 let task = lock.withLock { () -> Task<AsyncResponse, any Error> in
+                    waiting += 1
+
                     if let task = self.task {
                         return task
                     }
@@ -138,12 +151,30 @@ extension Internals {
                     return task
                 }
 
-                // What was asked for is cancelled with the one who asked: a reader that is cancelled
-                // while the request made again waits for a connection does not wait for it.
+                // What was asked for is cancelled with the ones who asked: a reader that is cancelled
+                // while the request made again waits for a connection does not wait for it, unless
+                // another reader still does.
                 return try await withTaskCancellationHandler {
-                    try await task.value
+                    defer { leave(asker) }
+                    return try await task.value
                 } onCancel: {
-                    task.cancel()
+                    if leave(asker) {
+                        task.cancel()
+                    }
+                }
+            }
+
+            /// - Returns: Whether this was the last asker waiting.
+            @discardableResult
+            private func leave(_ asker: Asker) -> Bool {
+                lock.withLock {
+                    guard !asker.hasLeft else {
+                        return false
+                    }
+
+                    asker.hasLeft = true
+                    waiting -= 1
+                    return waiting == 0
                 }
             }
         }
