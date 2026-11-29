@@ -192,9 +192,9 @@ struct BackgroundDownloadTaskTests {
     }
 
     /// A system that has a proxy (a corporate network, Proxyman) must not change what the same code
-    /// does: the download is not asked about it, and so is not refused for it. The jar is what is
-    /// refused here, and it is checked after the proxy would have been, so a `.proxy` instead
-    /// would show.
+    /// does: the download is not asked about it, and so is not refused for it. The jar is what ends
+    /// this one (it is checked before a proxy is), so `.cookieJar` shows whatever happens to the
+    /// proxy: only the count of asks pins that the system was not asked.
     @Test
     func result_whenASystemProxyIsDeclaredAndTheSystemHasOne_doesNotAskForItNorRefuseIt() async throws {
         let asked = LockedValueBox(0)

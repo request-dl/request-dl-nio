@@ -29,6 +29,10 @@ struct RequestConfigurationPortValidationTests {
     static let secretURLs = [
         "http://user:SECRET@127.0.0.1:99999/x?token=SECRET#SECRET",
         "http://u:SECRET\u{FF20}127.0.0.1:12ab/x?token=SECRET",
+        "http://u:pa/SECRET@127.0.0.1:12ab/x",
+        "http://u:SECRET%40127.0.0.1:12ab/x",
+        "http://u:SE?SECRET@127.0.0.1:12ab/x",
+        "http://u:SE#SECRET@127.0.0.1:12ab/x",
     ]
 
     private func expectNoSecret(in error: any Error) {
@@ -40,6 +44,9 @@ struct RequestConfigurationPortValidationTests {
         #expect(error.context == .invalidURL)
         #expect(!error.url.contains("SECRET"))
         #expect(!"\(error)".contains("SECRET"))
+        #expect(!error.url.contains("SE?"))
+        #expect(!error.url.contains("SE#"))
+        #expect(!error.url.contains("u:pa"))
         #expect(error.url.hasPrefix("http://"))
     }
 

@@ -9,6 +9,7 @@ import Tracing
 import FoundationEssentials
 #else
 import class Foundation.ProcessInfo
+import struct Foundation.URLComponents
 #endif
 
 #if canImport(NIOCore)
@@ -286,13 +287,26 @@ extension RequestConfiguration {
     /// `url` as an error says it: with no user, password, query or fragment. A URL that did not
     /// come from a property is one a caller did not write as a URL (a command line, an answer of a
     /// server), and its query is often the capability the server gave the upload; an error ends up
-    /// in logs. The full-width and small commercial at signs are read as the `@` that ends the
-    /// userinfo, so a URL that only looks like one is redacted too.
+    /// in logs.
+    ///
+    /// Only a URL that parses is taken apart as one. What does not parse has no user or password to
+    /// find (an `@` of full width, a `%40`, a `/` or `?` inside a password put them where a parser
+    /// reads no userinfo), so all that is kept of it is its scheme.
     fileprivate static func describing(url: String) -> String {
-        let normalized = url.prefix { $0 != "?" && $0 != "#" }
-            .map { $0 == "\u{FF20}" || $0 == "\u{FE6B}" ? "@" : $0 }
+        guard var components = URLComponents(string: url), components.scheme != nil, components.host != nil else {
+            guard let colon = url.firstIndex(of: ":"), url[url.index(after: colon)...].hasPrefix("//") else {
+                return url.isEmpty ? url : URLUserInfo.placeholder
+            }
 
-        return URLUserInfo.redacting(url: String(normalized))
+            return String(url[...colon]) + "//" + URLUserInfo.placeholder
+        }
+
+        components.user = nil
+        components.password = nil
+        components.query = nil
+        components.fragment = nil
+
+        return components.string ?? URLUserInfo.placeholder
     }
 }
 
