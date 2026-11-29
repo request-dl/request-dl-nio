@@ -762,6 +762,11 @@ extension Internals {
             var requestConfiguration = requestConfiguration
             requestConfiguration.method = "HEAD"
 
+            // The `HEAD` goes straight to the client, not through the step of `RawTask` that gives
+            // a request its `User-Agent`: a server that refuses a request with none would answer
+            // every revalidation with an error and turn it into a full download.
+            requestConfiguration.applyDefaultUserAgent(isURLSessionExecutor: isURLSessionExecutor)
+
             // Conditional request headers. Copying `ETag` and `Last-Modified` straight onto the
             // request tells the server nothing: those are response headers. A server only
             // answers 304 when it is asked with `If-None-Match` or `If-Modified-Since`: without

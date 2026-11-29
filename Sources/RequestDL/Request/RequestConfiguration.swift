@@ -222,6 +222,21 @@ public struct RequestConfiguration: Sendable {
         headers.set(name: "User-Agent", value: Self.defaultUserAgent)
     }
 
+    /// The `User-Agent` step every request goes through before it is sent, whichever request it
+    /// is: the one the caller made, and the `HEAD` a cache revalidation sends in its place.
+    ///
+    /// `.urlSession` reports the system's own in place of RequestDL's untouched default
+    /// (``dropDefaultUserAgentForNativeReporting()``); `.nio` and `.nioTransportServices` send none
+    /// of their own, so they get RequestDL's when there is none
+    /// (``addDefaultUserAgentIfMissing()``).
+    mutating func applyDefaultUserAgent(isURLSessionExecutor: Bool) {
+        if isURLSessionExecutor {
+            dropDefaultUserAgentForNativeReporting()
+        } else {
+            addDefaultUserAgentIfMissing()
+        }
+    }
+
     /// Computed once: none of its inputs change while the process is running.
     private static let defaultUserAgent = ProcessInfo.processInfo.userAgent
 

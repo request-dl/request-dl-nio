@@ -691,11 +691,7 @@ struct RawTask<Content: Property>: RequestTask {
         // default; see `dropDefaultUserAgentForNativeReporting()`. `.nio` and
         // `.nioTransportServices` write none of their own, so they are given RequestDL's default
         // when the request has no `User-Agent`.
-        if isURLSessionExecutor {
-            configuration.dropDefaultUserAgentForNativeReporting()
-        } else {
-            configuration.addDefaultUserAgentIfMissing()
-        }
+        configuration.applyDefaultUserAgent(isURLSessionExecutor: isURLSessionExecutor)
 
         try configuration.applyCompression()
 
