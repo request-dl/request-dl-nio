@@ -872,7 +872,9 @@ public struct DataCache: Sendable, Equatable {
 
         if let disk = await storage.diskStorage[key], disk.cachedResponse.date == date {
             storage.invalidatePromotion(key: key)
-            await storage.diskStorage.remove(key)
+
+            // Only what was found: a write that started since is not it, and has its own date.
+            await storage.diskStorage.remove(key, dated: date)
         }
     }
 

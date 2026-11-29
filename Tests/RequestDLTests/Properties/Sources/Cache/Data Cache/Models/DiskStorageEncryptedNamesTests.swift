@@ -389,6 +389,31 @@ struct DiskStorageEncryptedNamesTests {
         }
     }
 
+    // MARK: - Removing what was found
+
+    /// Whoever found an entry out of date removes that one: a newer write of the key, which has a
+    /// date of its own and may still be going on, is not what was found.
+    @Test
+    func removingTheEntryOfADate_leavesTheOtherWritesOfTheKey() async throws {
+        try await withTemporaryFileURL(createPath: false) { directoryURL in
+            // Given: two writes of one key, the newer finished first.
+            let storage = makeStorage(directoryURL, key: nil)
+            let older = Self.date
+            let newer = Self.date.addingTimeInterval(60)
+
+            try await write("k", date: newer, to: storage)
+            try await write("k", date: older, to: storage)
+            #expect(try await recordNames(in: directoryURL).count == 2)
+
+            // When
+            await storage.remove("k", dated: older)
+
+            // Then
+            #expect(try await recordNames(in: directoryURL).count == 1)
+            #expect(await storage["k"]?.cachedResponse.date == newer)
+        }
+    }
+
     // MARK: - A key too short to write with
 
     /// What a Keychain read that found nothing gives is a key of no bytes. The cache is refused
