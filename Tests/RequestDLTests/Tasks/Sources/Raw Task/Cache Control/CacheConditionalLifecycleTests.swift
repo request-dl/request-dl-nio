@@ -6,6 +6,9 @@
 @_spi(Testing) import SwiftAsyncStream
 import Testing
 
+// `Thread` is in Foundation, not in FoundationEssentials, which is what Linux imports first.
+import class Foundation.Thread
+
 @testable import RequestDL
 @testable import RequestDLTestSupport
 
