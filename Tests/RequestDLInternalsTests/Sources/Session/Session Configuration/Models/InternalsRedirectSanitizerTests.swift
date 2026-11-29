@@ -49,6 +49,87 @@ struct InternalsRedirectSanitizerTests {
         #expect(headers.pairs.count == 2)
     }
 
+    /// Scheme and host are not case sensitive, and a port that is left out is the scheme's default
+    /// (RFC 6454, RFC 3986): these are one origin, however the `Location` happens to spell it.
+    @Test(
+        arguments: [
+            ("http://localhost:8080/a", "http://LOCALHOST:8080/b"),
+            ("https://example.com/a", "HTTPS://Example.COM/b"),
+            ("https://example.com/a", "https://example.com:443/b"),
+            ("http://example.com:80/a", "http://example.com/b"),
+            ("ws://example.com/a", "WS://example.com:80/b"),
+            ("https://[::1]/a", "https://[::1]:443/b"),
+        ]
+    )
+    func isSameOrigin_whenOnlyTheSpellingDiffers_isTrue(previous: String, next: String) {
+        #expect(Internals.RedirectSanitizer.isSameOrigin(previous, next))
+        #expect(Internals.RedirectSanitizer.isSameOrigin(next, previous))
+
+        var headers: Internals.HTTPHeaders = ["Authorization": "Bearer secret", "Host": "api.internal"]
+        Internals.RedirectSanitizer.sanitize(&headers, from: previous, to: next)
+        #expect(headers.pairs.count == 2)
+    }
+
+    /// The default port of one scheme is not the default of another, and a port that is not the
+    /// default still tells two origins apart.
+    @Test(
+        arguments: [
+            ("http://example.com/a", "http://example.com:443/a"),
+            ("https://example.com/a", "https://example.com:80/a"),
+            ("http://example.com/a", "https://example.com:80/a"),
+            ("http://localhost:8080/a", "http://LOCALHOST:8081/a"),
+            ("http://example.com/a", "http://www.example.com/a"),
+        ]
+    )
+    func isSameOrigin_whenNormalizedOriginsDiffer_isFalse(previous: String, next: String) {
+        #expect(!Internals.RedirectSanitizer.isSameOrigin(previous, next))
+    }
+
+    /// AsyncHTTPClient compares the URLs as written and took the credentials off a redirect
+    /// between two spellings of one origin. They are put back, and only then.
+    @Test
+    func restoreCredentials_whenTheOriginsAreTheSame_givesBackWhatWasTakenOff() {
+        // Given
+        let previous: Internals.HTTPHeaders = [
+            "Authorization": "Bearer secret",
+            "Proxy-Authorization": "Basic secret",
+            "Cookie": "session=abc",
+            "Origin": "http://localhost:8080",
+            "X-Custom": "not a credential",
+        ]
+        var candidate: Internals.HTTPHeaders = ["Accept": "*/*", "Authorization": "Bearer newer"]
+
+        // When
+        Internals.RedirectSanitizer.restoreCredentials(
+            in: &candidate,
+            from: previous,
+            previousURL: "http://localhost:8080/a",
+            newURL: "http://LOCALHOST:8080/b"
+        )
+
+        // Then
+        #expect(candidate.first(name: "Authorization") == "Bearer newer")
+        #expect(candidate.first(name: "Proxy-Authorization") == "Basic secret")
+        #expect(candidate.first(name: "Cookie") == "session=abc")
+        #expect(candidate.first(name: "Origin") == "http://localhost:8080")
+        #expect(!candidate.contains(name: "X-Custom"))
+    }
+
+    @Test
+    func restoreCredentials_whenTheOriginChanges_givesBackNothing() {
+        let previous: Internals.HTTPHeaders = ["Authorization": "Bearer secret", "Cookie": "session=abc"]
+        var candidate: Internals.HTTPHeaders = ["Accept": "*/*"]
+
+        Internals.RedirectSanitizer.restoreCredentials(
+            in: &candidate,
+            from: previous,
+            previousURL: "http://localhost:8080/a",
+            newURL: "http://other.example.com:8080/b"
+        )
+
+        #expect(candidate.pairs.map(\.name) == ["Accept"])
+    }
+
     /// Scheme, host and port are each part of the origin (RFC 6454).
     @Test(
         arguments: [

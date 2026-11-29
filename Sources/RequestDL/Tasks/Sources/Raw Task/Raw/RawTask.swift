@@ -687,12 +687,11 @@ struct RawTask<Content: Property>: RequestTask {
     ) async throws -> (task: SessionTask, onResponseHead: OnResponseHead?) {
         var configuration = resolved.requestConfiguration
 
-        // Only `.urlSession` gets its default `User-Agent` dropped; see
-        // `dropDefaultUserAgentForNativeReporting()`'s own doc comment for why NIO and
-        // NIOTransportServices keep RequestDL's neutral default instead.
-        if isURLSessionExecutor {
-            configuration.dropDefaultUserAgentForNativeReporting()
-        }
+        // `.urlSession` reports the system's own `User-Agent` in place of RequestDL's untouched
+        // default; see `dropDefaultUserAgentForNativeReporting()`. `.nio` and
+        // `.nioTransportServices` write none of their own, so they are given RequestDL's default
+        // when the request has no `User-Agent`.
+        configuration.applyDefaultUserAgent(isURLSessionExecutor: isURLSessionExecutor)
 
         try configuration.applyCompression()
 

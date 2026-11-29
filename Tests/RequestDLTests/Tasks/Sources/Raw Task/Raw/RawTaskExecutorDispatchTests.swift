@@ -465,6 +465,12 @@ struct RawTaskExecutorDispatchTests {
     /// passing. Once the first chunk has arrived, everything after it is asserted at once.
     @Test
     func downloadTask_whenResourceTimeoutFiresWhileTheResponseIsHeld_closesTheConnection() async throws {
+        #if DEBUG
+        // Started now, so that a stalled runner can be told from a broken test even when no suite
+        // that carries `.nonFatalWatchdog` has run before this one.
+        PoolLagMonitor.shared.start()
+        #endif
+
         for _ in 0..<3 {
             let connections = RawServerConnections()
 
@@ -516,8 +522,57 @@ struct RawTaskExecutorDispatchTests {
             }
         }
 
-        Issue.record("The first chunk never arrived before the 3 second deadline in 3 attempts: nothing was tested.")
+        // Nothing was tested. On a healthy machine that is a failure: the first chunk of a loopback
+        // server has no reason to take 3 seconds. On a stalled one it says nothing about the code,
+        // as the CI jobs that stop every test for 20 seconds at once show (the deadline is wall
+        // clock, and passes while the process is not running), so there it is a warning, the way
+        // the watchdog reports are.
+        let message = "The first chunk never arrived before the 3 second deadline in 3 attempts: nothing was tested."
+
+        #if DEBUG
+        let lag = PoolLagMonitor.shared.worstLag(within: 60)
+
+        Issue.record(
+            Comment(rawValue: message + Self.stallNote(for: lag)),
+            severity: Self.severityOfNothingTested(under: lag)
+        )
+        #else
+        Issue.record(Comment(rawValue: message))
+        #endif
     }
+
+    #if DEBUG
+    /// A warning when the runner was stalled for long enough to explain it, an error otherwise.
+    static func severityOfNothingTested(under lag: PoolLagMonitor.Lag) -> Issue.Severity {
+        lag.source != nil && lag.seconds > 3 ? .warning : .error
+    }
+
+    static func stallNote(for lag: PoolLagMonitor.Lag) -> String {
+        guard let source = lag.source, lag.seconds > 3 else {
+            return ""
+        }
+
+        return " This runner was stalled: its \(source.rawValue) was \(Int(lag.seconds.rounded())) s late."
+    }
+
+    @Test
+    func nothingTested_onAStalledRunner_isAWarning() {
+        let stalled = PoolLagMonitor.Lag(seconds: 20, source: .cooperativePool)
+
+        #expect(Self.severityOfNothingTested(under: stalled) == .warning)
+        #expect(Self.stallNote(for: stalled).contains("cooperative pool"))
+    }
+
+    @Test(arguments: [
+        PoolLagMonitor.Lag.none,
+        PoolLagMonitor.Lag(seconds: 1, source: .cooperativePool),
+        PoolLagMonitor.Lag(seconds: 3, source: .filePool),
+    ])
+    func nothingTested_onAHealthyRunner_isAFailure(lag: PoolLagMonitor.Lag) {
+        #expect(Self.severityOfNothingTested(under: lag) == .error)
+        #expect(Self.stallNote(for: lag).isEmpty)
+    }
+    #endif
 
     /// Companion to the test above: confirms cancellation frees the throttle slot for real, not
     /// just that `isRunning` (a separate counter, released in the same completion callback but

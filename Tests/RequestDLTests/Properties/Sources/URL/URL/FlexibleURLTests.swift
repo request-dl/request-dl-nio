@@ -366,6 +366,23 @@ struct FlexibleURLTests {
         #expect(thrownError?.url == unparseableURL)
     }
 
+    /// See `BaseURLTests`: the number that does not fit in 16 bits ended the process on `.nio`.
+    @Test(arguments: ["http://127.0.0.1:99999/path", "https://example.com:65536"])
+    func completeURLWithAPortAbove65535ThrowsInvalidURL(_ url: String) async throws {
+        do {
+            _ = try await resolve(FlexibleURL(url))
+
+            Issue.record("Not expecting success for \(url)")
+        } catch let error as FlexibleURLError {
+            if case .invalidURL = error.context {
+                // Expected.
+            } else {
+                Issue.record("Expected .invalidURL, got \(error.context)")
+            }
+            #expect(error.url == url)
+        }
+    }
+
     @Test func completeURLWithEmptyHostThrowsInvalidHost() async throws {
         // Given
         let emptyHostURL = "https:///path"

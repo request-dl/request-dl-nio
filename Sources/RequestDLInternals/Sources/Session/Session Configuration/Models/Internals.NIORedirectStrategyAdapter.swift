@@ -43,6 +43,14 @@ extension Internals {
                 return .doNotFollow
             }
 
+            // AsyncHTTPClient (1.42.5 and later) refuses such a port itself, but only once it has
+            // built the candidate, and an earlier one reads a port that does not fit in an `Int`
+            // as no port. The strategy is not asked about a `Location` that names no place to send
+            // the request to, on any executor.
+            guard Internals.URLPortValidation.isValid(url: context.redirectRequest.url) else {
+                throw Internals.RedirectError(.invalidURL(nil))
+            }
+
             let history = context.history.map(Internals.RedirectHistoryEntry.init)
 
             // The request this redirect answers: the one `context.response` came back for.
@@ -54,6 +62,18 @@ extension Internals {
             // request that would be sent, which is what `history` records of every earlier hop.
             try urlOverrides.rewritingRedirect(&candidate, previous: history.last?.request)
             let rewrittenURL = candidate.url
+
+            // AsyncHTTPClient compared the URLs as written, so a `Location` that spells the host in
+            // another case, or names the scheme's default port, lost the credentials it keeps for the
+            // same origin. Given back before the strategy sees the candidate, which is what is sent.
+            if let previous = history.last?.request {
+                Internals.RedirectSanitizer.restoreCredentials(
+                    in: &candidate.headers,
+                    from: previous.headers,
+                    previousURL: previous.url,
+                    newURL: candidate.url
+                )
+            }
 
             // AsyncHTTPClient has already stripped what it knows to strip for a redirect to
             // another origin, which does not include an explicit `Host`.
@@ -75,6 +95,15 @@ extension Internals {
             case .doNotFollow:
                 return .doNotFollow
             case .follow(var redirectRequest):
+                // Before a rule rewrites it: one that covers the host replaces the port, and the
+                // answer would be followed to the destination of the rule instead of failing.
+                // AsyncHTTPClient does not check the port of the URL a strategy answers with: one
+                // that does not fit in 16 bits ended the process in NIOCore (before 1.42.4), and
+                // one that does not fit in an `Int` was read as no port (before 1.42.5).
+                guard Internals.URLPortValidation.isValid(url: redirectRequest.url) else {
+                    throw Internals.RedirectError(.invalidURL(nil))
+                }
+
                 // What the strategy kept of the candidate's URL is already the destination. One it
                 // wrote itself is a URL like any other `Location`; rewriting the first again would
                 // send a destination through the rules a second time.
@@ -139,9 +168,12 @@ extension Internals.RedirectRequest {
 
 extension Internals.ResponseHead {
 
+    /// `url` is the one the response was requested at, without the user and password a `Location`
+    /// may have put in it: what a strategy is handed of a response is reported, not requested, and
+    /// `URLSession`'s `ResponseHead` is made the same way.
     init(_ head: HTTPResponseHead, url: String) {
         self.init(
-            url: url,
+            url: Internals.RedirectSanitizer.removingUserInfo(from: url),
             status: .init(code: UInt(head.status.code), reason: head.status.reasonPhrase),
             version: .init(minor: Int(head.version.minor), major: Int(head.version.major)),
             headers: head.headers.map { .init(name: $0.name, value: $0.value) },

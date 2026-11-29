@@ -4,6 +4,7 @@
 
 import Configuration
 import Crypto
+import RequestDLInternals
 
 /// A property that derives declarative request properties from an external configuration source.
 ///
@@ -87,7 +88,7 @@ import Crypto
 ///   ``SPKIHash/init(_:algorithm:)-(S,_)`` directly for SHA-384/SHA-512 pins.
 /// - `redirect` (scoped, optional): passed to ``Session``. Reads `redirect.mode` (`"follow"` or
 ///   `"disallow"`; absent entirely, the key contributes nothing rather than assuming either).
-///   `"follow"` additionally reads `redirect.maxRedirects` (int, default `5`) and
+///   `"follow"` additionally reads `redirect.maxRedirects` (int, default `20`, as for a session that says nothing) and
 ///   `redirect.allowCycles` (bool, default `false`), passed to
 ///   ``Session/enableRedirectFollow(max:allowCycles:)``; `"disallow"` is passed to
 ///   ``Session/disableRedirect()``.
@@ -406,7 +407,9 @@ public struct Configured: Property {
 
         switch mode {
         case "follow":
-            let maximum = try await Self.int(reader, "maxRedirects", context: .invalidRedirectConfiguration) ?? 5
+            let maximum =
+                try await Self.int(reader, "maxRedirects", context: .invalidRedirectConfiguration)
+                ?? Internals.RedirectConfiguration.defaultMaximum
 
             guard maximum >= 0 else {
                 throw ConfiguredError(context: .invalidRedirectConfiguration)

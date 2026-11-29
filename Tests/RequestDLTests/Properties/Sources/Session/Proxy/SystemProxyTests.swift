@@ -5,6 +5,8 @@
 import Testing
 
 @testable import RequestDL
+@testable import RequestDLInternals
+@testable import RequestDLTestSupport
 
 #if canImport(FoundationEssentials)
 import FoundationEssentials
@@ -29,6 +31,78 @@ struct SystemProxyTests {
         // test's control. Reaching here without throwing confirms the property wired
         // `resolvesSystemProxy` through to proxy resolution.
         _ = resolved.session.configuration.proxy
+    }
+
+    /// The machine a test runs on has no system proxy (and a CI runner almost never does), so what
+    /// the system answers is stood in for: a build asked to resolve it gets the proxy, and one that
+    /// is not asked never goes looking.
+    @Test
+    func systemProxy_whenTheBuildResolvesIt_usesWhatTheSystemAnswers() async throws {
+        // Given
+        let asked = LockedValueBox(0)
+
+        // When
+        let resolved = try await SystemProxyLookup.$resolver.withValue(Self.systemAnswers(with: asked)) {
+            try await resolve(TestProperty { SystemProxy() })
+        }
+
+        // Then
+        #expect(resolved.session.configuration.proxy?.host == "system-proxy.example.test")
+        #expect(asked.withLockedValue { $0 } == 1)
+    }
+
+    /// What `BackgroundDownloadTask` does: the system's own process applies the system's settings,
+    /// so a `SystemProxy` is not looked up (no PAC script is fetched for it), and the session has no
+    /// proxy of its own for the task to refuse, on any network.
+    @Test
+    func systemProxy_whenTheBuildDoesNotResolveIt_neverAsksTheSystem() async throws {
+        // Given
+        let asked = LockedValueBox(0)
+
+        // When
+        let resolved = try await SystemProxyLookup.$resolver.withValue(Self.systemAnswers(with: asked)) {
+            try await Resolve(
+                root: TestProperty {
+                    SystemProxy(onPACFailure: .fail)
+                },
+                environment: .init(),
+                resolvesSystemProxy: false
+            ).build()
+        }
+
+        // Then
+        #expect(resolved.session.configuration.proxy == nil)
+        #expect(asked.withLockedValue { $0 } == 0)
+    }
+
+    /// The same build still sees an explicit `Proxy`, which is what the task refuses.
+    @Test
+    func systemProxy_whenTheBuildDoesNotResolveIt_stillCarriesAnExplicitProxy() async throws {
+        // Given / When
+        let resolved = try await Resolve(
+            root: TestProperty {
+                Proxy(host: "proxy.example.com", port: 8_080, connection: .http)
+                SystemProxy()
+            },
+            environment: .init(),
+            resolvesSystemProxy: false
+        ).build()
+
+        // Then
+        #expect(resolved.session.configuration.proxy?.host == "proxy.example.com")
+    }
+
+    private static func systemAnswers(with asked: LockedValueBox<Int>) -> SystemProxyLookup.Resolver {
+        { _, _, _ in
+            asked.withLockedValue { $0 += 1 }
+
+            return Internals.Proxy(
+                host: "system-proxy.example.test",
+                port: 3_128,
+                connection: .http,
+                authorization: nil
+            )
+        }
     }
 
     @Test

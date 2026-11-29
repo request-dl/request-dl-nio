@@ -55,6 +55,15 @@ extension Internals {
                 throw HTTPClientError.redirectLimitReached
             }
 
+            // AsyncHTTPClient before 1.42.5 read a port that does not fit in an `Int` as no port,
+            // and followed the `Location` to the scheme's default one. The fork refuses it now,
+            // and so does this: a port that is not a number from 0 to 65535 is not a place to
+            // send the request, and the rule does not depend on which fork is resolved. Before a rule
+            // rewrites the `Location`: one that covers the host replaces the port.
+            guard Internals.URLPortValidation.isValid(url: context.redirectRequest.url) else {
+                throw Internals.RedirectError(.invalidURL(nil))
+            }
+
             var request = context.redirectRequest
 
             // First, so that the cycle check below compares the URL that would actually be
@@ -78,8 +87,21 @@ extension Internals {
             // it compared the previous hop with the `Location`, and a rule can map a `Location` on
             // the same origin to another one. This takes off everything a redirect to another
             // origin must not carry, `Host` included.
-            if let previousURL = context.history.last?.request.url {
+            if let previous = context.history.last?.request {
+                let previousURL = previous.url
                 var headers = Internals.HTTPHeaders(request.headers)
+
+                // AsyncHTTPClient compared the URLs as written, so a `Location` that spells the host
+                // in another case, or names the scheme's default port, lost the credentials it
+                // keeps for the same origin. The origins are compared as they are here, and
+                // `URLSession` agrees.
+                Internals.RedirectSanitizer.restoreCredentials(
+                    in: &headers,
+                    from: Internals.HTTPHeaders(previous.headers),
+                    previousURL: previousURL,
+                    newURL: request.url
+                )
+
                 Internals.RedirectSanitizer.sanitize(
                     &headers,
                     from: previousURL,

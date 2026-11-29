@@ -74,7 +74,7 @@ extension RequestConfiguration {
 
         let leftBehind: Set<String>
 
-        if Self.isSameOrigin(self.url, url) {
+        if Internals.RedirectSanitizer.isSameOrigin(self.url, url) {
             leftBehind = []
         } else if forwardsCredentialsToOtherOrigins {
             leftBehind = Self.headersNeverSentToAnotherOrigin.union(headersHiddenAtOtherOrigins)
@@ -148,29 +148,6 @@ extension RequestConfiguration {
     }
 
     private static let defaultPorts = ["http": 80, "https": 443]
-
-    /// Whether both URLs have the same scheme, host and port (RFC 6454). A URL that cannot be read
-    /// is on no origin.
-    private static func isSameOrigin(_ first: String, _ second: String) -> Bool {
-        guard let first = origin(of: first), let second = origin(of: second) else {
-            return false
-        }
-
-        return first == second
-    }
-
-    private static func origin(of string: String) -> [String]? {
-        guard
-            let url = URL(string: string),
-            let scheme = url.scheme?.lowercased(),
-            let host = url.host?.lowercased(),
-            let port = url.port ?? defaultPorts[scheme]
-        else {
-            return nil
-        }
-
-        return [scheme, host, String(port)]
-    }
 }
 
 extension HTTPHeaders {

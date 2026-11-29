@@ -56,6 +56,20 @@ struct URLOverrideEndpointTests {
         #expect(rule.isSameOrigin(as: withPort))
     }
 
+    // MARK: - Port
+
+    /// A rule that maps to a port that does not fit in 16 bits would send the redirect it covers to
+    /// a URL that ends the process on `.nio` (NIOCore traps in `in_port_t(port)`).
+    @Test(arguments: ["https://127.0.0.1:99999/v1", "http://example.com:65536"])
+    func parsing_aPortAbove65535_throws(_ url: String) {
+        let error = #expect(throws: URLOverrideError.self) {
+            try URLOverrideEndpoint(parsing: url)
+        }
+
+        #expect(error?.context == .invalidURL)
+        #expect(error?.url == url)
+    }
+
     // MARK: - Percent-encoded delimiters in the host
 
     /// `URLComponents.host` is percent-decoded: an `%23`, `%2F`, `%3F` or `%40` in the host of a

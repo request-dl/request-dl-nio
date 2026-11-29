@@ -51,9 +51,12 @@ extension Internals {
 
         /// Whether `lhs` and `rhs` share an origin (scheme, host, and port), per RFC 6454.
         ///
-        /// Mirrors `AsyncHTTPClient`'s own (internal, so not reachable from here)
-        /// `URL.hasTheSameOrigin(as:)`, which its `transformRequestForRedirect` uses for the same
-        /// decision. A URL that doesn't parse has no origin to share, so it is not the same.
+        /// Scheme and host are compared without regard to case, and a port that is left out is the
+        /// scheme's default, so `http://example.com` and `HTTP://EXAMPLE.com:80` are one origin.
+        /// `AsyncHTTPClient`'s own (internal, so not reachable from here) `transformRequestForRedirect`
+        /// compares them as written, and takes the credentials off a redirect between two spellings
+        /// of the same origin; ``restoreCredentials(in:from:previousURL:newURL:)`` gives them back.
+        /// A URL that doesn't parse has no origin to share, so it is not the same.
         package static func isSameOrigin(_ lhs: String, _ rhs: String) -> Bool {
             guard let lhs = URL(string: lhs), let rhs = URL(string: rhs) else {
                 return false
@@ -91,6 +94,34 @@ extension Internals {
             return components.string ?? url
         }
 
+        /// Puts back into `headers`, the candidate for a redirect from `previousURL` to `newURL`,
+        /// what `AsyncHTTPClient` took off it although both are one origin: its comparison is made
+        /// on the URLs as written (see ``isSameOrigin(_:_:)``), so a `Location` that spells the host
+        /// in another case, or names the scheme's default port, loses `Authorization`,
+        /// `Proxy-Authorization`, `Cookie` and `Origin` there, while `URLSession` keeps them for the
+        /// same redirect (its own `Location` comes back normalized). A header the candidate has is
+        /// left as it is.
+        ///
+        /// Does nothing when the two are not one origin, which is what the headers were taken off
+        /// for. What the caller marked with `hiddenOnRedirect(_:)` is the sanitizer's to remove
+        /// afterwards.
+        package static func restoreCredentials(
+            in headers: inout Internals.HTTPHeaders,
+            from previous: Internals.HTTPHeaders,
+            previousURL: String,
+            newURL: String
+        ) {
+            guard isSameOrigin(previousURL, newURL) else {
+                return
+            }
+
+            for name in credentialHeaders where !headers.contains(name: name) {
+                if let value = previous.first(name: name) {
+                    headers.add(name: name, value: value)
+                }
+            }
+        }
+
         /// The names of the headers a hop must not carry: those of ``crossOriginHeaders`` and of
         /// `hidden`'s `otherOrigins` when it goes to another origin, and `hidden`'s `anyRedirect`
         /// on every hop.
@@ -126,8 +157,23 @@ extension Internals {
 
 extension URL {
 
-    /// Whether `self` and `other` share an origin (scheme, host, and port), per RFC 6454.
+    /// Whether `self` and `other` share an origin (scheme, host, and port), per RFC 6454: scheme
+    /// and host without regard to case, and a port that is left out is the scheme's default. See
+    /// ``Internals/RedirectSanitizer/isSameOrigin(_:_:)``.
     func hasTheSameOrigin(as other: URL) -> Bool {
-        host == other.host && scheme == other.scheme && port == other.port
+        origin == other.origin
+    }
+
+    private var origin: [String?] {
+        let scheme = self.scheme?.lowercased()
+
+        var host = self.host?.lowercased()
+        if let bare = host, bare.hasPrefix("["), bare.hasSuffix("]") {
+            host = String(bare.dropFirst().dropLast())
+        }
+
+        let port = self.port ?? scheme.flatMap(Internals.URLOverrides.Endpoint.defaultPort(forScheme:))
+
+        return [scheme, host, port.map(String.init)]
     }
 }

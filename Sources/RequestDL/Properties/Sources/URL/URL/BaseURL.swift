@@ -2,6 +2,8 @@
 // See LICENSE for this package's licensing information.
 //
 
+import RequestDLInternals
+
 /// The `BaseURL` is the entry point as it specifies the scheme and host to be queried during the request.
 ///
 /// ## Overview
@@ -73,6 +75,16 @@ public struct BaseURL: Property {
                 )
             }
 
+            // A port that does not fit in 16 bits ends the process on `.nio` and
+            // `.nioTransportServices` (see `Internals.URLPortValidation`), and is not one a
+            // request can be sent to on any other.
+            guard Internals.URLPortValidation.isValid(hostAndPort: host) else {
+                throw BaseURLError(
+                    context: .unexpectedHost,
+                    baseURL: URLUserInfo.redacting(host: host)
+                )
+            }
+
             make.requestConfiguration.baseURL = "\(scheme.rawValue)://\(host)"
         }
     }
@@ -107,7 +119,10 @@ public struct BaseURL: Property {
     ///
     /// - Parameters:
     ///    - scheme: The url scheme chosen.
-    ///    - host: The string host only.
+    ///    - host: The string host only, with a port if it has one (`"127.0.0.1:8080"`). A port
+    ///    that is not a number from 0 to 65535 is refused with a ``BaseURLError``
+    ///    (``BaseURLError/Context/unexpectedHost``): the request would never be sent, and on
+    ///    `.nio` and `.nioTransportServices` it would end the process.
     ///
     public init(_ scheme: URLScheme, host: String) {
         self.scheme = scheme

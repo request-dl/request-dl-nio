@@ -8,6 +8,7 @@ import Crypto
 import Testing
 
 @testable import RequestDL
+@testable import RequestDLInternals
 @testable import RequestDLTestSupport
 
 #if canImport(FoundationEssentials)
@@ -137,6 +138,138 @@ struct BackgroundDownloadTaskTests {
         }
     }
 
+    /// The system's process has its own cookie storage and never the jar, so a jar would be
+    /// ignored. Refused before anything is scheduled.
+    @Test
+    func result_whenACookieJarIsGiven_throwsUnsupportedConfigurationError() async throws {
+        let task = BackgroundDownloadTask(
+            id: "episode-42",
+            destination: URL(fileURLWithPath: "/tmp/episode-42.mp3")
+        ) {
+            BaseURL("localhost")
+
+            Session()
+                .cookieJar(CookieJar())
+        }
+
+        do {
+            try await task.result()
+            Issue.record("Expected BackgroundDownloadUnsupportedConfigurationError")
+        } catch let error as BackgroundDownloadUnsupportedConfigurationError {
+            guard case .cookieJar = error.reason else {
+                Issue.record("Expected .cookieJar, got \(error.reason)")
+                return
+            }
+            #expect((error as any Error).localizedDescription == error.description)
+            #expect(error.description.contains("cookieJar"))
+        }
+    }
+
+    /// The system's process connects the way the system is configured to, not through the proxy
+    /// of `content`. Refused before anything is scheduled.
+    @Test
+    func result_whenAProxyIsDeclared_throwsUnsupportedConfigurationError() async throws {
+        let task = BackgroundDownloadTask(
+            id: "episode-42",
+            destination: URL(fileURLWithPath: "/tmp/episode-42.mp3")
+        ) {
+            BaseURL("localhost")
+
+            Proxy(host: "proxy.example.com", port: 8_080, connection: .http)
+        }
+
+        do {
+            try await task.result()
+            Issue.record("Expected BackgroundDownloadUnsupportedConfigurationError")
+        } catch let error as BackgroundDownloadUnsupportedConfigurationError {
+            guard case .proxy = error.reason else {
+                Issue.record("Expected .proxy, got \(error.reason)")
+                return
+            }
+            #expect((error as any Error).localizedDescription == error.description)
+            #expect(error.description.contains("proxy"))
+        }
+    }
+
+    /// A system that has a proxy (a corporate network, Proxyman) must not change what the same code
+    /// does: the download is not asked about it, and so is not refused for it. The jar is what ends
+    /// this one (it is checked before a proxy is), so `.cookieJar` shows whatever happens to the
+    /// proxy: only the count of asks pins that the system was not asked.
+    @Test
+    func result_whenASystemProxyIsDeclaredAndTheSystemHasOne_doesNotAskForItNorRefuseIt() async throws {
+        let asked = LockedValueBox(0)
+
+        let resolver: SystemProxyLookup.Resolver = { _, _, _ in
+            asked.withLockedValue { $0 += 1 }
+
+            return Internals.Proxy(
+                host: "system-proxy.example.test",
+                port: 3_128,
+                connection: .http,
+                authorization: nil
+            )
+        }
+
+        let task = BackgroundDownloadTask(
+            id: "episode-42",
+            destination: URL(fileURLWithPath: "/tmp/episode-42.mp3")
+        ) {
+            BaseURL("localhost")
+
+            SystemProxy()
+
+            Session()
+                .cookieJar(CookieJar())
+        }
+
+        var reason: BackgroundDownloadUnsupportedConfigurationError.Reason?
+
+        do {
+            try await SystemProxyLookup.$resolver.withValue(resolver) {
+                try await task.result()
+            }
+        } catch let error as BackgroundDownloadUnsupportedConfigurationError {
+            reason = error.reason
+        }
+
+        #expect(reason == .cookieJar)
+        #expect(asked.withLockedValue { $0 } == 0)
+    }
+
+    /// The system decodes `br` whoever's decompressor is named so, and a download continued later
+    /// from resume data could not tell its still-encoded file from one the system decoded.
+    /// Refused before anything is scheduled.
+    @Test
+    func result_whenACustomDecompressorIsNamedBr_throwsUnsupportedConfigurationError() async throws {
+        let task = BackgroundDownloadTask(
+            id: "episode-42",
+            destination: URL(fileURLWithPath: "/tmp/episode-42.mp3")
+        ) {
+            BaseURL("localhost")
+
+            Session()
+                .decompressionAlgorithms([UppercaseDecompressor(), NamedBrDecompressor()])
+        }
+
+        do {
+            try await task.result()
+            Issue.record("Expected BackgroundDownloadUnsupportedConfigurationError")
+        } catch let error as BackgroundDownloadUnsupportedConfigurationError {
+            guard case .customAlgorithmNamedLikeSystemEncoding = error.reason else {
+                Issue.record("Expected .customAlgorithmNamedLikeSystemEncoding, got \(error.reason)")
+                return
+            }
+            #expect((error as any Error).localizedDescription == error.description)
+            #expect(error.description.contains("decompression"))
+        }
+    }
+
+    private struct NamedBrDecompressor: Decompressor {
+        var contentEncodingValue: String { "br" }
+
+        func callAsFunction() throws -> any DecompressorStream { UppercaseDecompressor.Stream() }
+    }
+
     private struct UppercaseDecompressor: Decompressor {
         var contentEncodingValue: String { "upper" }
 
@@ -244,6 +377,9 @@ struct BackgroundDownloadTaskTests {
             }
             #expect((error as any Error).localizedDescription == error.description)
             #expect(error.description.contains("SHA-256"))
+            // A pin is a server trust setting, not a client certificate.
+            #expect(error.description.contains("server trust configuration"))
+            #expect(!error.description.contains("client certificate"))
         }
     }
 }

@@ -15,8 +15,10 @@ import protocol Foundation.LocalizedError
 /// An error thrown when a ``BackgroundDownloadTask``'s content configures a client certificate
 /// (mTLS) or SPKI pinning in a shape that can't survive a relaunch, lists decompression
 /// algorithms in a combination it can't decode (see
-/// ``Reason/nativeAlgorithmNextToCustomAlgorithm``), or asks for a header to be removed from a
-/// redirect (see ``Reason/hiddenOnRedirectHeaders``).
+/// ``Reason/nativeAlgorithmNextToCustomAlgorithm`` and
+/// ``Reason/customAlgorithmNamedLikeSystemEncoding``), asks for a header to be removed from a
+/// redirect (see ``Reason/hiddenOnRedirectHeaders``), or declares a cookie jar or a proxy that
+/// the system's process would not use (see ``Reason/cookieJar`` and ``Reason/proxy``).
 ///
 /// A background download can outlive the process that started it: the delegate answering a
 /// challenge after the app relaunches has no `Property` tree left to resolve
@@ -75,6 +77,32 @@ public struct BackgroundDownloadUnsupportedConfigurationError: Error, Sendable {
         /// instead of ignoring the marker. A foreground task honors it.
         case hiddenOnRedirectHeaders
 
+        /// A ``CookieJar`` was given to the session with ``Session/cookieJar(_:)``. A background
+        /// download runs in the system's own process, which reads and writes its own cookie
+        /// storage and never the jar, so the cookies of the jar would not be sent and the ones the
+        /// server sets would not reach it. The download is refused when it is scheduled instead of
+        /// ignoring the jar. A foreground task uses it.
+        case cookieJar
+
+        /// A ``Proxy`` was declared. A background download runs in the system's own process,
+        /// which connects the way the system is configured to and does not take a proxy from the
+        /// request, so the download would go through a different proxy than the one declared, or
+        /// none. It is refused when it is scheduled instead of ignoring the proxy. A foreground
+        /// task uses it. ``SystemProxy`` is not refused: the system's settings are what it asks
+        /// for, and what a background download uses.
+        case proxy
+
+        /// A ``Decompressor`` of your own declares `gzip`, `x-gzip`, `deflate`, `br`, `identity` or
+        /// `*` as its encoding, in ``Session/decompressionAlgorithms(_:limit:)``. The system
+        /// decodes `gzip`, `deflate` and `br` whoever's decompressor is configured under the name,
+        /// so yours would never run in a background download and the file would be handed over as
+        /// the system decoded it. Besides, once such a name is in `Accept-Encoding`, a download that is
+        /// continued later from resume data can't tell a file that is still encoded from one the
+        /// system decoded, and could hand over bytes that are still encoded as complete. The list
+        /// is refused when the download is scheduled instead. Give the codec a name of its own. A
+        /// foreground `.urlSession` request accepts it.
+        case customAlgorithmNamedLikeSystemEncoding
+
         // MARK: - Inits
 
         init(_ reason: Internals.ClientIdentityDescriptor.ResolutionError) {
@@ -130,12 +158,18 @@ extension BackgroundDownloadUnsupportedConfigurationError: CustomStringConvertib
 
     public var description: String {
         switch reason {
-        case .nativeAlgorithmNextToCustomAlgorithm:
+        case .incompleteClientIdentity, .nonFileBackedSource, .passwordProtectedPrivateKey:
+            return "BackgroundDownloadTask can't use this client certificate configuration: \(reason.description)"
+        case .spkiPinningAlgorithmNotSupported:
+            return "BackgroundDownloadTask can't use this server trust configuration: \(reason.description)"
+        case .nativeAlgorithmNextToCustomAlgorithm, .customAlgorithmNamedLikeSystemEncoding:
             return "BackgroundDownloadTask can't use this decompression configuration: \(reason.description)"
         case .hiddenOnRedirectHeaders:
             return "BackgroundDownloadTask can't use this redirect configuration: \(reason.description)"
-        default:
-            return "BackgroundDownloadTask can't use this client certificate configuration: \(reason.description)"
+        case .cookieJar:
+            return "BackgroundDownloadTask can't use this cookie configuration: \(reason.description)"
+        case .proxy:
+            return "BackgroundDownloadTask can't use this proxy configuration: \(reason.description)"
         }
     }
 }
@@ -178,6 +212,31 @@ extension BackgroundDownloadUnsupportedConfigurationError.Reason: CustomStringCo
                 background download on its own, without asking the app, so the header would still \
                 be sent to whichever host a redirect names. Remove hiddenOnRedirect(_:), or use \
                 DownloadTask in the foreground, which removes the header from the redirect.
+                """
+        case .cookieJar:
+            return
+                """
+                Session.cookieJar(_:) can't be used here -- a background download runs in the \
+                system's own process, which uses its own cookie storage and never the jar, so the \
+                cookies of the jar would not be sent and the ones the server sets would not be \
+                stored in it. Remove cookieJar(_:), or use DownloadTask in the foreground.
+                """
+        case .proxy:
+            return
+                """
+                Proxy can't be used here -- a background download runs in the \
+                system's own process, which connects the way the system is configured to and does \
+                not take a proxy from the request, so the download would not go through the one \
+                declared. Remove the proxy, or use DownloadTask in the foreground.
+                """
+        case .customAlgorithmNamedLikeSystemEncoding:
+            return
+                """
+                a Decompressor can't be named gzip, x-gzip, deflate, br, identity or * here -- the \
+                system decodes gzip, deflate and br by itself whoever's decompressor is configured \
+                under the name, so yours would never run, and a download continued from resume \
+                data could not tell a file that is still encoded from one the system decoded. Give \
+                the Decompressor a contentEncodingValue of its own.
                 """
         case .spkiPinningAlgorithmNotSupported:
             return

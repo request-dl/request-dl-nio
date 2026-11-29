@@ -251,6 +251,93 @@ struct InternalsNIORedirectStrategyAdapterTests {
         #expect(!resultingRequest.headers.contains(name: "Authorization"))
     }
 
+    /// AsyncHTTPClient compares the URLs as written, so the candidate for a `Location` spelling the
+    /// same origin another way has lost the credentials. The strategy is handed what is going to
+    /// be sent, which is what `URLSession` hands it too.
+    @Test(
+        arguments: [
+            ("http://localhost:8080/a", "http://LOCALHOST:8080/b"),
+            ("https://example.com/a", "https://example.com:443/b"),
+        ]
+    )
+    func redirectDecision_whenTheLocationSpellsTheSameOriginAnotherWay_handsTheStrategyTheCredentials(
+        previous: String,
+        next: String
+    ) throws {
+        // Given
+        let strategy = RecordingStrategy { context in .follow(context.redirectRequest) }
+        let adapter = Internals.NIORedirectStrategyAdapter(strategy: strategy)
+
+        var previousRequest = HTTPClientRequest(url: previous)
+        previousRequest.headers = ["Authorization": "Bearer secret", "Cookie": "session=abc"]
+
+        var candidate = HTTPClientRequest(url: next)
+        candidate.headers = ["X-Custom": "kept"]
+
+        // When
+        let decision = try adapter.redirectDecision(
+            for: HTTPClientRedirectContext(
+                redirectRequest: candidate,
+                response: .init(version: .http1_1, status: .found),
+                history: [
+                    HTTPClientRequestResponse(
+                        request: previousRequest,
+                        responseHead: .init(version: .http1_1, status: .found)
+                    )
+                ],
+                redirectCount: 0
+            )
+        )
+
+        // Then
+        let seen = try #require(strategy.seenContext).redirectRequest
+        #expect(seen.headers.first(name: "Authorization") == "Bearer secret")
+        #expect(seen.headers.first(name: "Cookie") == "session=abc")
+
+        guard case .follow(let resultingRequest) = decision else {
+            Issue.record("Expected .follow, got \(decision)")
+            return
+        }
+
+        #expect(resultingRequest.headers.first(name: "Authorization") == "Bearer secret")
+        #expect(resultingRequest.headers.first(name: "X-Custom") == "kept")
+    }
+
+    /// A `Location` can carry a user and password, and the URL of the hop it produced is what a
+    /// strategy gets of the response (and of every one before it). `URLSession`'s are stripped;
+    /// they are here too, so a strategy that logs them leaks nothing on one executor only.
+    @Test
+    func redirectDecision_whenAHopWasRequestedWithUserInfo_doesNotHandItToTheStrategy() throws {
+        // Given
+        let strategy = RecordingStrategy { context in .follow(context.redirectRequest) }
+        let adapter = Internals.NIORedirectStrategyAdapter(strategy: strategy)
+
+        let context = HTTPClientRedirectContext(
+            redirectRequest: HTTPClientRequest(url: "https://user:s3cret@example.com/c"),
+            response: .init(version: .http1_1, status: .found),
+            history: [
+                HTTPClientRequestResponse(
+                    request: HTTPClientRequest(url: "https://example.com/a"),
+                    responseHead: .init(version: .http1_1, status: .found)
+                ),
+                HTTPClientRequestResponse(
+                    request: HTTPClientRequest(url: "https://user:s3cret@example.com/b?q=1"),
+                    responseHead: .init(version: .http1_1, status: .found)
+                ),
+            ],
+            redirectCount: 1
+        )
+
+        // When
+        _ = try adapter.redirectDecision(for: context)
+
+        // Then
+        let seen = try #require(strategy.seenContext)
+        #expect(seen.response.url == "https://example.com/b?q=1")
+        #expect(seen.history.map(\.response.url) == ["https://example.com/a", "https://example.com/b?q=1"])
+        #expect(!seen.history.map(\.response.url).joined().contains("s3cret"))
+    }
+
     // MARK: - Private methods
 
     private func context(_ candidate: HTTPClientRequest, from previousURL: String) -> HTTPClientRedirectContext {
@@ -298,6 +385,105 @@ extension InternalsNIORedirectStrategyAdapterTests {
         #expect(throws: Internals.InvalidMethodError.self) {
             try adapter.redirectDecision(for: context)
         }
+    }
+
+    /// AsyncHTTPClient reads a port that does not fit in an `Int` as no port, so the candidate it
+    /// hands over looks fine to the code that parses it. The text of the `Location` is what is
+    /// checked, and the strategy is not asked.
+    @Test(arguments: ["http://127.0.0.1:99999999999999999999/next", "http://127.0.0.1:12ab/next"])
+    func redirectDecision_whenTheCandidateHasAPortThatIsNotValid_failsWithoutAskingTheStrategy(url: String) {
+        let strategy = RecordingStrategy { _ in .doNotFollow }
+
+        let adapter = Internals.NIORedirectStrategyAdapter(strategy: strategy)
+
+        let context = HTTPClientRedirectContext(
+            redirectRequest: HTTPClientRequest(url: url),
+            response: .init(version: .http1_1, status: .found),
+            history: [
+                HTTPClientRequestResponse(
+                    request: HTTPClientRequest(url: "https://example.com/original"),
+                    responseHead: .init(version: .http1_1, status: .found)
+                )
+            ],
+            redirectCount: 0
+        )
+
+        #expect(throws: Internals.RedirectError.self) {
+            try adapter.redirectDecision(for: context)
+        }
+
+        #expect(strategy.seenContext == nil)
+    }
+
+    /// A rule that covers the host maps `:99999999999999999999` (no port to the parser, so the
+    /// default one) to its destination, a URL that is fine: the answer is refused before that, and
+    /// not followed to the destination.
+    @Test(arguments: ["99999999999999999999", "99999", "12ab"])
+    func redirectDecision_whenTheStrategyAnswersWithAPortThatIsNotValidAndARuleCoversTheHost_failsWithInvalidURL(
+        port: String
+    ) {
+        let strategy = RecordingStrategy { context in
+            var request = context.redirectRequest
+            request.url = "http://staging.example.test:\(port)/strategy"
+            return .follow(request)
+        }
+
+        let adapter = Internals.NIORedirectStrategyAdapter(
+            strategy: strategy,
+            urlOverrides: .init(rules: [
+                .init(
+                    origin: .init(scheme: "http", host: "staging.example.test", port: nil, pathComponents: []),
+                    destination: .init(scheme: "http", host: "127.0.0.1", port: 8080, pathComponents: [])
+                )
+            ])
+        )
+
+        let context = HTTPClientRedirectContext(
+            redirectRequest: HTTPClientRequest(url: "http://127.0.0.1:8080/redirected"),
+            response: .init(version: .http1_1, status: .found),
+            history: [
+                HTTPClientRequestResponse(
+                    request: HTTPClientRequest(url: "http://127.0.0.1:8080/start"),
+                    responseHead: .init(version: .http1_1, status: .found)
+                )
+            ],
+            redirectCount: 0
+        )
+
+        #expect(throws: Internals.RedirectError.self) {
+            try adapter.redirectDecision(for: context)
+        }
+    }
+
+    /// AsyncHTTPClient does not check the port of the URL a strategy answers with, and NIOCore
+    /// traps on one that does not fit in 16 bits: the process ends instead of the redirect failing.
+    @Test(arguments: ["http://127.0.0.1:99999/next", "http://127.0.0.1:65536/"])
+    func redirectDecision_whenTheStrategyAnswersWithAPortThatDoesNotFit_failsWithInvalidURL(url: String) {
+        let strategy = RecordingStrategy { context in
+            var request = context.redirectRequest
+            request.url = url
+            return .follow(request)
+        }
+
+        let adapter = Internals.NIORedirectStrategyAdapter(strategy: strategy)
+
+        let context = HTTPClientRedirectContext(
+            redirectRequest: HTTPClientRequest(url: "https://example.com/redirected"),
+            response: .init(version: .http1_1, status: .found),
+            history: [
+                HTTPClientRequestResponse(
+                    request: HTTPClientRequest(url: "https://example.com/original"),
+                    responseHead: .init(version: .http1_1, status: .found)
+                )
+            ],
+            redirectCount: 0
+        )
+
+        let error = #expect(throws: Internals.RedirectError.self) {
+            try adapter.redirectDecision(for: context)
+        }
+
+        #expect(error?.reason == .invalidURL(nil))
     }
 
     /// A strategy's headers are no more trusted than the caller's, and the error for a rejected

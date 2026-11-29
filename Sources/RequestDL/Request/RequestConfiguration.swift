@@ -5,6 +5,13 @@
 import RequestDLInternals
 import Tracing
 
+#if canImport(FoundationEssentials)
+import FoundationEssentials
+#else
+import class Foundation.ProcessInfo
+import struct Foundation.URLComponents
+#endif
+
 #if canImport(NIOCore)
 import AsyncHTTPClient
 import NIOCore
@@ -201,6 +208,39 @@ public struct RequestConfiguration: Sendable {
         hasDefaultUserAgent = false
     }
 
+    /// RequestDL's default `User-Agent` (what ``UserAgentHeader/init()`` writes), when the request
+    /// has none.
+    ///
+    /// For `.nio` and `.nioTransportServices`, which write no `User-Agent` of their own and are
+    /// refused by servers that want one (the GitHub API answers `403`), where `.urlSession` sends
+    /// the system's. A request that already has one keeps it, whatever it is, and so does an
+    /// explicit ``UserAgentHeader/init()``, which is that same value.
+    mutating func addDefaultUserAgentIfMissing() {
+        guard !headers.contains(name: "User-Agent") else {
+            return
+        }
+
+        headers.set(name: "User-Agent", value: Self.defaultUserAgent)
+    }
+
+    /// The `User-Agent` step every request goes through before it is sent, whichever request it
+    /// is: the one the caller made, and the `HEAD` a cache revalidation sends in its place.
+    ///
+    /// `.urlSession` reports the system's own in place of RequestDL's untouched default
+    /// (``dropDefaultUserAgentForNativeReporting()``); `.nio` and `.nioTransportServices` send none
+    /// of their own, so they get RequestDL's when there is none
+    /// (``addDefaultUserAgentIfMissing()``).
+    mutating func applyDefaultUserAgent(isURLSessionExecutor: Bool) {
+        if isURLSessionExecutor {
+            dropDefaultUserAgentForNativeReporting()
+        } else {
+            addDefaultUserAgentIfMissing()
+        }
+    }
+
+    /// Computed once: none of its inputs change while the process is running.
+    private static let defaultUserAgent = ProcessInfo.processInfo.userAgent
+
     #if canImport(NIOCore)
     /// - Parameter eventLoop: Hosts the task that streams the body, when there is one. See
     /// ``RequestBody/connect(writer:body:eventLoop:gate:)``.
@@ -216,6 +256,10 @@ public struct RequestConfiguration: Sendable {
         // AsyncHTTPClient lets an empty header name through; the rule is the one `.urlSession` has.
         try Internals.HeaderValidation.validate(headers)
 
+        // A port that does not fit in 16 bits is not an error for `HTTPClient.Request`: NIOCore
+        // traps on it when the connection target is made, and the process ends.
+        try validatePort()
+
         return try HTTPClient.Request(
             url: url,
             method: method.map { .init(rawValue: $0) } ?? .GET,
@@ -224,6 +268,88 @@ public struct RequestConfiguration: Sendable {
         )
     }
     #endif
+}
+
+extension RequestConfiguration {
+
+    /// Refuses a URL whose port is not a number from 0 to 65535 with the public `FlexibleURLError`,
+    /// the one a `FlexibleURL` gives for the same URL (a `BaseURL` has its own, `BaseURLError`):
+    /// this is where a URL that did not come from a property (a `CURLTask` command, the
+    /// `Location` of a resumable upload) meets the rule, when the request is built and not when it
+    /// is resolved. What the error carries of the URL is in
+    /// ``describing(url:)``.
+    fileprivate func validatePort() throws {
+        guard Internals.URLPortValidation.isValid(url: url) else {
+            throw FlexibleURLError(context: .invalidURL, url: Self.describing(url: url))
+        }
+    }
+
+    /// `url` as an error says it: with no user, password, query or fragment. A URL that did not
+    /// come from a property is one a caller did not write as a URL (a command line, an answer of a
+    /// server), and its query is often the capability the server gave the upload; an error ends up
+    /// in logs.
+    ///
+    /// Only what cannot be a secret is kept. A password can hold what a parser reads as the end of
+    /// the authority (a `/`, a `?`, a `#`) or no `@` at all (a full-width one, a `%40`), so a
+    /// parser is not trusted to have found the userinfo, and the userinfo is what is looked for:
+    ///
+    /// - A URL that parses and has a user or a password: the URL without them. Where the
+    ///   parser found them, it found where they end.
+    /// - A URL with an `@`, a `%40`, a full-width `@` or a small `@` (U+FF20, U+FE6B) anywhere
+    ///   in it, and no user or password found (what the parser took for a host and a port may be
+    ///   the start of a password): its scheme and nothing else. That includes an `@` that is only
+    ///   in a query: the error is not worth a guess about it.
+    /// - A URL with none of them has no userinfo, so what is wrong with it (a port that is not a
+    ///   number, a host with colons) is shown: the URL without its query and fragment.
+    ///
+    /// Text with no `://` is not a URL the error can say anything about and is not shown.
+    fileprivate static func describing(url: String) -> String {
+        let mayHaveUserInfo = Self.mayHaveUserInfo(url)
+
+        if var components = URLComponents(string: url), let scheme = components.scheme, components.host != nil {
+            guard components.user != nil || components.password != nil || !mayHaveUserInfo else {
+                return scheme + "://" + URLUserInfo.placeholder
+            }
+
+            components.user = nil
+            components.password = nil
+            components.query = nil
+            components.fragment = nil
+
+            return components.string ?? scheme + "://" + URLUserInfo.placeholder
+        }
+
+        guard let colon = url.firstIndex(of: ":"), url[url.index(after: colon)...].hasPrefix("//") else {
+            return url.isEmpty ? url : URLUserInfo.placeholder
+        }
+
+        guard !mayHaveUserInfo else {
+            return String(url[...colon]) + "//" + URLUserInfo.placeholder
+        }
+
+        return String(url[..<(url.firstIndex(where: { $0 == "?" || $0 == "#" }) ?? url.endIndex)])
+    }
+
+    /// `text` has what ends a userinfo, in any of its spellings.
+    private static func mayHaveUserInfo(_ text: String) -> Bool {
+        let endings: Set<Unicode.Scalar> = ["@", "\u{FF20}", "\u{FE6B}"]
+
+        if text.unicodeScalars.contains(where: endings.contains) {
+            return true
+        }
+
+        var rest = text[...]
+
+        while let percent = rest.firstIndex(of: "%") {
+            rest = rest[rest.index(after: percent)...]
+
+            if rest.hasPrefix("40") {
+                return true
+            }
+        }
+
+        return false
+    }
 }
 
 #if canImport(Darwin)
@@ -277,8 +403,15 @@ extension RequestConfiguration {
     /// would be dead weight the caller has to know to not rely on rather than something actually
     /// used.
     func buildURLRequestWithoutBody() throws -> URLRequest {
+        // Before the URL is parsed: the one that is refused for its port can be one `URL(string:)`
+        // refuses too, and an error that carries it carries what is in it.
+        //
+        // `URLSession` answers a port that does not fit with a connection error: the same one the
+        // other executor gives is thrown here.
+        try validatePort()
+
         guard let requestURL = URL(string: url) else {
-            throw InvalidRequestURLError(url: url)
+            throw InvalidRequestURLError(url: Self.describing(url: url))
         }
 
         // Before anything is added: `URLRequest` checks nothing, so a name of `X-A: injected` would

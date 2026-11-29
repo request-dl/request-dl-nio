@@ -299,7 +299,7 @@ extension Internals.URLOverrides.Endpoint {
         port ?? Self.defaultPort(forScheme: normalizedScheme)
     }
 
-    private static func defaultPort(forScheme scheme: String) -> Int? {
+    package static func defaultPort(forScheme scheme: String) -> Int? {
         switch scheme {
         case "http", "ws":
             return 80

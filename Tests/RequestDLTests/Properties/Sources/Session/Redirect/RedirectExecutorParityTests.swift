@@ -8,6 +8,10 @@ import Testing
 @testable import RequestDL
 @testable import RequestDLTestSupport
 
+#if canImport(Darwin)
+import Foundation
+#endif
+
 #if canImport(NIOCore)
 
 /// What a redirect carries and does, the same on every executor, end to end through the public API.
@@ -127,6 +131,269 @@ struct RedirectExecutorParityTests {
             // What the strategy is handed is what is going to be sent, not what the system left.
             #expect(seenByStrategy.withLockedValue { $0["Authorization"] } == "Bearer secret")
             #expect(seenByStrategy.withLockedValue { $0["Proxy-Authorization"] } == "Basic c2VjcmV0")
+        }
+    }
+
+    /// A `Location` with a port that does not fit in 16 bits used to end the process on `.nio` and
+    /// `.nioTransportServices`, inside AsyncHTTPClient (NIOCore's `in_port_t(port)` traps), and
+    /// `URLSession` followed it and failed with its own connection error. Now the request fails
+    /// with the same `RedirectError` on every executor, and nothing is sent to the port.
+    @Test(
+        arguments: TransferTestExecutor.allCases,
+        [Mode.standard, .follow, .strategy].flatMap { mode in
+            ["99999", "65536", "99999999999999999999"].map { (mode: mode, port: $0) }
+        }
+    )
+    func dataTask_whenTheLocationHasAPortThatDoesNotFit_failsWithTheRedirectError(
+        executor: TransferTestExecutor,
+        redirect: (mode: Mode, port: String)
+    ) async throws {
+        let (mode, port) = redirect
+
+        // Given
+        let server = try await ScriptedServer { _ in .redirect(to: "http://127.0.0.1:\(port)/") }
+
+        // When
+        var thrown: RedirectError?
+
+        do {
+            _ = try await DataTask {
+                BaseURL(.http, host: "127.0.0.1:\(server.port)")
+                Path("/start")
+
+                if mode == .strategy {
+                    executor.pinnedSession.onRedirect { context in
+                        .follow(context.redirectRequest)
+                    }
+                } else {
+                    mode.apply(to: executor.pinnedSession)
+                }
+            }
+            .result()
+        } catch let error as RedirectError {
+            thrown = error
+        }
+
+        let requests = server.requests
+        await server.shutdown()
+
+        // Then
+        #expect(thrown?.reason == .invalidURL)
+        #expect(requests.map(\.uri) == ["/start"])
+    }
+
+    /// A port that does not fit in an `Int` is no port to the parser, which reads it as the scheme's
+    /// default, so the `Location` is on the origin a rule covers. The rule must not turn it into a
+    /// URL that is fine: it is refused before the rule is applied.
+    @Test(arguments: TransferTestExecutor.allCases, [Mode.standard, .follow, .strategy])
+    func dataTask_whenTheLocationHasAPortThatOverflowsAndARuleCoversTheHost_failsWithTheRedirectError(
+        executor: TransferTestExecutor,
+        mode: Mode
+    ) async throws {
+        // Given
+        let server = try await ScriptedServer { _ in
+            .redirect(to: "http://staging.example.test:99999999999999999999/next")
+        }
+
+        // When
+        var thrown: RedirectError?
+
+        do {
+            _ = try await DataTask {
+                BaseURL(.http, host: "staging.example.test")
+                Path("/start")
+
+                URLOverride("http://127.0.0.1:\(server.port)", from: "http://staging.example.test")
+
+                mode.apply(to: executor.pinnedSession)
+            }
+            .result()
+        } catch let error as RedirectError {
+            thrown = error
+        }
+
+        let requests = server.requests
+        await server.shutdown()
+
+        // Then
+        #expect(thrown?.reason == .invalidURL)
+        #expect(requests.map(\.uri) == ["/start"])
+    }
+
+    /// The same for what a strategy answers with: a port that does not fit in an `Int` is read as the
+    /// default one, so the URL is on the origin a rule covers, and the rule must not turn it into a
+    /// URL that is fine.
+    @Test(arguments: TransferTestExecutor.allCases)
+    func dataTask_whenTheStrategyAnswersWithAPortThatOverflowsAndARuleCoversTheHost_failsWithTheRedirectError(
+        executor: TransferTestExecutor
+    ) async throws {
+        // Given
+        let server = try await ScriptedServer { _ in .redirect(to: "/next") }
+
+        // When
+        var thrown: RedirectError?
+
+        do {
+            _ = try await DataTask {
+                BaseURL(.http, host: "staging.example.test")
+                Path("/start")
+
+                URLOverride("http://127.0.0.1:\(server.port)", from: "http://staging.example.test")
+
+                executor.pinnedSession.onRedirect { context in
+                    var request = context.redirectRequest
+                    request.url = "http://staging.example.test:99999999999999999999/strategy"
+                    return .follow(request)
+                }
+            }
+            .result()
+        } catch let error as RedirectError {
+            thrown = error
+        }
+
+        let requests = server.requests
+        await server.shutdown()
+
+        // Then
+        #expect(thrown?.reason == .invalidURL)
+        #expect(requests.map(\.uri) == ["/start"])
+    }
+
+    /// A `Location` that names no place to send the request to is not offered to a strategy, so
+    /// `.doNotFollow` cannot keep the `3xx` as it can for a `Location` that is no URL at all: the
+    /// request fails, on every executor, and the strategy is never asked.
+    @Test(arguments: TransferTestExecutor.allCases, ["99999", "99999999999999999999"])
+    func dataTask_whenTheLocationHasAPortThatDoesNotFit_aStrategyIsNotAsked(
+        executor: TransferTestExecutor,
+        port: String
+    ) async throws {
+        // Given
+        let server = try await ScriptedServer { _ in .redirect(to: "http://127.0.0.1:\(port)/") }
+        let asked = LockedValueBox(false)
+
+        // When
+        var thrown: RedirectError?
+
+        do {
+            _ = try await DataTask {
+                BaseURL(.http, host: "127.0.0.1:\(server.port)")
+                Path("/start")
+
+                executor.pinnedSession.onRedirect { _ in
+                    asked.withLockedValue { $0 = true }
+                    return .doNotFollow
+                }
+            }
+            .result()
+        } catch let error as RedirectError {
+            thrown = error
+        }
+
+        await server.shutdown()
+
+        // Then
+        #expect(thrown?.reason == .invalidURL)
+        #expect(!asked.withLockedValue { $0 })
+    }
+
+    /// A strategy that writes its own URL is the app's code, but the URL can come from a header or a
+    /// body of the response. A port that does not fit in 16 bits is refused on every executor:
+    /// CFNetwork would keep its low 16 bits and send the request to port `P` for `P + 65536`.
+    @Test(arguments: TransferTestExecutor.allCases, ["wrapsToTheServer", "99999", "99999999999999999999"])
+    func dataTask_whenTheStrategyAnswersWithAPortThatDoesNotFit_failsWithTheRedirectError(
+        executor: TransferTestExecutor,
+        answer: String
+    ) async throws {
+        // Given
+        let server = try await ScriptedServer { _ in .redirect(to: "/next") }
+        let port = answer == "wrapsToTheServer" ? String(server.port + 65_536) : answer
+
+        // When
+        var thrown: RedirectError?
+
+        do {
+            _ = try await DataTask {
+                BaseURL(.http, host: "127.0.0.1:\(server.port)")
+                Path("/start")
+
+                executor.pinnedSession.onRedirect { context in
+                    var request = context.redirectRequest
+                    request.url = "http://127.0.0.1:\(port)/truncated"
+                    return .follow(request)
+                }
+            }
+            .result()
+        } catch let error as RedirectError {
+            thrown = error
+        }
+
+        let requests = server.requests
+        await server.shutdown()
+
+        // Then
+        #expect(thrown?.reason == .invalidURL)
+        #expect(requests.map(\.uri) == ["/start"])
+    }
+
+    /// A host is the same origin in whatever case it is spelled (RFC 6454). AsyncHTTPClient compares
+    /// the URLs as written and took `Authorization` off this redirect; `URLSession` is handed a
+    /// normalized `Location` and kept it, so the same request was a 401 on one executor and a 200 on
+    /// another.
+    ///
+    /// The host is the address of the server as an IPv4-mapped IPv6 literal, whose hexadecimal
+    /// digits have a case, and no name to look up: `localhost` against `LOCALHOST` is the same test
+    /// until `localhost` resolves to `::1` first, where whatever else listens on `::1:<port>`
+    /// answers in place of this server.
+    @Test(arguments: TransferTestExecutor.allCases, [Mode.standard, .follow, .strategy])
+    func dataTask_whenRedirectedToTheSameHostInAnotherCase_keepsTheCredentials(
+        executor: TransferTestExecutor,
+        mode: Mode
+    ) async throws {
+        // Given
+        let port = LockedValueBox("")
+
+        let server = try await ScriptedServer { received in
+            received.uri == "/start"
+                ? .redirect(to: "http://[::FFFF:7F00:1]:\(port.withLockedValue { $0 })/next")
+                : .ok()
+        }
+
+        port.withLockedValue { $0 = "\(server.port)" }
+        let seenByStrategy = LockedValueBox<String?>(nil)
+
+        // When
+        let result = try await DataTask {
+            BaseURL(.http, host: "[::ffff:7f00:1]:\(server.port)")
+            Path("/start")
+            CustomHeader(name: "Authorization", value: "Bearer secret")
+            CustomHeader(name: "Proxy-Authorization", value: "Basic c2VjcmV0")
+
+            if mode == .strategy {
+                executor.pinnedSession.onRedirect { context in
+                    seenByStrategy.withLockedValue {
+                        $0 = context.redirectRequest.headers.first(name: "Authorization")
+                    }
+                    return .follow(context.redirectRequest)
+                }
+            } else {
+                mode.apply(to: executor.pinnedSession)
+            }
+        }
+        .result()
+
+        let requests = server.requests
+        await server.shutdown()
+
+        // Then
+        #expect(result.head.status.code == 200)
+        #expect(requests.map(\.uri) == ["/start", "/next"])
+
+        let last = try #require(requests.last)
+        #expect(last.header("Authorization") == "Bearer secret")
+        #expect(last.header("Proxy-Authorization") == "Basic c2VjcmV0")
+
+        if mode == .strategy {
+            #expect(seenByStrategy.withLockedValue { $0 } == "Bearer secret")
         }
     }
 
@@ -287,9 +554,11 @@ struct RedirectExecutorParityTests {
     }
 
     /// A `Location` that is no URL at all (`http://[bad`): the redirect is not followed and the
-    /// `3xx` is the response. Only the AsyncHTTPClient executors: `URLSession` fails the exchange
-    /// with `NSURLErrorDomain` -1003 before the redirect reaches the delegate, which cannot be
-    /// changed from here, and `Session.enableRedirectFollow(max:allowCycles:)` documents it.
+    /// `3xx` is the response. Only the AsyncHTTPClient executors: `URLSession` is handed the URL
+    /// with the bad character escaped, runs the redirect handling on it (a strategy is asked) and
+    /// then fails the exchange with its own `NSURLErrorDomain` error, which cannot be changed from
+    /// here. `Session.enableRedirectFollow(max:allowCycles:)` documents it, and the test below
+    /// pins it.
     @Test(arguments: TransferTestExecutor.allCases.filter(\.isNIO), [Mode.standard, .follow, .strategy])
     func dataTask_whenTheLocationIsNotAURL_returnsTheRedirectResponse(
         executor: TransferTestExecutor,
@@ -314,6 +583,43 @@ struct RedirectExecutorParityTests {
         #expect(result.head.status.code == 302)
         #expect(requests.map(\.uri) == ["/start"])
     }
+
+    #if canImport(Darwin)
+    /// What the doc of `Session.enableRedirectFollow(max:allowCycles:)` says of `URLSession`: the
+    /// strategy is asked about the escaped URL, and the system then fails with its own error.
+    @Test
+    func dataTask_whenTheLocationIsNotAURL_urlSessionAsksTheStrategyAndFailsWithItsOwnError() async throws {
+        // Given
+        let server = try await ScriptedServer { _ in .redirect(to: "http://[bad") }
+        let askedAbout = LockedValueBox<String?>(nil)
+
+        // When
+        var thrown: URLError?
+
+        do {
+            _ = try await DataTask {
+                BaseURL(.http, host: "127.0.0.1:\(server.port)")
+                Path("/start")
+
+                TransferTestExecutor.urlSession.pinnedSession.onRedirect { context in
+                    askedAbout.withLockedValue { $0 = context.redirectRequest.url }
+                    return .follow(context.redirectRequest)
+                }
+            }
+            .result()
+        } catch let error as URLError {
+            thrown = error
+        }
+
+        let requests = server.requests
+        await server.shutdown()
+
+        // Then
+        #expect(askedAbout.withLockedValue { $0 } == "http://%5Bbad/")
+        #expect(thrown?.code == .cannotFindHost)
+        #expect(requests.map(\.uri) == ["/start"])
+    }
+    #endif
 
     /// The `Location` is followed as the server wrote it, but the user and password in it are not
     /// reported back in `ResponseHead.url`, which goes to logs as often as not.
@@ -425,11 +731,61 @@ struct RedirectExecutorParityTests {
         )
     }
 
+    /// A session that says nothing about redirects follows 20, as `URLSession` does on its own, on
+    /// every executor: a chain of 20 arrives, and the 21st hop fails with the limit being reached.
+    /// It was 5 on every executor, where URLSession, OkHttp and the Fetch standard follow 20.
+    @Test(arguments: TransferTestExecutor.allCases, [(hops: 6, arrives: true), (20, true), (21, false)])
+    func dataTask_whenTheSessionSaysNothingAboutRedirects_follows20(
+        executor: TransferTestExecutor,
+        chain: (hops: Int, arrives: Bool)
+    ) async throws {
+        // Given
+        let hops = chain.hops
+
+        let server = try await ScriptedServer { received in
+            let hop = received.uri.split(separator: "/").last.flatMap { Int($0) } ?? 0
+            return hop < hops ? .redirect(to: "/hop/\(hop + 1)") : .ok()
+        }
+
+        // When
+        let outcome: Result<Int, any Error> = await {
+            do {
+                let result = try await completing(within: 60) {
+                    try await DataTask {
+                        BaseURL(.http, host: "127.0.0.1:\(server.port)")
+                        Path("/hop/0")
+
+                        executor.pinnedSession
+                    }
+                    .result()
+                }
+
+                return .success(Int(result.head.status.code))
+            } catch {
+                return .failure(error)
+            }
+        }()
+
+        await server.shutdown()
+
+        // Then
+        if chain.arrives {
+            #expect((try? outcome.get()) == 200)
+        } else {
+            let error = try #require(outcome.failureValue as? RedirectError)
+            #expect(error.reason == .limitReached)
+        }
+    }
+
     /// `.urlSession` stops a chain at 20 redirects on its own, whatever `max` is: what it fails
     /// with is the limit being reached, not the system's error.
-    @Test(arguments: TransferTestExecutor.allCases)
+    ///
+    /// `Int.max` is how a caller asks for no limit of its own: the NIO executors then follow
+    /// whatever length, and `.urlSession` still stops at the system's 20.
+    @Test(arguments: TransferTestExecutor.allCases, [100, Int.max])
     func dataTask_whenTheChainIsLongerThanWhatTheExecutorCanFollow_failsOrFollowsButNeverWithTheSystemError(
-        executor: TransferTestExecutor
+        executor: TransferTestExecutor,
+        max: Int
     ) async throws {
         // Given: 25 redirects, and a `max` that allows them all.
         let hops = 25
@@ -447,7 +803,7 @@ struct RedirectExecutorParityTests {
                         BaseURL(.http, host: "127.0.0.1:\(server.port)")
                         Path("/hop/0")
 
-                        executor.pinnedSession.enableRedirectFollow(max: 100, allowCycles: false)
+                        executor.pinnedSession.enableRedirectFollow(max: max, allowCycles: false)
                     }
                     .result()
                 }

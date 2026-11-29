@@ -77,9 +77,8 @@ extension Internals {
         /// identity, and cached for the lifetime of this client, mirroring
         /// NIOSSL's own per-connection `TLSConfiguration` caching in `Internals.ClientManager`.
         /// `nil` when the resolved request carries no TLS customization at all.
-        /// - Parameter redirectConfiguration: Defaults to AsyncHTTPClient's own default
-        /// (`.follow(max: 5, allowCycles: false)`, see `HTTPClient.Configuration.RedirectConfiguration.init()`)
-        /// so a caller that does not set `Internals.Session.Configuration.redirectConfiguration`
+        /// - Parameter redirectConfiguration: Defaults to what a session that declares none
+        /// follows (``Internals/RedirectConfiguration/default``) so a caller that does not set `Internals.Session.Configuration.redirectConfiguration`
         /// gets identical behavior regardless of which executor the session resolves to.
         /// - Parameter urlOverrides: The rules every redirect hop is rewritten with before it is
         /// followed, the way the first request already was. See ``Internals/URLOverrides``.
@@ -107,7 +106,7 @@ extension Internals {
         package init(
             configuration: URLSessionConfiguration,
             secureConnection: Internals.SecureConnection? = nil,
-            redirectConfiguration: Internals.RedirectConfiguration = .follow(max: 5, allowCycles: false),
+            redirectConfiguration: Internals.RedirectConfiguration = .default,
             urlOverrides: Internals.URLOverrides = .init(),
             hiddenHeaders: Internals.RedirectHiddenHeaders = .init(),
             proxy: Internals.Proxy? = nil,
@@ -1754,6 +1753,13 @@ extension Internals.URLSessionClient {
                     // it wrote itself is a URL like any other `Location`; rewriting the first again
                     // would send a destination through the rules a second time.
                     do {
+                        // Before a rule rewrites it, as for the `Location`: one that covers the host
+                        // replaces the port, and the answer would be followed to the destination
+                        // of the rule instead of failing, as it does without one.
+                        guard Internals.URLPortValidation.isValid(url: redirectRequest.url) else {
+                            throw Internals.RedirectError(.invalidURL(nil))
+                        }
+
                         if redirectRequest.url != candidateURL,
                             let url = try urlOverrides.rewriting(redirectRequest.url)
                         {
@@ -1859,6 +1865,16 @@ extension Internals.URLSessionClient {
             _ proposedRequest: URLRequest,
             after response: HTTPURLResponse
         ) throws -> URLRequest {
+            // Before a rule rewrites it: a rule that covers the host replaces the port, and a
+            // `Location` that names no place to send the request to would be followed to the
+            // destination of the rule instead of failing, as it does without one. The system
+            // follows a `Location` with a port that does not fit in 16 bits and fails with its own
+            // connection error, where `.nio` ended the process. The same error as every other
+            // `Location` that cannot be followed.
+            guard Internals.URLPortValidation.isValid(url: proposedRequest.url?.absoluteString ?? "") else {
+                throw Internals.RedirectError(.invalidURL(nil))
+            }
+
             var request = try rewrittenByURLOverrides(proposedRequest)
             let previous = lock.withLock { _lastRequest }
 

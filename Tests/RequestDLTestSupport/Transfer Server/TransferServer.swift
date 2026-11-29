@@ -241,9 +241,11 @@ package final class TransferServer: @unchecked Sendable {
         set { lock.withLock { _answersCreationWithRelativeLocation = newValue } }
     }
 
-    /// The origin (`http://localhost:1234`, say) that the requests that create an upload answer is
-    /// the one of the upload, as the start of an absolute `Location`. The upload is still served by
-    /// this server: another name for it makes it another origin for the client.
+    /// The origin (`http://[::ffff:127.0.0.1]:1234`, say) that the requests that create an upload
+    /// answer is the one of the upload, as the start of an absolute `Location`. The upload is still
+    /// served by this server: another name for it makes it another origin for the client. A name
+    /// that has to be looked up (`localhost`) is not another name for it: it may resolve to `::1`,
+    /// where this server does not listen and something else may.
     package var answersCreationWithLocationAtOrigin: String? {
         get { lock.withLock { _answersCreationWithLocationAtOrigin } }
         set { lock.withLock { _answersCreationWithLocationAtOrigin = newValue } }

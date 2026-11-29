@@ -16,7 +16,11 @@ public struct FlexibleURLError: Error {
     ///   (`https://user:password@host`).
     ///
     public enum Context: Sendable {
-        /// The provided string could not be interpreted as a valid URL.
+        /// The provided string could not be interpreted as a valid URL, or its port is not a
+        /// number from 0 to 65535. A URL that does not come from a property but reaches the request
+        /// anyway (a ``CURLTask`` command, the `Location` an upload is answered with) is refused
+        /// for its port with this error too, when the request is built, and ``url`` then leaves out
+        /// its user, password, query and fragment.
         case invalidURL
         /// A host component was expected but was missing or invalid.
         case invalidHost
@@ -29,8 +33,13 @@ public struct FlexibleURLError: Error {
     /// The contextual reason for the error.
     public let context: Context
 
-    /// The url string that caused the error, with the user name and the password of its authority,
-    /// if it had any, replaced by `REDACTED`: an error ends up in logs.
+    /// The url string that caused the error, without anything in it that can be a secret: an
+    /// error ends up in logs.
+    ///
+    /// A URL a property built has its user name and password replaced by `REDACTED`. A URL that
+    /// did not come from a property (a `CURLTask` command, the `Location` of a resumable upload)
+    /// has no user, password, query or fragment, and one that carries an `@` the parser cannot
+    /// place is only its scheme followed by `REDACTED` (`http://REDACTED`).
     public let url: String
 
     ///

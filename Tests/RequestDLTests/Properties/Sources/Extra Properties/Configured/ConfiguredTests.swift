@@ -1449,7 +1449,7 @@ struct ConfiguredTests {
         )
 
         // Then
-        #expect(resolved.session.configuration.redirectConfiguration == .follow(max: 5, allowCycles: false))
+        #expect(resolved.session.configuration.redirectConfiguration == .follow(max: 20, allowCycles: false))
     }
 
     @Test

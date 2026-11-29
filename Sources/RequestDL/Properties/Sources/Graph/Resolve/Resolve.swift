@@ -2,6 +2,7 @@
 // See LICENSE for this package's licensing information.
 //
 
+import Logging
 import RequestDLInternals
 
 struct Resolve<Root: Property>: Sendable {
@@ -13,6 +14,7 @@ struct Resolve<Root: Property>: Sendable {
     private let namespaceID: PropertyNamespace.ID
     private let seedFactory: SeedFactory
     private let defaultReadingMode: Internals.DownloadStep.ReadingMode?
+    private let resolvesSystemProxy: Bool
 
     // MARK: - Inits
 
@@ -36,18 +38,24 @@ struct Resolve<Root: Property>: Sendable {
     ///   instead of getting independent instances.
     ///   - defaultReadingMode: What the body is chunked by unless a ``ReadingMode`` property says
     ///   otherwise. `nil` keeps `RequestConfiguration`'s own default.
+    ///   - resolvesSystemProxy: Whether a ``SystemProxy`` in the tree is asked for the system's
+    ///   proxy, which can mean fetching and running a PAC script. `false` leaves it unasked and
+    ///   the configuration without a proxy of its own: for a request the system runs by itself,
+    ///   which applies those same settings without being told.
     init(
         root: Root,
         environment: RequestEnvironmentValues,
         namespaceID: PropertyNamespace.ID = .global,
         seedFactory: SeedFactory = SeedFactory(),
-        defaultReadingMode: Internals.DownloadStep.ReadingMode? = nil
+        defaultReadingMode: Internals.DownloadStep.ReadingMode? = nil,
+        resolvesSystemProxy: Bool = true
     ) {
         self.root = .root(.init(body: root))
         self.environment = environment
         self.namespaceID = namespaceID
         self.seedFactory = seedFactory
         self.defaultReadingMode = defaultReadingMode
+        self.resolvesSystemProxy = resolvesSystemProxy
     }
 
     // MARK: - Internal methods
@@ -160,7 +168,7 @@ struct Resolve<Root: Property>: Sendable {
     /// - Throws: ``ProxyAutoConfigurationError`` when the system's proxy is a PAC script that
     /// cannot be asked and the request declared ``SystemProxy/PACFailurePolicy/fail``.
     private func sessionConfiguration(for make: Make) async throws -> Internals.Session.Configuration {
-        guard make.resolvesSystemProxy, make.sessionConfiguration.proxy == nil else {
+        guard resolvesSystemProxy, make.resolvesSystemProxy, make.sessionConfiguration.proxy == nil else {
             // An explicit `Proxy` wins. Declaring both leaves the explicit one in effect.
             return make.sessionConfiguration
         }
@@ -168,10 +176,10 @@ struct Resolve<Root: Property>: Sendable {
         var configuration = make.sessionConfiguration
 
         do {
-            configuration.proxy = try await Internals.SystemProxyResolver.proxy(
-                forURL: make.requestConfiguration.url,
-                pac: make.systemProxyPAC,
-                logger: environment.logger
+            configuration.proxy = try await SystemProxyLookup.resolver(
+                make.requestConfiguration.url,
+                make.systemProxyPAC,
+                environment.logger
             )
         } catch let failure as Internals.PACEvaluationFailure {
             throw ProxyAutoConfigurationError(failure)
@@ -294,5 +302,22 @@ extension Node {
         for child in children {
             try await child._make(&make)
         }
+    }
+}
+
+/// Where the system's proxy is asked for. A task local so that a test can answer in place of the
+/// machine it runs on: which proxy the system has is not something a test controls, and a build
+/// that does not ask for it at all cannot be told apart from one that asked and was told "none".
+enum SystemProxyLookup {
+
+    typealias Resolver =
+        @Sendable (
+            _ url: String,
+            _ pac: Internals.SystemProxyResolver.PACOptions,
+            _ logger: Logger?
+        ) async throws -> Internals.Proxy?
+
+    @TaskLocal static var resolver: Resolver = { url, pac, logger in
+        try await Internals.SystemProxyResolver.proxy(forURL: url, pac: pac, logger: logger)
     }
 }

@@ -8,8 +8,11 @@
 /// Already carries the standard rewrite rules a redirect implies: method downgraded to `GET`
 /// on a `303` (or a `301`/`302` response to a `POST`), and `Authorization`/`Cookie`/`Origin`/
 /// `Proxy-Authorization`, along with an explicit `Host`, stripped when ``url`` no longer shares the
-/// original request's origin (scheme, host, and port). A strategy only needs to make further
-/// adjustments on top of that, not reimplement those rules from scratch.
+/// original request's origin (scheme, host, and port). The origins are compared the way RFC 6454
+/// does, the same on every executor: scheme and host without regard to case, and a port that is
+/// left out is the scheme's default, so `http://Example.com/b` and `http://example.com:80/b`
+/// are the origin of `http://example.com/a`. A strategy only needs to make further adjustments on
+/// top of that, not reimplement those rules from scratch.
 ///
 /// The same rule applies to what a strategy answers with, not only to what it is handed: a
 /// ``RedirectDecision/follow(_:)`` whose ``url`` is on another origin than the request it

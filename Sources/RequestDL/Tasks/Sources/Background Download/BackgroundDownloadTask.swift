@@ -61,6 +61,19 @@ import struct Foundation.URL
 /// - ``URLOverride`` rewrites the request that starts the download, but not the hops of a redirect
 ///   the system follows: a `Location` naming the host an override stands in for reaches the real one.
 ///
+/// ## Cookies and proxy
+///
+/// The download runs in the system's own process, which uses the cookie storage and the proxy
+/// settings the system gives a background session. A ``CookieJar`` given with
+/// ``Session/cookieJar(_:)`` and a ``Proxy`` can't be honored, so ``result()`` refuses them with
+/// ``BackgroundDownloadUnsupportedConfigurationError``
+/// (``BackgroundDownloadUnsupportedConfigurationError/Reason/cookieJar`` and
+/// ``BackgroundDownloadUnsupportedConfigurationError/Reason/proxy``) instead of ignoring them.
+/// Without them the system's own storage and settings apply, so a background download is not the
+/// "no cookies" a foreground request is. A ``SystemProxy`` is not refused, whatever network the
+/// device is on: it asks for the system's proxy settings, which are the ones a background download
+/// uses, and it is not looked up (no PAC script is fetched for it).
+///
 /// ## Request body
 ///
 /// The request body is not sent. A background download is handed to the system as a download
@@ -79,16 +92,38 @@ import struct Foundation.URL
 /// `Accept-Encoding` naming yours, and the file is decoded when it has finished downloading. Naming
 /// something else does not stop the system from decoding gzip, deflate and brotli when the server
 /// sends them (it did so on macOS 27.2, `Content-Encoding` left as it was), so a ``Decompressor``
-/// of your own that declares one of those three names never runs here: the file arrives decoded
-/// and is handed over as it is. Give a codec of your own a name of its own. The file is read in pieces, decoded, and written
-/// beside `destination` before it takes its place, so it is never held whole in memory. Nothing
+/// of your own that declares one of those three names (or `x-gzip`, `identity` or `*`) can't be
+/// listed here: ``result()`` refuses it with ``BackgroundDownloadUnsupportedConfigurationError``
+/// (``BackgroundDownloadUnsupportedConfigurationError/Reason/customAlgorithmNamedLikeSystemEncoding``),
+/// as it would never run. Give a codec of your own a name of its own.
+///
+/// The file is read in pieces, decoded, and written beside `destination` before it takes its
+/// place, so it is never held whole in memory. Nothing
 /// is at `destination` until that has worked, and ``BackgroundDownloads/Event/completed(id:destination:)``
 /// follows it. A response encoded in something that was not asked for fails the download with
 /// ``UnsupportedContentEncodingError`` (gzip, deflate or brotli included, though the system decoded
 /// them already), and a corrupt or truncated body with whatever your
-/// decompressor throws. The `limit` of that method bounds this decoding too, when it is not
-/// ``DecompressionLimit/none``: a file that expands past it fails with
-/// ``BackgroundDownloadDecompressionLimitError``, and what had been written is removed.
+/// decompressor throws. The `limit` of that method bounds this decoding too: a file that expands
+/// past it fails with ``BackgroundDownloadDecompressionLimitError``, and what had been written is
+/// removed. With ``DecompressionLimit/none``, the default, the bound is a ratio of 100: a file
+/// that expands to more than a hundred times what was downloaded fails. The decoding runs in a
+/// callback of the system's own queue and writes to the user's disk, which is why nothing
+/// unbounded is the default here as it is for a foreground request. A response that really is
+/// that compressible is a reason to set a limit of your own, and ``DecompressionLimit/size(_:)``
+/// with `Int.max` asks for no bound at all.
+///
+/// A request that has an `Accept-Encoding` of its own, from `AcceptEncodingHeader` say, has it
+/// replaced by the one naming your algorithms when the list holds one of your own. A foreground
+/// `.urlSession` request keeps it. What a download continued from resume data decodes with is
+/// read from that header, which is why it has to be the one this package wrote.
+///
+/// An app that sets its own `Accept-Encoding` for a coding the system does not decode (`zstd`, say)
+/// and does not list a decompressor for it gets the file as the server sent it when the download
+/// finishes in one go. Continued from resume data, the header decides: the file is decoded if a
+/// decompressor for that name is registered, and the download fails with
+/// ``BackgroundDownloadMissingDecompressorError`` if not. So the same download ends differently
+/// interrupted or not; list the decompressor in ``Session/decompressionAlgorithms(_:limit:)`` to
+/// have it decoded either way.
 ///
 /// The system may finish the download in a launch of the app that has none of `content`. Register
 /// your decompressors with ``BackgroundDownloads/registerDecompressors(_:)`` early in every launch,
@@ -184,9 +219,9 @@ public struct BackgroundDownloadTask<Content: Property> {
     /// - Throws: `CocoaError.fileWriteUnsupportedScheme` if `destination` is not a file URL.
     ///   ``BackgroundDownloadUnsupportedConfigurationError`` if `content` configures a
     ///   client certificate or SPKI pin this executor can't rebuild after a relaunch, lists a
-    ///   system-decoded algorithm next to one of your own, or marks a header with
-    ///   `hiddenOnRedirect(_:)` (see its own documentation for the
-    ///   specific cases), or any error `content` itself throws while being
+    ///   system-decoded algorithm next to one of your own, marks a header with
+    ///   `hiddenOnRedirect(_:)`, or declares a ``CookieJar`` or a ``Proxy`` (see its own
+    ///   documentation for the specific cases). Any error `content` itself throws while being
     ///   resolved into a request (an invalid URL, a certificate file that can't be read, etc.),
     ///   the same errors any other task can throw at this stage.
     public func result() async throws {
@@ -197,9 +232,14 @@ public struct BackgroundDownloadTask<Content: Property> {
             throw CocoaError(.fileWriteUnsupportedScheme)
         }
 
+        // Without the system's proxy: a `SystemProxy` asks for the settings the system applies to a
+        // background download anyway, so it is neither refused nor looked up (a PAC script is
+        // fetched and run for that). What is refused below is a `Proxy`, which the system's own
+        // process would not know about.
         let resolved = try await Resolve(
             root: content,
-            environment: RequestEnvironmentValues()
+            environment: RequestEnvironmentValues(),
+            resolvesSystemProxy: false
         ).build()
 
         // The system follows the redirects of a background download by itself, so a header marked
@@ -207,6 +247,18 @@ public struct BackgroundDownloadTask<Content: Property> {
         // rather than ignored.
         guard resolved.session.configuration.redirectHiddenHeaders.isEmpty else {
             throw BackgroundDownloadUnsupportedConfigurationError(reason: .hiddenOnRedirectHeaders)
+        }
+
+        // The download runs in the system's own process, with the cookie storage and the proxy
+        // settings the system has, neither of which is the jar nor the proxy of `content`. A
+        // download that went out without them would send or keep cookies the app never gave it, or
+        // go through the wrong proxy. Refused rather than ignored.
+        guard resolved.session.configuration.cookieStorage == nil else {
+            throw BackgroundDownloadUnsupportedConfigurationError(reason: .cookieJar)
+        }
+
+        guard resolved.session.configuration.proxy == nil else {
+            throw BackgroundDownloadUnsupportedConfigurationError(reason: .proxy)
         }
 
         let serverTrust: Internals.ServerTrustPolicy.Descriptor?
