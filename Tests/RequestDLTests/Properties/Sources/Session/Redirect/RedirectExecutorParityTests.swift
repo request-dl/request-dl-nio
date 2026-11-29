@@ -339,6 +339,11 @@ struct RedirectExecutorParityTests {
     /// the URLs as written and took `Authorization` off this redirect; `URLSession` is handed a
     /// normalized `Location` and kept it, so the same request was a 401 on one executor and a 200 on
     /// another.
+    ///
+    /// The host is the address of the server as an IPv4-mapped IPv6 literal, whose hexadecimal
+    /// digits have a case, and no name to look up: `localhost` against `LOCALHOST` is the same test
+    /// until `localhost` resolves to `::1` first, where whatever else listens on `::1:<port>`
+    /// answers in place of this server.
     @Test(arguments: TransferTestExecutor.allCases, [Mode.standard, .follow, .strategy])
     func dataTask_whenRedirectedToTheSameHostInAnotherCase_keepsTheCredentials(
         executor: TransferTestExecutor,
@@ -349,7 +354,7 @@ struct RedirectExecutorParityTests {
 
         let server = try await ScriptedServer { received in
             received.uri == "/start"
-                ? .redirect(to: "http://LOCALHOST:\(port.withLockedValue { $0 })/next")
+                ? .redirect(to: "http://[::FFFF:7F00:1]:\(port.withLockedValue { $0 })/next")
                 : .ok()
         }
 
@@ -358,7 +363,7 @@ struct RedirectExecutorParityTests {
 
         // When
         let result = try await DataTask {
-            BaseURL(.http, host: "localhost:\(server.port)")
+            BaseURL(.http, host: "[::ffff:7f00:1]:\(server.port)")
             Path("/start")
             CustomHeader(name: "Authorization", value: "Bearer secret")
             CustomHeader(name: "Proxy-Authorization", value: "Basic c2VjcmV0")

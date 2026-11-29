@@ -494,7 +494,10 @@ struct ResumableUploadExecutionTests {
 
     /// The task, as the caller writes it, from the headers a caller marks to the upload the server
     /// places on another origin: the wiring from the session's `hiddenOnRedirect` names (kept by
-    /// `RawTask`) to the requests of the upload. The server is the same, under another name.
+    /// `RawTask`) to the requests of the upload. The server is the same, under another name: its
+    /// address as an IPv4-mapped IPv6 literal, which names no host to look up. `localhost` is not
+    /// an option: where it resolves to `::1` first, whatever else listens on `::1:<port>` answers
+    /// in place of this server (and a server of another test does).
     @Test(arguments: cases, [false, true])
     private func anUploadTheServerPutsOnAnotherOrigin_leavesBehindTheHeadersTheCallerMarked(
         _ scenario: Case,
@@ -502,7 +505,7 @@ struct ResumableUploadExecutionTests {
     ) async throws {
         try await Self.withUploadServer(scenario) { server in
             // Given
-            server.answersCreationWithLocationAtOrigin = "http://localhost:\(server.port)"
+            server.answersCreationWithLocationAtOrigin = "http://[::ffff:127.0.0.1]:\(server.port)"
             server.patchStatuses = [503]
 
             let payload = Data(Self.body())
