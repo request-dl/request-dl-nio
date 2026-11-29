@@ -737,18 +737,15 @@ struct RawTask<Content: Property>: RequestTask {
                 // with the bytes taken from it.
                 //
                 // A response that goes away before its `304` was read ends what was held back: as
-                // served when it is let go, as the failure it is when it is cancelled (the read
-                // timeout included, which cancels it).
+                // served when it is let go, as the failure it is when it is cancelled (a resource
+                // timeout included). The read timeout cannot end it: it does not run while the end
+                // of the `304` is held, and before the head nothing is held.
                 let seed = Internals.TaskSeed(
                     cancel: {
                         network()
                         replays.cancel()
 
-                        let error: any Error =
-                            observer?.idle?.isExpired == true
-                            ? Internals.ReadTimeoutError() : Internals.TaskCancelledError()
-
-                        observer?.resolveNotModified(.failed(error))
+                        observer?.resolveNotModified(.failed(Internals.TaskCancelledError()))
                     },
                     release: {
                         replays.drop()

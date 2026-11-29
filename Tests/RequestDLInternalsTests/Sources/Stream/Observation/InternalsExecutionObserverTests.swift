@@ -414,4 +414,117 @@ struct InternalsExecutionObserverTests {
         try await eventually { !recorder.downloads.isEmpty }
         #expect(recorder.downloads.first?.expected == expected)
     }
+
+    // MARK: - The end of a 304 that is held
+
+    private func notModifiedHead() -> Internals.ResponseHead {
+        Internals.ResponseHead(
+            url: "http://localhost/",
+            status: .init(code: 304, reason: "Not Modified"),
+            version: .init(minor: 1, major: 1),
+            headers: [],
+            isKeepAlive: true
+        )
+    }
+
+    private func heldObserver() async throws -> (Internals.ExecutionObserver, Recorder) {
+        let (observer, recorder) = makeObserver()
+        observer.holdEndOfNotModified()
+        observer.didChange(.started)
+        observer.didReceiveHead(notModifiedHead())
+        observer.didChange(.finished)
+
+        try await eventually { recorder.states == ["started"] }
+        #expect(observer.isHoldingNotModified)
+        return (observer, recorder)
+    }
+
+    /// The end of the `304` is held until the response is read, and then it is the end.
+    @Test
+    func theEndOfA304_isReportedWhenItIsServed() async throws {
+        let (observer, recorder) = try await heldObserver()
+
+        observer.resolveNotModified(.served)
+
+        try await eventually { recorder.states == ["started", "finished"] }
+        #expect(!observer.isHoldingNotModified)
+    }
+
+    /// A response that is cancelled while it is held ends as the failure it is, and not as the
+    /// response it was going to be.
+    @Test
+    func theEndOfA304_isAFailureWhenItIsCancelled() async throws {
+        let (observer, recorder) = try await heldObserver()
+
+        observer.resolveNotModified(.failed(AnyError()))
+
+        try await eventually { recorder.states == ["started", "failed"] }
+        #expect(!observer.isHoldingNotModified)
+    }
+
+    /// A response cancelled before the end of its `304` came is a failure at once.
+    @Test
+    func a304ThatIsCancelledBeforeItEnds_isAFailure() async throws {
+        let (observer, recorder) = makeObserver()
+        observer.holdEndOfNotModified()
+        observer.didChange(.started)
+        observer.didReceiveHead(notModifiedHead())
+
+        observer.resolveNotModified(.failed(AnyError()))
+
+        try await eventually { recorder.states == ["started", "failed"] }
+    }
+
+    /// The request that is made again goes on where the first one was: the end of the `304` is not
+    /// the end, whether it was held already or was yet to come, and the one that follows is.
+    @Test(arguments: [true, false])
+    func theEndOfA304_isNotReportedWhenTheRequestIsMadeAgain(endedFirst: Bool) async throws {
+        let (observer, recorder) = makeObserver()
+        observer.holdEndOfNotModified()
+        observer.didChange(.started)
+        observer.didReceiveHead(notModifiedHead())
+
+        if endedFirst {
+            observer.didChange(.finished)
+        }
+
+        observer.resolveNotModified(.resend)
+
+        if !endedFirst {
+            observer.didChange(.finished)
+        }
+
+        try await eventually { !recorder.states.isEmpty }
+        #expect(recorder.states == ["started"])
+        #expect(!observer.isHoldingNotModified)
+
+        observer.didChange(.finished)
+        try await eventually { recorder.states == ["started", "finished"] }
+    }
+
+    /// The reader coming back is the client moving again: what the request made again asks of the
+    /// server has the whole budget, whatever was left of it.
+    @Test
+    func resolvingTheHold_startsTheIdleBudgetOver() async throws {
+        // Given
+        let budget: Int64 = 1_000
+        let clock = FakeIdleClock()
+        let deadline = clock.makeDeadline(nanoseconds: budget)
+        let observer = Internals.ExecutionObserver(idle: deadline)
+
+        deadline.attach(Internals.TaskSeed {})
+        deadline.start()
+
+        observer.holdEndOfNotModified()
+        observer.didReceiveHead(notModifiedHead())
+        observer.didChange(.finished)
+
+        // When: nearly all of the budget went by, the hold is resolved, and as much goes by again.
+        await clock.advance(by: budget - 1)
+        observer.resolveNotModified(.resend)
+        await clock.advance(by: budget - 1)
+
+        // Then
+        #expect(!deadline.isExpired)
+    }
 }

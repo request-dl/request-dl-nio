@@ -245,6 +245,52 @@ struct CacheConditionalLifecycleTests {
         #expect(["finished", "failed"].contains(monitor.states().last))
     }
 
+    /// The request made again has the whole read timeout to be answered, whenever the response is
+    /// read: what was left of the budget when the reader came back is not what it is owed.
+    @Test(arguments: TransferTestExecutor.allCases, [1.5, 1.9, 2.4])
+    func aRequestMadeAgainAfterALateRead_hasTheWholeReadTimeout(
+        executor: TransferTestExecutor,
+        delay: Double
+    ) async throws {
+        // Given: an answer that takes less than the read timeout, though not by much.
+        let server = try await ScriptedServer { received in
+            if received.uri == "/a" {
+                return .redirect(301, to: "/b")
+            }
+
+            if received.header("If-None-Match") != nil {
+                return .init(status: 304, headers: [], body: "")
+            }
+
+            Thread.sleep(forTimeInterval: 0.7)
+            return .init(status: 200, headers: [], body: "target")
+        }
+
+        let cache = await makeCache()
+        await store("stored", path: "/a", server: server, cache: cache)
+        let monitor = RecordingMonitor()
+
+        let response = try await upload(
+            "/a",
+            from: server,
+            cache: cache,
+            executor: executor,
+            monitor: monitor,
+            readTimeout: 1
+        )
+
+        // When: it is read later than the read timeout, at a point of the timeout's own cycle that
+        // the three delays choose differently.
+        try await _Concurrency.Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+        let count = try await Self.read(response)
+        try await eventually(timeout: 10) { monitor.hasEnded }
+        await server.shutdown()
+
+        // Then
+        #expect(count == "target".utf8.count)
+        #expect(monitor.states() == ["started", "finished"])
+    }
+
     // MARK: - A request made again that waits for a connection
 
     /// What the next two tests have in common: the only connection is held by the request the first
@@ -271,6 +317,7 @@ struct CacheConditionalLifecycleTests {
         executor: TransferTestExecutor,
         monitor: RecordingMonitor?,
         readTimeout: Int64,
+        resourceTimeout: Int64? = nil,
         stall: Stall? = nil,
         stalled: Gate? = nil
     ) async throws -> Line {
@@ -312,6 +359,10 @@ struct CacheConditionalLifecycleTests {
                 .cache(memoryCapacity: 0, diskCapacity: 0, url: cache.directoryURL)
 
             Timeout(.seconds(readTimeout), for: .read)
+
+            if let resourceTimeout {
+                Timeout(.seconds(resourceTimeout), for: .resource)
+            }
         }
 
         let first = _Concurrency.Task { () -> Int in
@@ -413,11 +464,53 @@ struct CacheConditionalLifecycleTests {
 
         // Then
         try await eventually(timeout: 10) { monitor.hasEnded }
+        let wire = line.server.requests.map(\.uri)
         await line.server.shutdown()
 
         #expect(monitor.states().last == "failed")
+        // Nothing was made again for it, and the second request was the one that got the connection.
+        #expect(wire == ["/a", "/b", "/slow"])
         // It did not wait for the connection: the second request was held until the first had ended.
         #expect(took < .seconds(10), "\(took)")
+    }
+
+    /// The time of the whole request runs out while its request made again waits for a connection:
+    /// it ends then, as a failure, and nothing is made again for it.
+    @Test(arguments: TransferTestExecutor.allCases)
+    func aRequestMadeAgainThatRunsOutOfTimeWhileItWaits_endsTheExecutionAsFailed(
+        executor: TransferTestExecutor
+    ) async throws {
+        // Given
+        let monitor = RecordingMonitor()
+
+        let line = try await queueTheRequestMadeAgain(
+            executor: executor,
+            monitor: monitor,
+            readTimeout: 30,
+            resourceTimeout: 3
+        )
+
+        // When: nothing frees the connection until the test does.
+        let clock = ContinuousClock()
+        let waitedAt = clock.now
+        let outcome = await line.first.result
+        let took = clock.now - waitedAt
+        await line.release()
+
+        // Then
+        try await eventually(timeout: 10) { monitor.hasEnded }
+        let wire = line.server.requests.map(\.uri)
+        await line.server.shutdown()
+
+        guard case .failure(let error) = outcome else {
+            Issue.record("The request was not ended by the time it had")
+            return
+        }
+
+        #expect(error is ResourceTimeoutError, "\(error)")
+        #expect(took < .seconds(15), "\(took)")
+        #expect(monitor.states().last == "failed")
+        #expect(wire == ["/a", "/b", "/slow"])
     }
 
     // MARK: - A stored response that is served

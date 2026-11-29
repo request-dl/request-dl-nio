@@ -329,6 +329,8 @@ extension Internals {
 
         /// Says what became of the `304` that ``holdEndOfNotModified()`` held back.
         package func resolveNotModified(_ outcome: NotModifiedOutcome) {
+            var wasHeld = false
+
             let ending = lock.withLock { () -> State? in
                 switch _hold {
                 case .none, .skippingNextEnd:
@@ -340,6 +342,8 @@ extension Internals {
                     return nil
 
                 case .notModified(let isEndPending):
+                    wasHeld = true
+
                     switch outcome {
                     case .served:
                         _hold = .none
@@ -355,6 +359,13 @@ extension Internals {
                         return .failed(error)
                     }
                 }
+            }
+
+            // The client stopped holding the exchange: what the server is asked now, if anything, is
+            // asked afresh, with the whole budget. What was left of it when the reader came back
+            // is not what the request made again is owed.
+            if wasHeld {
+                idle?.touch()
             }
 
             if let ending {
