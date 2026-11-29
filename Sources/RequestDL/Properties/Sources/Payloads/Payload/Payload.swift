@@ -57,8 +57,8 @@ import class Foundation.JSONSerialization
 /// request is ended: the connection is closed, or the stream of an HTTP/2 connection is reset, so
 /// the answer does not hold a connection of
 /// ``Session/maximumConnectionsPerHost(_:)`` until the server gives up on the body. That is what
-/// the `async-http-client` fork 1.42.5 does, which this package requires; 1.42.3 and earlier left
-/// the connection held.
+/// the `async-http-client` fork 1.42.5 does, which this package requires. Before it, an answer with
+/// no body left the connection held, and before 1.42.4 so did one with a body.
 ///
 /// ## Topics
 ///

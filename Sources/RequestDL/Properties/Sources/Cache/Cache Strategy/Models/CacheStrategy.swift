@@ -36,7 +36,7 @@ public enum CacheStrategy: Sendable, Hashable {
     ///
     /// A response that is not fresh and has an `ETag` or a `Last-Modified` is asked about by the
     /// request that loads it, with `If-None-Match` and `If-Modified-Since`: a `304` is answered with
-    /// the stored response (a `200`, with its body and the headers the `304` carried), and any other
+    /// the stored response (with its stored status, a `200` for a stored `200`, its body and the headers the `304` carried), and any other
     /// answer is the response and replaces it. One with neither validator is loaded as it was. A
     /// response with an `ETag` and nothing that says how long it lasts is asked about every time.
     /// A request that has `If-None-Match`, `If-Modified-Since`, `If-Match`, `If-Unmodified-Since`,
