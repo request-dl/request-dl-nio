@@ -2,6 +2,8 @@
 // See LICENSE for this package's licensing information.
 //
 
+import SwiftAsyncStream
+
 extension Internals {
 
     package struct AsyncResponse: Sendable, AsyncSequence {
@@ -120,6 +122,33 @@ extension Internals {
         /// one the caller gets, whatever it is: the stored one, or the answer to the request made
         /// again when the stored one could not be given. What it throws is what the caller gets
         /// instead of a response.
+        /// Runs what stands in for a `304` the first time it is asked, and gives that one's outcome
+        /// to every asker after it.
+        private final class Once: @unchecked Sendable {
+
+            private let lock = Lock()
+            private let make: NotModified
+            private var task: Task<AsyncResponse, any Error>?
+
+            init(_ make: @escaping NotModified) {
+                self.make = make
+            }
+
+            func value(for head: Internals.ResponseHead) async throws -> AsyncResponse {
+                let task = lock.withLock { () -> Task<AsyncResponse, any Error> in
+                    if let task = self.task {
+                        return task
+                    }
+
+                    let task = Task { [make] in try await make(head) }
+                    self.task = task
+                    return task
+                }
+
+                return try await task.value
+            }
+        }
+
         package typealias NotModified = @Sendable (Internals.ResponseHead) async throws -> AsyncResponse
 
         // MARK: - Internal properties
@@ -161,8 +190,15 @@ extension Internals {
         // MARK: - Internal methods
 
         /// This response, with `notModified` standing in for it when the origin answers `304`.
+        ///
+        /// `notModified` runs once, however many times the response is iterated: what it made is
+        /// given to every iterator that meets the `304` after the first, whose body has been taken,
+        /// as with a response that was not replaced. Running it again would make the request again.
         package func replacingNotModified(with notModified: @escaping NotModified) -> AsyncResponse {
-            AsyncResponse(
+            let once = Once(notModified)
+            let notModified: NotModified = { head in try await once.value(for: head) }
+
+            return AsyncResponse(
                 logger: logger,
                 uploadingBytes: uploadingBytes,
                 upload: upload,

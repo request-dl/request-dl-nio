@@ -866,7 +866,10 @@ extension Internals {
 
             let headers = RequestDL.HTTPHeaders(head.headers.map { ($0.name, $0.value) })
 
+            // The origin says the current entity is another one, so what is stored is outdated as
+            // well, and is removed for the same reason.
             guard Self.confirms(headers, cachedData.cachedResponse) else {
+                await dataCache.remove(forKey: requestConfiguration.url, ifDated: cachedData.cachedResponse.date)
                 throw CachedResponseUnavailableError()
             }
 

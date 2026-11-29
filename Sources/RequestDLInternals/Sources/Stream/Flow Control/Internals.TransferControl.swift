@@ -88,7 +88,13 @@ extension Internals {
         /// a window shut because whoever reads the response has not caught up. What
         /// `Internals.IdleDeadline` does not count as idle.
         package var isHeldBack: Bool {
-            lock.withLock {
+            // The end of a `304` is kept until whoever reads the response decides, which the
+            // server has no part in.
+            if observer?.isHoldingNotModified ?? false {
+                return true
+            }
+
+            return lock.withLock {
                 _isSuspended
                     || _windows.contains { $0.isHeldBack }
                     || _followers.contains { $0.isHeldBack }
