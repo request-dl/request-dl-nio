@@ -412,10 +412,14 @@ struct RawTaskExecutorDispatchTests {
     ///
     /// This pins `.urlSession` explicitly, so this coverage can't silently go stale
     /// if that default ever changes, and reuses `withPartialResponseServer` (headers plus a
-    /// small body, then silence forever), so the deadline has to fire against a connection
-    /// that's demonstrably still open, the same technique
-    /// `downloadTask_whenResponseDroppedMidFlight_actuallyCancelsTheUnderlyingURLSessionClient`
-    /// above uses to prove cancellation for real instead of merely asserting an error type.
+    /// small body, then silence forever), so the deadline has to fire against a response that
+    /// never finishes.
+    ///
+    /// It pins the error, and that no connection is left open once the call has thrown. It does not
+    /// pin that the deadline itself closes the connection: the call drops its response when it
+    /// throws, and dropping a response closes the connection too, as the drop-mid-flight tests above
+    /// show. `downloadTask_whenResourceTimeoutFiresWhileTheResponseIsHeld_closesTheConnection` below
+    /// keeps the response alive, so that only the deadline can do it.
     @Test
     func dataTask_whenResourceTimeoutFiresMidFlightUnderRequiredURLSession_cancelsTheUnderlyingURLSessionTaskAndThrows()
         async throws
@@ -442,9 +446,59 @@ struct RawTaskExecutorDispatchTests {
             // down. Asked of the server, as in the drop-mid-flight tests: the client that ran the
             // request is not known from out here. Under load the deadline can pass before the
             // connection is made (it did not reach the server in a full run, even with 2 s), and then
-            // there is nothing to tear down, so that is not asserted. The teardown is asynchronous,
-            // so poll briefly rather than asserting immediately.
+            // there is nothing to tear down, so that is not asserted here: the next test requires the
+            // connection. The teardown is asynchronous, so poll briefly rather than asserting
+            // immediately.
             try await eventually(timeout: 15) { connections.open == 0 }
+        }
+    }
+
+    /// What only the deadline can do: the caller keeps the response (`result`) alive, reads its body
+    /// until the deadline ends it, and the connection must be closed anyway, while the response is
+    /// still referenced. With the deadline's `seed?()` calls (`Internals.ResourceDeadline`) taken
+    /// out, the connection stays open for as long as the response is held, and this fails.
+    ///
+    /// The connection has to exist: a first chunk that never arrives before the deadline is a
+    /// failure of the test's own precondition, not a pass, since there would be nothing to close.
+    @Test
+    func downloadTask_whenResourceTimeoutFiresWhileTheResponseIsHeld_closesTheConnection() async throws {
+        let connections = RawServerConnections()
+
+        try await withPartialResponseServer(connections: connections) { port in
+            // Given: a deadline that leaves time for the first chunk to arrive under load.
+            let content = TestProperty {
+                BaseURL(.http, host: "127.0.0.1:\(port)")
+
+                Session("com.requestdl.tests.resource-timeout-held.\(UUID())")
+                    .requiredExecutor(.urlSession)
+                Timeout(.seconds(3), for: .resource)
+
+                // See `downloadTask_whenResponseDroppedMidFlight_actuallyCancelsTheUnderlyingURLSessionClient`.
+                ReadingMode(length: 4)
+            }
+
+            let result = try await DownloadTask { content }.result()
+
+            // When: the body is read until the deadline ends it.
+            var chunks = 0
+            var thrown: (any Error)?
+
+            do {
+                for try await _ in result.payload {
+                    chunks += 1
+                }
+            } catch {
+                thrown = error
+            }
+
+            // Then: the precondition, a connection that was open mid-flight, and the error.
+            try #require(chunks > 0, "No chunk arrived before the deadline: there is no connection to close.")
+            try #require(connections.totalOpened > 0)
+            #expect(thrown is ResourceTimeoutError)
+
+            // The response is still held here, so what closes the connection is the deadline.
+            try await eventually(timeout: 15) { connections.open == 0 }
+            #expect(result.head.status.code == 200)
         }
     }
 
@@ -574,13 +628,20 @@ private func withPartialResponseServer<Result>(
 private final class RawServerConnections: Sendable {
 
     private let count = LockedValueBox(0)
+    private let total = LockedValueBox(0)
 
     var open: Int {
         count.withLockedValue { $0 }
     }
 
+    /// How many connections were ever opened.
+    var totalOpened: Int {
+        total.withLockedValue { $0 }
+    }
+
     func opened() {
         count.withLockedValue { $0 += 1 }
+        total.withLockedValue { $0 += 1 }
     }
 
     func closed() {
