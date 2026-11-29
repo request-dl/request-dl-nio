@@ -112,6 +112,9 @@ extension RDLWrapper where Base: WKInterfaceImage {
     ///    showing untouched until the new image arrives, instead of replacing it with
     ///    `placeholder` (or clearing it). Defaults to `false`. Only useful when the same view reloads the *same*
     ///    content, e.g. refreshing an avatar, since otherwise the old image is wrong for a moment.
+    ///    An image from memory that an earlier ``setImage(id:task:placeholder:loader:keepsCurrentImageWhileLoading:completion:)``
+    ///    showed and its request has not confirmed does not count as what the interface image is showing:
+    ///    it is replaced by the `placeholder` of that call, since it may be the image of another account.
     ///    - refreshing: Pass `true` to make the request even when the image is in memory. Use it
     ///    for an explicit refresh (pull to refresh, say); ``RDLImageLoader/removeCachedImage(url:)``
     ///    forgets the image for every view instead. Defaults to `false`.
@@ -198,6 +201,9 @@ extension RDLWrapper where Base: WKInterfaceImage {
     ///    showing untouched until the new image arrives, instead of replacing it with
     ///    `placeholder` (or clearing it). Defaults to `false`. Only useful when the same view reloads the *same*
     ///    content, e.g. refreshing an avatar, since otherwise the old image is wrong for a moment.
+    ///    An image from memory that an earlier ``setImage(id:task:placeholder:loader:keepsCurrentImageWhileLoading:completion:)``
+    ///    showed and its request has not confirmed does not count as what the interface image is showing:
+    ///    it is replaced by the `placeholder` of that call, since it may be the image of another account.
     ///    - completion: Called once the load finishes, on the main actor. Not called if the load
     ///    is cancelled by a later `setImage`/`cancel()` call on this interface image.
     ///
