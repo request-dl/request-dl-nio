@@ -92,6 +92,78 @@ struct CacheRevalidationUserAgentTests {
         return try #require(requests.first)
     }
 
+    /// Stores a stale response with an `ETag` for `/item`, asks for it with `returnCachedDataElseLoad`
+    /// against a server that answers the conditional `GET` with a `304` that names another entity,
+    /// and gives the requests the server received: the conditional one, then the one made again.
+    private func conditionalRequestAndItsResend(
+        executor: TransferTestExecutor,
+        userAgent: UserAgentHeader?
+    ) async throws -> [ScriptedServer.Received] {
+        let server = try await ScriptedServer { received in
+            received.header("If-None-Match") != nil
+                ? .init(status: 304, headers: [("ETag", "\"v2\"")], body: "")
+                : .init(status: 200, headers: [("ETag", "\"v2\""), ("Cache-Control", "max-age=60")], body: "new")
+        }
+
+        let cache = DataCache(suiteName: UUID().uuidString)
+        await cache.removeAll()
+        cache.memoryCapacity = 8 * 1_024 * 1_024
+        cache.diskCapacity = 8 * 1_024 * 1_024
+
+        let body = "stored"
+
+        await cache.setCachedData(
+            CachedData(
+                cachedResponse: CachedResponse(
+                    response: .init(
+                        url: "",
+                        status: .init(code: 200, reason: "OK"),
+                        version: .init(minor: 1, major: 1),
+                        headers: [
+                            .init(name: "ETag", value: "\"v1\""),
+                            .init(name: "Cache-Control", value: "max-age=1"),
+                            .init(name: "Content-Length", value: String(body.utf8.count)),
+                        ],
+                        isKeepAlive: true
+                    ),
+                    policy: .all,
+                    date: Date().addingTimeInterval(-100)
+                ),
+                buffer: await Internals.DataBuffer(Data(body.utf8))
+            ),
+            forKey: server.origin + "/item"
+        )
+
+        let result = try await completing(within: 30) {
+            try await DataTask {
+                BaseURL(.http, host: "127.0.0.1:\(server.port)")
+                Path("/item")
+
+                if let userAgent {
+                    userAgent
+                }
+
+                executor.pinnedSession
+                    .cachePolicy(.all)
+                    .cacheStrategy(.returnCachedDataElseLoad)
+                    .cache(memoryCapacity: 0, diskCapacity: 0, url: cache.directoryURL)
+            }
+            .result()
+        }
+
+        await cache.waitUntilIdle()
+
+        let requests = server.requests
+        await server.shutdown()
+
+        // The `304` was not about the stored response, so what the server answers to the request made
+        // again is the response.
+        #expect(String(decoding: result.payload, as: UTF8.self) == "new")
+        #expect(requests.map { $0.header("If-None-Match") != nil } == [true, false])
+
+        return requests
+    }
+
     // MARK: - Tests
 
     @Test(arguments: TransferTestExecutor.allCases.filter(\.isNIO))
@@ -114,6 +186,27 @@ struct CacheRevalidationUserAgentTests {
 
         #expect(head.header("User-Agent") == ProcessInfo.processInfo.userAgent)
         #expect(head.headers.filter { $0.name.lowercased() == "user-agent" }.count == 1)
+    }
+
+    @Test(arguments: TransferTestExecutor.allCases.filter(\.isNIO))
+    func resend_whenTheRequestHasNoUserAgent_nioSendsTheDefaultOnBothRequests(
+        executor: TransferTestExecutor
+    ) async throws {
+        let requests = try await conditionalRequestAndItsResend(executor: executor, userAgent: nil)
+
+        let expected = ProcessInfo.processInfo.userAgent
+
+        #expect(requests.map { $0.header("User-Agent") } == [expected, expected])
+    }
+
+    @Test(arguments: TransferTestExecutor.allCases.filter(\.isNIO))
+    func resend_whenTheCallerSetsAUserAgent_nioKeepsItOnBothRequests(executor: TransferTestExecutor) async throws {
+        let requests = try await conditionalRequestAndItsResend(
+            executor: executor,
+            userAgent: UserAgentHeader("MyApp/3.2")
+        )
+
+        #expect(requests.map { $0.header("User-Agent") } == ["MyApp/3.2", "MyApp/3.2"])
     }
 
     #if canImport(Darwin)
