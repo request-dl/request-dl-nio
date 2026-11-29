@@ -458,48 +458,65 @@ struct RawTaskExecutorDispatchTests {
     /// still referenced. With the deadline's `seed?()` calls (`Internals.ResourceDeadline`) taken
     /// out, the connection stays open for as long as the response is held, and this fails.
     ///
-    /// The connection has to exist: a first chunk that never arrives before the deadline is a
-    /// failure of the test's own precondition, not a pass, since there would be nothing to close.
+    /// The connection has to exist: the deadline is wall-clock time, and a process starved by the
+    /// rest of the suite can pass it before the first chunk arrives, so there is nothing to close.
+    /// That attempt proves nothing and is made again, with a server of its own, up to three times;
+    /// if none gets its first chunk in time, the test fails on that precondition instead of
+    /// passing. Once the first chunk has arrived, everything after it is asserted at once.
     @Test
     func downloadTask_whenResourceTimeoutFiresWhileTheResponseIsHeld_closesTheConnection() async throws {
-        let connections = RawServerConnections()
+        for _ in 0..<3 {
+            let connections = RawServerConnections()
 
-        try await withPartialResponseServer(connections: connections) { port in
-            // Given: a deadline that leaves time for the first chunk to arrive under load.
-            let content = TestProperty {
-                BaseURL(.http, host: "127.0.0.1:\(port)")
+            let reachedTheDeadlineMidFlight = try await withPartialResponseServer(connections: connections) {
+                port in
+                // Given
+                let content = TestProperty {
+                    BaseURL(.http, host: "127.0.0.1:\(port)")
 
-                Session("com.requestdl.tests.resource-timeout-held.\(UUID())")
-                    .requiredExecutor(.urlSession)
-                Timeout(.seconds(3), for: .resource)
+                    Session("com.requestdl.tests.resource-timeout-held.\(UUID())")
+                        .requiredExecutor(.urlSession)
+                    Timeout(.seconds(3), for: .resource)
 
-                // See `downloadTask_whenResponseDroppedMidFlight_actuallyCancelsTheUnderlyingURLSessionClient`.
-                ReadingMode(length: 4)
-            }
-
-            let result = try await DownloadTask { content }.result()
-
-            // When: the body is read until the deadline ends it.
-            var chunks = 0
-            var thrown: (any Error)?
-
-            do {
-                for try await _ in result.payload {
-                    chunks += 1
+                    // See `downloadTask_whenResponseDroppedMidFlight_actuallyCancelsTheUnderlyingURLSessionClient`.
+                    ReadingMode(length: 4)
                 }
-            } catch {
-                thrown = error
+
+                guard let result = try? await DownloadTask { content }.result() else {
+                    return false
+                }
+
+                // When: the body is read until the deadline ends it.
+                var chunks = 0
+                var thrown: (any Error)?
+
+                do {
+                    for try await _ in result.payload {
+                        chunks += 1
+                    }
+                } catch {
+                    thrown = error
+                }
+
+                guard chunks > 0, connections.totalOpened > 0 else {
+                    return false
+                }
+
+                // Then: the error, and the connection, while the response is still held, so that
+                // what closes it is the deadline.
+                #expect(thrown is ResourceTimeoutError)
+                try await eventually(timeout: 15) { connections.open == 0 }
+                #expect(result.head.status.code == 200)
+
+                return true
             }
 
-            // Then: the precondition, a connection that was open mid-flight, and the error.
-            try #require(chunks > 0, "No chunk arrived before the deadline: there is no connection to close.")
-            try #require(connections.totalOpened > 0)
-            #expect(thrown is ResourceTimeoutError)
-
-            // The response is still held here, so what closes the connection is the deadline.
-            try await eventually(timeout: 15) { connections.open == 0 }
-            #expect(result.head.status.code == 200)
+            if reachedTheDeadlineMidFlight {
+                return
+            }
         }
+
+        Issue.record("The first chunk never arrived before the 3 second deadline in 3 attempts: nothing was tested.")
     }
 
     /// Companion to the test above: confirms cancellation frees the throttle slot for real, not
