@@ -24,6 +24,15 @@ import Foundation
 /// reason for most of them: its end is held back until the response is read.
 struct CacheConditionalLifecycleTests {
 
+    // MARK: - Private properties
+
+    /// The budgets the tests of a request made again that waits are run with. The first request
+    /// is held by the server until the second one is in line, so a budget that is short enough to
+    /// be spent by that wait on a machine that is busy would end the first request before the
+    /// test got to what it is about. What they measure is what comes after.
+    private static let shortReadTimeout: Int64 = 3
+    private static let shortResourceTimeout: Int64 = 8
+
     // MARK: - Private methods
 
     private func makeCache() async -> DataCache {
@@ -417,12 +426,12 @@ struct CacheConditionalLifecycleTests {
         let line = try await queueTheRequestMadeAgain(
             executor: executor,
             monitor: nil,
-            readTimeout: 1,
+            readTimeout: Self.shortReadTimeout,
             stall: stall,
             stalled: stalled
         )
 
-        try await _Concurrency.Task.sleep(nanoseconds: 1_500_000_000)
+        try await _Concurrency.Task.sleep(nanoseconds: UInt64(Self.shortReadTimeout + 1) * 1_000_000_000)
 
         // When: the connection is free, and the server then does not answer.
         await line.release()
@@ -487,7 +496,7 @@ struct CacheConditionalLifecycleTests {
             executor: executor,
             monitor: monitor,
             readTimeout: 30,
-            resourceTimeout: 3
+            resourceTimeout: Self.shortResourceTimeout
         )
 
         // When: nothing frees the connection until the test does.
@@ -508,7 +517,7 @@ struct CacheConditionalLifecycleTests {
         }
 
         #expect(error is ResourceTimeoutError, "\(error)")
-        #expect(took < .seconds(15), "\(took)")
+        #expect(took < .seconds(20), "\(took)")
         #expect(monitor.states().last == "failed")
         #expect(wire == ["/a", "/b", "/slow"])
     }
