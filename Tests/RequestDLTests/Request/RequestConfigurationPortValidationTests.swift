@@ -33,6 +33,21 @@ struct RequestConfigurationPortValidationTests {
         "http://u:SECRET%40127.0.0.1:12ab/x",
         "http://u:SE?SECRET@127.0.0.1:12ab/x",
         "http://u:SE#SECRET@127.0.0.1:12ab/x",
+        // A password of digits that could be a port, then a `/`: the parser reads `u:99999` as a
+        // host and a port, and `SECRET@h.example/x` as the path.
+        "http://u:99999/SECRET@h.example/x",
+        "http://u:123456/SECRET@127.0.0.1:12ab/x",
+    ]
+
+    /// A URL with no userinfo: what is wrong with it is what the error is about, so it is shown,
+    /// with no query and no fragment. A user and a password that the parser finds are left out
+    /// and the rest is kept.
+    static let shownURLs: [(url: String, shown: String)] = [
+        ("http://127.0.0.1:12ab/x", "http://127.0.0.1:12ab/x"),
+        ("http://h.example:-1/x", "http://h.example:-1/x"),
+        ("http://::1", "http://::1"),
+        ("http://127.0.0.1:12ab/x?token=T#F", "http://127.0.0.1:12ab/x"),
+        ("http://user:SECRET@127.0.0.1:99999/x?token=SECRET", "http://127.0.0.1:99999/x"),
     ]
 
     private func expectNoSecret(in error: any Error) {
@@ -46,7 +61,7 @@ struct RequestConfigurationPortValidationTests {
         #expect(!"\(error)".contains("SECRET"))
         #expect(!error.url.contains("SE?"))
         #expect(!error.url.contains("SE#"))
-        #expect(!error.url.contains("u:pa"))
+        #expect(!error.url.contains("u:"))
         #expect(error.url.hasPrefix("http://"))
     }
 
@@ -54,6 +69,16 @@ struct RequestConfigurationPortValidationTests {
         var configuration = RequestConfiguration()
         configuration.exactURL = url
         return configuration
+    }
+
+    private func expectShown(_ error: any Error, as shown: String) {
+        guard let error = error as? FlexibleURLError else {
+            Issue.record("Expected FlexibleURLError, got \(error)")
+            return
+        }
+
+        #expect(error.context == .invalidURL)
+        #expect(error.url == shown)
     }
 
     #if canImport(NIOCore)
@@ -76,6 +101,21 @@ struct RequestConfigurationPortValidationTests {
             Issue.record("Not expecting success")
         } catch {
             expectNoSecret(in: error)
+        }
+    }
+
+    @Test(arguments: shownURLs)
+    func nio_whenTheURLHasNoUserInfo_theErrorShowsTheURLWithoutQueryAndFragment(
+        _ url: String,
+        shown: String
+    ) {
+        let configuration = configuration(url: url)
+
+        do {
+            _ = try configuration.build(eventLoop: MultiThreadedEventLoopGroup.singleton.any())
+            Issue.record("Not expecting success")
+        } catch {
+            expectShown(error, as: shown)
         }
     }
 
@@ -108,6 +148,21 @@ struct RequestConfigurationPortValidationTests {
             Issue.record("Not expecting success")
         } catch {
             expectNoSecret(in: error)
+        }
+    }
+
+    @Test(arguments: shownURLs)
+    func urlSession_whenTheURLHasNoUserInfo_theErrorShowsTheURLWithoutQueryAndFragment(
+        _ url: String,
+        shown: String
+    ) {
+        let configuration = configuration(url: url)
+
+        do {
+            _ = try configuration.buildURLRequestWithoutBody()
+            Issue.record("Not expecting success")
+        } catch {
+            expectShown(error, as: shown)
         }
     }
 

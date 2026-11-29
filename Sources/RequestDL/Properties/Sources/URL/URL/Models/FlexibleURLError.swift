@@ -33,8 +33,13 @@ public struct FlexibleURLError: Error {
     /// The contextual reason for the error.
     public let context: Context
 
-    /// The url string that caused the error, with the user name and the password of its authority,
-    /// if it had any, replaced by `REDACTED`: an error ends up in logs.
+    /// The url string that caused the error, without anything in it that can be a secret: an
+    /// error ends up in logs.
+    ///
+    /// A URL a property built has its user name and password replaced by `REDACTED`. A URL that
+    /// did not come from a property (a `CURLTask` command, the `Location` of a resumable upload)
+    /// has no user, password, query or fragment, and one that carries an `@` the parser cannot
+    /// place is only its scheme followed by `REDACTED` (`http://REDACTED`).
     public let url: String
 
     ///
