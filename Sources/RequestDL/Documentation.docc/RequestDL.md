@@ -35,7 +35,19 @@ dependencies: [
 ]
 ```
 
-> Important: **Dependency compatibility.** RequestDL does not depend on `apple/async-http-client` or `apple/swift-nio-extras`. It depends on forks, `request-dl/async-http-client` and `request-dl/swift-nio-extras`, that carry changes upstream does not have. The two forks also depend on each other, and the fork of AsyncHTTPClient calls APIs that only exist in the fork of swift-nio-extras (the SOCKS5 credentials used by proxy authentication), while RequestDL itself uses the Network.framework client identity API that only the fork of AsyncHTTPClient has. Swift Package Manager identifies a package by the last component of its URL, so a fork and the upstream package are the same package to it. If your own package, or another dependency in the same graph (a server framework, a generated OpenAPI client, and so on), declares `apple/async-http-client` or `apple/swift-nio-extras`, the build can fail to resolve, or resolve to the upstream code and then fail to compile against RequestDL. Use the forks everywhere in that graph, or build RequestDL without the `NIOTransport` trait (see <doc:Disabling-the-NIOTransport-Trait>). The forks use `from:` requirements, so `swift package update` picks up newer tags of the forks.
+> Warning: **RequestDL cannot be mixed with the upstream `async-http-client` or `swift-nio-extras` in the same dependency graph.**
+>
+> RequestDL does not depend on `swift-server/async-http-client` or `apple/swift-nio-extras`. It depends on forks, `request-dl/async-http-client` and `request-dl/swift-nio-extras`, that carry changes upstream does not have. The two forks also depend on each other: the fork of AsyncHTTPClient calls APIs that only exist in the fork of swift-nio-extras (the SOCKS5 credentials used by proxy authentication), and RequestDL itself uses the Network.framework client identity API that only the fork of AsyncHTTPClient has.
+>
+> Swift Package Manager identifies a package by the last component of its URL, so for it a fork and the upstream package are the same package. What happens when a graph holds both depends on who asks for upstream:
+>
+> - **Your own `Package.swift` declares upstream** (`swift-server/async-http-client` or `apple/swift-nio-extras`): resolution fails, for example with "no versions of 'async-http-client' match the requirement".
+> - **A dependency brings upstream in** (a server framework such as Vapor or Hummingbird, a generated client, and so on): SwiftPM warns about a conflicting identity, and the forks silently replace upstream for the whole graph, so that dependency runs on fork code its authors did not test. Depending on the order of the declarations, the first `swift build` can work and the next command, `swift package update` included, then fails with "unable to read tree", because `Package.resolved` records the upstream URL with the fork's revisions.
+> - **The `NIOTransport` trait is not a way out on Linux.** Building without it (see <doc:Disabling-the-NIOTransport-Trait>) is only possible on Apple platforms, so it does not help server apps.
+>
+> If you cannot avoid the mix, a SwiftPM mirror that points both upstream URLs, with and without `.git`, at the forks keeps resolution stable (`swift package config set-mirror --package-url <upstream URL> --mirror-url <fork URL>`, four times). Commit `.swiftpm/configuration/mirrors.json`: a machine without it fails to resolve. This was tried with SwiftPM 6.4 on macOS, not with Xcode's own package resolution, and the other dependency still runs on fork code.
+>
+> The forks use `from:` requirements, so `swift package update` picks up newer tags of the forks. This is a known limitation of how the forks are published.
 
 ### Where to start?
 
