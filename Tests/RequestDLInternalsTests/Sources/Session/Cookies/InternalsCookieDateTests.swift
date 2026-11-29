@@ -66,6 +66,14 @@ struct InternalsCookieDateTests {
         #expect(earliest < Int64(Int32.min))
     }
 
+    /// The year needs two ASCII digits. `Character.isNumber` also counts the Arabic-Indic `٣`, so
+    /// `1٣` was read as the year 1, that is 2001.
+    @Test
+    func parseDate_whenTheYearHasOnlyOneASCIIDigitNextToAnotherScript_isNotADate() {
+        #expect(Internals.Cookie.parseDate("Mon, 01 Jan 1\u{0663} 00:00:00 GMT") == nil)
+        #expect(Internals.Cookie.parseDate("Mon, 01 Jan 01 00:00:00 GMT") != nil)
+    }
+
     @Test
     func parseDate_whenYearIs9999_returnsTheExactInstant() {
         let date = Internals.Cookie.parseDate("Fri, 31 Dec 9999 23:59:59 GMT")

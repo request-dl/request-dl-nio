@@ -55,7 +55,7 @@ extension CachedRequestTests {
     }
 
     private func storedRecord(_ testState: TestState) async throws -> [String: String] {
-        let cacheKey = "https://localhost:8888" + testState.uri
+        let cacheKey = "https://" + testState.localServer.baseURL + testState.uri
 
         return try #require(
             await testState.dataCache.getCachedData(forKey: cacheKey, policy: .all)?.cachedResponse.varyRequestHeaders
@@ -498,7 +498,7 @@ extension CachedRequestTests {
         let testState = try await TestState()
         defer { _ = testState }
 
-        let cacheKey = "https://localhost:8888" + testState.uri
+        let cacheKey = "https://" + testState.localServer.baseURL + testState.uri
         let body = try HTTPResult(receivedBytes: 0, response: "cached").encode()
         let stored = await mockCachedData(makeHeaders(maxAgeSeconds: 3_600), body: body)
 
@@ -646,7 +646,7 @@ extension CachedRequestTests {
                 ),
                 buffer: stored.buffer
             ),
-            forKey: "https://localhost:8888" + testState.uri
+            forKey: "https://" + testState.localServer.baseURL + testState.uri
         )
     }
 

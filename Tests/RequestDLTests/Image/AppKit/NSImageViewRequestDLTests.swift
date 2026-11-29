@@ -313,6 +313,15 @@ struct NSImageViewRequestDLTests {
         StubImageTask { throw OfflineError() }
     }
 
+    /// Fails after a while. A second call for the same `id` joins this download, so both calls
+    /// see the same failure, which is what a test of two calls in a row needs.
+    private static func slowFailing(_ nanoseconds: UInt64 = 200_000_000) -> StubImageTask {
+        StubImageTask {
+            try await Task.sleep(nanoseconds: nanoseconds)
+            throw OfflineError()
+        }
+    }
+
     private static func slow(_ nanoseconds: UInt64 = 300_000_000) -> StubImageTask {
         StubImageTask {
             try await Task.sleep(nanoseconds: nanoseconds)
@@ -754,6 +763,310 @@ struct NSImageViewRequestDLTests {
 
         // Then
         #expect(imageView.image === before)
+    }
+
+    /// A second call while the first one's copy is still on the view (a `updateNSView` that runs
+    /// twice) must not take that copy for what the view was showing: it was not confirmed, and it
+    /// may be the image of another account.
+    @Test
+    func aSecondCallWhileTheFirstShowsAnImageInMemoryStillPutsThePlaceholderBackOnFailure() async throws {
+        // Given
+        let (loader, cached) = try await Self.warmedLoader(id: "avatar")
+        let imageView = NSImageView()
+        let placeholder = NSImage()
+        let signal = AsyncSignal()
+
+        // When
+        imageView.rdl.setImage(
+            id: "avatar",
+            task: Self.slowFailing(),
+            placeholder: placeholder,
+            loader: loader,
+            keepsCurrentImageWhileLoading: true
+        )
+        #expect(imageView.image === cached)
+
+        imageView.rdl.setImage(
+            id: "avatar",
+            task: Self.failing(),
+            placeholder: placeholder,
+            loader: loader,
+            keepsCurrentImageWhileLoading: true
+        ) { _ in
+            signal.signal()
+        }
+
+        #expect(imageView.image === cached)
+        try await signal.wait()
+
+        // Then
+        #expect(imageView.image === placeholder)
+    }
+
+    @Test
+    func aSecondCallWhileTheFirstShowsAnImageInMemoryStillPutsBackWhatTheViewKeptOnFailure() async throws {
+        // Given
+        let (loader, cached) = try await Self.warmedLoader(id: "avatar")
+        let imageView = NSImageView()
+        let before = NSImage()
+        imageView.image = before
+        let signal = AsyncSignal()
+
+        // When
+        imageView.rdl.setImage(
+            id: "avatar",
+            task: Self.slowFailing(),
+            loader: loader,
+            keepsCurrentImageWhileLoading: true
+        )
+        #expect(imageView.image === cached)
+
+        imageView.rdl.setImage(
+            id: "avatar",
+            task: Self.failing(),
+            loader: loader,
+            keepsCurrentImageWhileLoading: true
+        ) { _ in
+            signal.signal()
+        }
+
+        try await signal.wait()
+
+        // Then
+        #expect(imageView.image === before)
+    }
+
+    /// Once the first request has been confirmed or has failed, the image on the view is the
+    /// view's own, and a later call keeps it.
+    @Test
+    func aLaterCallKeepsTheImageAnEarlierRequestConfirmed() async throws {
+        // Given
+        let (loader, _) = try await Self.warmedLoader(id: "avatar")
+        let imageView = NSImageView()
+        let first = AsyncSignal()
+        let second = AsyncSignal()
+
+        imageView.rdl.setImage(id: "avatar", task: Self.slow(10_000_000), loader: loader) { _ in
+            first.signal()
+        }
+        try await first.wait()
+        let confirmed = try #require(imageView.image)
+
+        // When
+        imageView.rdl.setImage(
+            id: "avatar",
+            task: Self.failing(),
+            placeholder: NSImage(),
+            loader: loader,
+            keepsCurrentImageWhileLoading: true
+        ) { _ in
+            second.signal()
+        }
+
+        try await second.wait()
+
+        // Then: the copy shown while the second request ran was the confirmed image itself.
+        #expect(imageView.image === confirmed)
+    }
+
+    /// A view that leaves the screen while its image loads is not kept alive by the load.
+    @Test
+    func aLoadInFlightDoesNotKeepTheImageViewAlive() async throws {
+        // Given
+        weak var weakView: NSImageView?
+
+        // When
+        autoreleasepool {
+            let imageView = NSImageView()
+            weakView = imageView
+            imageView.rdl.setImage(id: "weak", task: Self.slow(5_000_000_000), loader: RDLImageLoader())
+        }
+
+        // Then
+        #expect(weakView == nil)
+    }
+
+    /// The same stale copy through the other call: `setImage(with:)` that keeps the current image
+    /// must keep what the view showed before the copy, not the copy, and a failed load by URL has
+    /// no copy to take off afterwards.
+    @Test
+    func aURLCallAfterACopyNobodyConfirmedKeepsWhatTheViewShowedBeforeIt() async throws {
+        // Given
+        let (loader, cached) = try await Self.warmedLoader(id: "avatar")
+        let imageView = NSImageView()
+        let before = NSImage()
+        imageView.image = before
+        let signal = AsyncSignal()
+
+        imageView.rdl.setImage(id: "avatar", task: Self.slow(), loader: loader, keepsCurrentImageWhileLoading: true)
+        #expect(imageView.image === cached)
+
+        // When
+        imageView.rdl.setImage(
+            with: Self.unreachable,
+            placeholder: NSImage(),
+            loader: loader,
+            keepsCurrentImageWhileLoading: true
+        ) { _ in
+            signal.signal()
+        }
+
+        #expect(imageView.image === before)
+        try await signal.wait()
+
+        // Then
+        #expect(imageView.image === before)
+    }
+
+    @Test
+    func aURLCallAfterACopyNobodyConfirmedOnAnEmptyViewShowsThePlaceholder() async throws {
+        // Given
+        let (loader, cached) = try await Self.warmedLoader(id: "avatar")
+        let imageView = NSImageView()
+        let placeholder = NSImage()
+        let signal = AsyncSignal()
+
+        imageView.rdl.setImage(id: "avatar", task: Self.slow(), loader: loader, keepsCurrentImageWhileLoading: true)
+        #expect(imageView.image === cached)
+
+        // When
+        imageView.rdl.setImage(
+            with: Self.unreachable,
+            placeholder: placeholder,
+            loader: loader,
+            keepsCurrentImageWhileLoading: true
+        ) { _ in
+            signal.signal()
+        }
+
+        try await signal.wait()
+
+        // Then
+        #expect(imageView.image === placeholder)
+    }
+
+    /// A reused cell shows the image of its previous owner. A call that does not keep it shows a
+    /// copy in its place, and a later call that does keep the current image must not bring the
+    /// previous owner's image back: what to keep is what the first call would have shown without
+    /// the copy, its placeholder.
+    @Test
+    func aURLCallThatKeepsAfterACopyThatReplacedAnotherOwnersImageEndsOnThePlaceholder() async throws {
+        // Given
+        let (loader, cached) = try await Self.warmedLoader(id: "avatar")
+        let imageView = NSImageView()
+        let previousOwner = NSImage()
+        let placeholder = NSImage()
+        imageView.image = previousOwner
+        let signal = AsyncSignal()
+
+        imageView.rdl.setImage(id: "avatar", task: Self.slow(), placeholder: placeholder, loader: loader)
+        #expect(imageView.image === cached)
+
+        // When
+        imageView.rdl.setImage(with: Self.unreachable, loader: loader, keepsCurrentImageWhileLoading: true) { _ in
+            signal.signal()
+        }
+
+        try await signal.wait()
+
+        // Then
+        #expect(imageView.image === placeholder)
+    }
+
+    @Test
+    func aSecondCallThatKeepsAfterACopyThatReplacedAnotherOwnersImageEndsOnThePlaceholder() async throws {
+        // Given
+        let (loader, cached) = try await Self.warmedLoader(id: "avatar")
+        let imageView = NSImageView()
+        let previousOwner = NSImage()
+        let placeholder = NSImage()
+        imageView.image = previousOwner
+        let signal = AsyncSignal()
+
+        imageView.rdl.setImage(
+            id: "avatar",
+            task: Self.slowFailing(),
+            placeholder: placeholder,
+            loader: loader
+        )
+        #expect(imageView.image === cached)
+
+        // When
+        imageView.rdl.setImage(
+            id: "avatar",
+            task: Self.failing(),
+            loader: loader,
+            keepsCurrentImageWhileLoading: true
+        ) { _ in
+            signal.signal()
+        }
+
+        try await signal.wait()
+
+        // Then
+        #expect(imageView.image === placeholder)
+    }
+
+    /// `cancel()` ends the load that was going to confirm the copy, so the copy goes too.
+    @Test
+    func cancelTakesAnImageFromMemoryThatNobodyConfirmedOffTheView() async throws {
+        // Given
+        let (loader, cached) = try await Self.warmedLoader(id: "avatar")
+        let imageView = NSImageView()
+        let placeholder = NSImage()
+
+        imageView.rdl.setImage(id: "avatar", task: Self.slow(), placeholder: placeholder, loader: loader)
+        #expect(imageView.image === cached)
+
+        // When
+        imageView.rdl.cancel()
+
+        // Then
+        #expect(imageView.image === placeholder)
+    }
+
+    @Test
+    func cancelPutsBackWhatTheViewKeptInsteadOfTheImageInMemory() async throws {
+        // Given
+        let (loader, cached) = try await Self.warmedLoader(id: "avatar")
+        let imageView = NSImageView()
+        let before = NSImage()
+        imageView.image = before
+
+        imageView.rdl.setImage(
+            id: "avatar",
+            task: Self.slow(),
+            placeholder: NSImage(),
+            loader: loader,
+            keepsCurrentImageWhileLoading: true
+        )
+        #expect(imageView.image === cached)
+
+        // When
+        imageView.rdl.cancel()
+
+        // Then
+        #expect(imageView.image === before)
+    }
+
+    /// An image the view has for another reason, such as the one a load by URL put there, is not a
+    /// copy awaiting confirmation: `cancel()` leaves it alone.
+    @Test
+    func cancelLeavesAnImageThatIsNotAnUnconfirmedCopyAlone() async throws {
+        // Given
+        let (loader, cached) = try await Self.warmedLoader(id: "avatar")
+        let imageView = NSImageView()
+        let shown = NSImage()
+
+        imageView.rdl.setImage(id: "avatar", task: Self.slow(), loader: loader)
+        #expect(imageView.image === cached)
+        imageView.image = shown
+
+        // When
+        imageView.rdl.cancel()
+
+        // Then
+        #expect(imageView.image === shown)
     }
 
     /// A view that did not get an image from memory is left as it was by a failure.

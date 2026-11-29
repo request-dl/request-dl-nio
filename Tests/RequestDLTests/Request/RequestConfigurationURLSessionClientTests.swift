@@ -102,8 +102,8 @@ struct RequestConfigurationURLSessionClientMTLSTests {
             let localServer = try await LocalServer(
                 LocalServer.Configuration(
                     host: "localhost",
-                    // Dedicated port: 8887/8888/8889 are already claimed by other
-                    // LocalServer-backed suites (see LocalServer.Configuration.swift / DataTaskTests.swift).
+                    // A number of its own, so this suite gets a server of its own (the number only
+                    // tells servers apart: the system picks the port, see LocalServer.Configuration.swift).
                     port: 8892,
                     option: .client(client)
                 )

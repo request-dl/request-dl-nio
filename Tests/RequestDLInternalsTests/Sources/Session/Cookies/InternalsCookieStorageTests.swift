@@ -477,4 +477,119 @@ struct InternalsCookieStorageTests {
         #expect(hop.path == Internals.Cookie.defaultPath(of: relative.absoluteURL.path))
         #expect(hop.path != "/" || relative.absoluteURL.path.split(separator: "/").count <= 1)
     }
+
+    // MARK: - Eviction and Secure
+
+    @Test
+    func store_whenAPlaintextResponseFillsTheDomain_doesNotEvictASecureCookieNorLetItBeShadowed() {
+        let storage = Internals.CookieStorage()
+        let secure = url("https://www.example.com/")
+        let plain = url("http://anything.example.com/")
+
+        storage.store(setCookieValues: ["sid=good; Domain=example.com; Secure"], for: secure, now: now)
+
+        // Fifty cookies from plaintext push the domain over its limit...
+        let junk = (0..<Internals.CookieStorage.maximumCookiesPerResponse).map { "j\($0)=x; Domain=example.com" }
+        storage.store(setCookieValues: junk, for: plain, now: now.addingTimeInterval(1))
+
+        // ...which used to drop the oldest, the Secure one, so that this one was no longer shadowing.
+        storage.store(setCookieValues: ["sid=evil; Domain=example.com"], for: plain, now: now.addingTimeInterval(2))
+
+        let sent = header(storage, "https://www.example.com/", at: now.addingTimeInterval(3))
+        #expect(sent?.contains("sid=good") == true)
+        #expect(sent?.contains("sid=evil") == false)
+        #expect(storage.snapshot(now: now).count == Internals.CookieStorage.maximumCookiesPerDomain)
+    }
+
+    @Test
+    func store_whenTheDomainIsFull_evictsTheCookiesWithoutSecureBeforeTheSecureOnes() {
+        let storage = Internals.CookieStorage()
+        let target = url("https://example.com/")
+        let limit = Internals.CookieStorage.maximumCookiesPerDomain
+
+        // The Secure one is the least recently used of all.
+        storage.store(setCookieValues: ["sid=1; Secure"], for: target, now: now)
+
+        for index in 0..<limit {
+            storage.store(
+                setCookieValues: ["c\(index)=1"],
+                for: target,
+                now: now.addingTimeInterval(TimeInterval(index + 1))
+            )
+        }
+
+        let names = Set(storage.snapshot(now: now).map(\.name))
+        #expect(names.count == limit)
+        #expect(names.contains("sid"))
+        #expect(!names.contains("c0"))
+        #expect(names.contains("c\(limit - 1)"))
+    }
+
+    @Test
+    func store_whenTheDomainHoldsOnlySecureCookies_evictsTheLeastRecentlyUsedOfThem() {
+        let storage = Internals.CookieStorage()
+        let target = url("https://example.com/")
+        let limit = Internals.CookieStorage.maximumCookiesPerDomain
+
+        for index in 0...limit {
+            storage.store(
+                setCookieValues: ["c\(index)=1; Secure"],
+                for: target,
+                now: now.addingTimeInterval(TimeInterval(index))
+            )
+        }
+
+        let names = Set(storage.snapshot(now: now).map(\.name))
+        #expect(names.count == limit)
+        #expect(!names.contains("c0"))
+        #expect(names.contains("c\(limit)"))
+    }
+
+    @Test
+    func store_whenAPlaintextResponseSetsACookieInADomainOfSecureOnes_dropsTheNewOne() {
+        let storage = Internals.CookieStorage()
+        let limit = Internals.CookieStorage.maximumCookiesPerDomain
+
+        let secure = (0..<limit).map { "s\($0)=1; Domain=example.com; Secure" }
+        storage.store(setCookieValues: secure, for: url("https://example.com/"), now: now)
+        storage.store(
+            setCookieValues: ["extra=1; Domain=example.com"],
+            for: url("http://example.com/"),
+            now: now.addingTimeInterval(1)
+        )
+
+        let names = Set(storage.snapshot(now: now).map(\.name))
+        #expect(names.count == limit)
+        #expect(!names.contains("extra"))
+    }
+
+    @Test
+    func insert_whenTheTotalLimitIsExceeded_evictsTheCookiesWithoutSecureFirst() throws {
+        let storage = Internals.CookieStorage()
+        let total = Internals.CookieStorage.maximumCookies
+
+        func cookie(_ index: Int, secure: Bool) -> Internals.Cookie {
+            Internals.Cookie(
+                name: "c",
+                value: "1",
+                domain: "h\(index).example",
+                hostOnly: true,
+                path: "/",
+                secure: secure,
+                creation: now
+            )
+        }
+
+        try storage.insert(cookie(0, secure: true), now: now)
+
+        for index in 1...total {
+            try storage.insert(cookie(index, secure: false), now: now.addingTimeInterval(TimeInterval(index)))
+        }
+
+        let domains = Set(storage.snapshot(now: now).map(\.domain))
+        #expect(domains.count == total)
+        #expect(domains.contains("h0.example"))
+        #expect(!domains.contains("h1.example"))
+        #expect(domains.contains("h\(total).example"))
+    }
 }

@@ -29,7 +29,7 @@ extension Internals.Cookie {
             } else if month == nil, token.count >= 3, let index = months.firstIndex(of: token.prefix(3).lowercased()) {
                 month = index + 1
             } else if year == nil, let parsed = leadingNumber(token, maximumDigits: 4),
-                token.prefix(while: \.isNumber).count >= 2
+                token.prefix(while: { $0.isASCII && $0.isNumber }).count >= 2
             {
                 year = parsed
             }

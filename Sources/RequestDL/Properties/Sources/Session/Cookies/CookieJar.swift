@@ -154,8 +154,15 @@ public final class CookieJar: Sendable {
     ///
     /// A cookie with the same name, domain, path and host-only flag is replaced, and keeps the
     /// ``Cookie/creation`` of the one it replaces. A cookie that has already expired deletes the one it
-    /// would have replaced and is not stored. A domain over its 50 cookies, or the jar over its
-    /// 3000, evicts the least recently used.
+    /// would have replaced and is not stored.
+    ///
+    /// A domain over its 50 cookies, or the jar over its 3000, drops the expired ones, then the
+    /// ones without `Secure`, then the rest, the least recently used first in each group. So a
+    /// cookie without `Secure` added to a domain that holds 50 `Secure` ones is the one that is
+    /// dropped, and the call does not say so: read ``cookies(for:)`` if it matters. That order keeps
+    /// a response over plaintext from pushing a `Secure` cookie out of its domain. A site that fills
+    /// the jar over HTTPS with `Secure` cookies of its own can still push out the oldest `Secure`
+    /// cookie of another one, as in any client that follows RFC 6265bis.
     ///
     /// The cookie must pass the checks a received one does: no control character, name and value
     /// of 4096 bytes at most, the `__Secure-` and `__Host-` rules, and, when it is not host-only,

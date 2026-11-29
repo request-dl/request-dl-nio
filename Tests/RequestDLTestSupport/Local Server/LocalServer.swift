@@ -18,6 +18,9 @@ import NIOTransportServices
 
 #endif
 
+/// The server was bound but has no local address to read the port from.
+struct UnboundServerError: Error {}
+
 struct LocalServer: Sendable {
 
     /// The resource one `ServerManager` entry keeps alive for a `Configuration`: a NIOSSL/
@@ -57,7 +60,7 @@ struct LocalServer: Sendable {
         // The thread count is a fixed headroom guess rather than a guarantee against arbitrarily
         // bad CI contention, so a connectTimeout recurring here should widen it further rather than
         // be treated as a new bug. `LocalServerConcurrencyTests` drives its 200-connection burst at
-        // its own instance (`.stress`, own group, `Configuration.stress`/port 8889), so this
+        // its own instance (`.stress`, own group, `Configuration.stress`), so this
         // group's exposure is the aggregate of every *other* LocalServer-backed suite's normal
         // (light) traffic.
         private let group = MultiThreadedEventLoopGroup(numberOfThreads: 8)
@@ -65,7 +68,7 @@ struct LocalServer: Sendable {
 
         // MARK: - Unsafe properties
 
-        private var _servers: [Configuration: (ServerHandle, ResponseQueue)] = [:]
+        private var _servers: [Configuration: (ServerHandle, ResponseQueue, UInt)] = [:]
 
         // MARK: - Internal methods
 
@@ -74,17 +77,11 @@ struct LocalServer: Sendable {
             _servers[serverConfiguration] = nil
         }
 
-        func resolve(_ serverConfiguration: Configuration) async throws -> (ServerHandle, ResponseQueue) {
+        func resolve(_ serverConfiguration: Configuration) async throws -> (ServerHandle, ResponseQueue, UInt) {
             try await lock.withLock {
                 if let output = _servers[serverConfiguration] {
                     return output
                 }
-
-                guard
-                    !_servers.keys.contains(where: {
-                        $0.host == serverConfiguration.host && $0.port == serverConfiguration.port
-                    })
-                else { fatalError() }
 
                 let responseQueue = ResponseQueue()
 
@@ -109,18 +106,27 @@ struct LocalServer: Sendable {
                     .childChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
                     .childChannelOption(ChannelOptions.maxMessagesPerRead, value: 16)
                     .childChannelOption(ChannelOptions.recvAllocator, value: AdaptiveRecvByteBufferAllocator())
-                    .bind(host: serverConfiguration.host, port: Int(serverConfiguration.port))
+                    // The system picks the port: a number fixed in the source is taken when two
+                    // `swift test` runs share a machine, and every test that needs it fails to bind.
+                    // `Configuration.port` only tells servers apart, and `port` has the real one.
+                    .bind(host: serverConfiguration.host, port: 0)
 
                 let handle = try await futureChannel.get()
+                guard let port = handle.localAddress?.port.map(UInt.init) else {
+                    throw UnboundServerError()
+                }
                 #else
                 let handle = try await PortableServer(
                     configuration: serverConfiguration,
                     responseQueue: responseQueue
                 )
+                // This build has no `NIOCore` to bind port 0 and read it back: it listens where the
+                // configuration says.
+                let port = serverConfiguration.port
                 #endif
 
-                _servers[serverConfiguration] = (handle, responseQueue)
-                return (handle, responseQueue)
+                _servers[serverConfiguration] = (handle, responseQueue, port)
+                return (handle, responseQueue, port)
             }
         }
     }
@@ -172,14 +178,19 @@ struct LocalServer: Sendable {
     private let serverHandle: ServerHandle
     private let responseQueue: ResponseQueue
 
+    /// The port the server listens on. Not `Configuration.port`, which is only a name for the
+    /// server: the system chose this one.
+    let port: UInt
+
     // MARK: - Inits
 
     init(_ serverConfiguration: Configuration, manager: ServerManager = .shared) async throws {
-        let (serverHandle, responseQueue) = try await manager.resolve(serverConfiguration)
+        let (serverHandle, responseQueue, port) = try await manager.resolve(serverConfiguration)
 
         self.serverConfiguration = serverConfiguration
         self.serverHandle = serverHandle
         self.responseQueue = responseQueue
+        self.port = port
     }
 
     func insert(_ response: ResponseConfiguration, at path: String) {
@@ -191,12 +202,12 @@ struct LocalServer: Sendable {
     }
 
     var baseURL: String {
-        serverConfiguration.host + ":" + String(serverConfiguration.port)
+        serverConfiguration.host + ":" + String(port)
     }
 
     /// Where the server listens, for a test that has to reach it by another route (a proxy that
     /// redirects what it is asked for, say).
     var address: (host: String, port: Int) {
-        (serverConfiguration.host, Int(serverConfiguration.port))
+        (serverConfiguration.host, Int(port))
     }
 }

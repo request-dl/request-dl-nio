@@ -50,6 +50,23 @@ extension Internals {
         /// paths, the oldest, so a cookie just set (a login) is not the one that is left out.
         package static let maximumCookieHeaderLength = 8_000
 
+        // MARK: - Private types
+
+        /// What makes two cookies the same one (``Cookie/hasSameIdentity(as:)``), to look it up.
+        private struct Identity: Hashable {
+            let name: String
+            let domain: String
+            let path: String
+            let hostOnly: Bool
+
+            init(_ cookie: Cookie) {
+                name = cookie.name
+                domain = cookie.domain
+                path = cookie.path
+                hostOnly = cookie.hostOnly
+            }
+        }
+
         // MARK: - Private properties
 
         private let lock = Lock()
@@ -340,6 +357,8 @@ extension Internals {
         package func restore(_ restored: [Cookie], now: Date = Date()) -> Int {
             let added = withLock {
                 var added = 0
+                var identities = Set(cookies.map(Identity.init))
+                var domains = Set<String>()
 
                 for var cookie in restored.prefix(Self.maximumCookies) {
                     cookie.domain = Cookie.normalizedDomain(cookie.domain)
@@ -348,14 +367,29 @@ extension Internals {
                     guard
                         !cookie.isExpired(at: now),
                         Cookie.rejection(of: cookie, publicSuffixList: publicSuffixList) == nil,
-                        !cookies.contains(where: { $0.hasSameIdentity(as: cookie) })
+                        identities.insert(Identity(cookie)).inserted
                     else {
                         continue
                     }
 
                     cookies.append(cookie)
+                    domains.insert(cookie.domain)
                     added += 1
-                    enforceLimits(domain: cookie.domain, now: now)
+                }
+
+                // Once, at the end: eviction keeps the same cookies whether it runs after each one
+                // or after all, and per cookie it made a restore quadratic.
+                if added > 0 {
+                    var counts: [String: Int] = [:]
+                    for cookie in cookies where domains.contains(cookie.domain) {
+                        counts[cookie.domain, default: 0] += 1
+                    }
+
+                    for domain in domains where counts[domain, default: 0] > Self.maximumCookiesPerDomain {
+                        enforceLimits(domain: domain, now: now)
+                    }
+
+                    enforceTotalLimit(now: now)
                 }
 
                 return added
@@ -449,6 +483,13 @@ extension Internals {
             }
 
             enforceLimits(domain: cookie.domain, now: now)
+
+            // A cookie without `Secure` can be the one that goes, when the domain is full of
+            // `Secure` ones. Then a new cookie changed nothing, and a replacement only removed.
+            if !cookies.contains(where: { $0.hasSameIdentity(as: cookie) }) {
+                return existing != nil
+            }
+
             return changed
         }
 
@@ -573,39 +614,62 @@ extension Internals {
                 && Cookie.pathMatches(requestPath: new.path, cookiePath: existing.path)
         }
 
-        /// Drops expired cookies, then the least recently used, until the limits hold.
+        /// Drops expired cookies, then the least valuable, until the limits hold.
+        ///
+        /// What goes first is a cookie without `Secure` before one with it, and among equals the least
+        /// recently used. RFC 6265bis section 5.7 asks for that order for the cookies of one domain.
+        /// For the total limit it is plain least recently used, and this is stricter on purpose: with
+        /// it, a flood over plaintext across many hosts cannot push the `Secure` cookies of other
+        /// sites out either. Otherwise a response over plaintext, which may set `Domain=` cookies up
+        /// to the limit, could push a `Secure` cookie out and then set one of the same name that the
+        /// shadow check in `insert` would have refused.
         private func enforceLimits(domain: String, now: Date) {
             let sameDomain = { (cookie: Cookie) in cookie.domain == domain }
 
-            if cookies.filter(sameDomain).count > Self.maximumCookiesPerDomain {
+            if cookies.lazy.filter(sameDomain).count > Self.maximumCookiesPerDomain {
                 cookies.removeAll { sameDomain($0) && $0.isExpired(at: now) }
-                evictLeastRecentlyUsed(
-                    while: { $0.filter(sameDomain).count > Self.maximumCookiesPerDomain },
-                    where: sameDomain
-                )
+                evictLeastValuable(keeping: Self.maximumCookiesPerDomain, where: sameDomain)
             }
 
+            enforceTotalLimit(now: now)
+        }
+
+        private func enforceTotalLimit(now: Date) {
             if cookies.count > Self.maximumCookies {
                 cookies.removeAll { $0.isExpired(at: now) }
-                evictLeastRecentlyUsed(while: { $0.count > Self.maximumCookies }, where: { _ in true })
+                evictLeastValuable(keeping: Self.maximumCookies, where: { _ in true })
             }
         }
 
-        private func evictLeastRecentlyUsed(
-            while exceeds: ([Cookie]) -> Bool,
-            where isCandidate: (Cookie) -> Bool
-        ) {
-            while exceeds(cookies) {
-                guard
-                    let oldest = cookies.indices
-                        .filter({ isCandidate(cookies[$0]) })
-                        .min(by: { cookies[$0].lastAccess < cookies[$1].lastAccess })
-                else {
-                    return
-                }
+        /// Removes the candidates beyond `limit`: the ones without `Secure` first, the least
+        /// recently used first. Cookies that are not candidates are never removed.
+        private func evictLeastValuable(keeping limit: Int, where isCandidate: (Cookie) -> Bool) {
+            let candidates = cookies.indices.filter { isCandidate(cookies[$0]) }
+            let excess = candidates.count - limit
 
-                cookies.remove(at: oldest)
+            guard excess > 0 else {
+                return
             }
+
+            let doomed = Set(
+                candidates
+                    .sorted { lhs, rhs in
+                        let (left, right) = (cookies[lhs], cookies[rhs])
+
+                        if left.secure != right.secure {
+                            return !left.secure
+                        }
+
+                        if left.lastAccess != right.lastAccess {
+                            return left.lastAccess < right.lastAccess
+                        }
+
+                        return lhs < rhs
+                    }
+                    .prefix(excess)
+            )
+
+            cookies = cookies.enumerated().filter { !doomed.contains($0.offset) }.map(\.element)
         }
 
         // MARK: - Private static methods

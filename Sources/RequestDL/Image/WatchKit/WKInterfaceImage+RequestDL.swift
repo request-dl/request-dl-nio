@@ -17,6 +17,21 @@ import struct Foundation.Data
 /// never read or written, so `nonisolated(unsafe)` is safe.
 private nonisolated(unsafe) var rdlLoadTaskKey: UInt8 = 0
 
+/// Same pattern, for the image from memory that `setImage(id:task:)` put on the interface image
+/// and its request has not confirmed yet.
+private nonisolated(unsafe) var rdlUnconfirmedImageKey: UInt8 = 0
+
+/// What an image from memory shown while its request runs is replaced with if the request fails or
+/// is cancelled. What the interface image showed cannot be read, so it is the `placeholder`.
+private final class RDLUnconfirmedImage {
+
+    let placeholder: UIImage?
+
+    init(placeholder: UIImage?) {
+        self.placeholder = placeholder
+    }
+}
+
 extension WKInterfaceImage: RDLCompatible {}
 
 /// `@MainActor`-isolated because, unlike `UIImageView`/`NSImageView`, `WKInterfaceImage` isn't
@@ -37,10 +52,33 @@ extension RDLWrapper where Base: WKInterfaceImage {
         nonmutating set { objc_setAssociatedObject(base, &rdlLoadTaskKey, newValue, .OBJC_ASSOCIATION_RETAIN) }
     }
 
+    /// The image from memory that the in-flight `setImage(id:task:)` has put on the interface image
+    /// and not confirmed yet.
+    private var unconfirmedImage: RDLUnconfirmedImage? {
+        get { objc_getAssociatedObject(base, &rdlUnconfirmedImageKey) as? RDLUnconfirmedImage }
+        nonmutating set { objc_setAssociatedObject(base, &rdlUnconfirmedImageKey, newValue, .OBJC_ASSOCIATION_RETAIN) }
+    }
+
     ///
     /// Cancels the in-flight load, if any, started by `setImage` on this interface image.
     ///
+    /// A cancelled load has nothing to confirm the image from memory that
+    /// ``setImage(id:task:placeholder:loader:keepsCurrentImageWhileLoading:completion:)`` showed
+    /// while it ran, and that image may be another account's, so the interface image gets the
+    /// `placeholder` of that call, as it does when the request fails. The `completion` of the load
+    /// is not called.
+    ///
     public func cancel() {
+        cancelLoad()
+
+        if let unconfirmed = unconfirmedImage {
+            base.setImage(unconfirmed.placeholder)
+            unconfirmedImage = nil
+        }
+    }
+
+    /// Stops the load and nothing else: the calls that start another one decide what is shown next.
+    private func cancelLoad() {
         loadTask?.cancel()
         loadTask = nil
     }
@@ -74,6 +112,9 @@ extension RDLWrapper where Base: WKInterfaceImage {
     ///    showing untouched until the new image arrives, instead of replacing it with
     ///    `placeholder` (or clearing it). Defaults to `false`. Only useful when the same view reloads the *same*
     ///    content, e.g. refreshing an avatar, since otherwise the old image is wrong for a moment.
+    ///    An image from memory that an earlier ``setImage(id:task:placeholder:loader:keepsCurrentImageWhileLoading:completion:)``
+    ///    showed and its request has not confirmed does not count as what the interface image is showing:
+    ///    it is replaced by the `placeholder` of that call, since it may be the image of another account.
     ///    - refreshing: Pass `true` to make the request even when the image is in memory. Use it
     ///    for an explicit refresh (pull to refresh, say); ``RDLImageLoader/removeCachedImage(url:)``
     ///    forgets the image for every view instead. Defaults to `false`.
@@ -89,7 +130,15 @@ extension RDLWrapper where Base: WKInterfaceImage {
         refreshing: Bool = false,
         completion: (@Sendable (Result<UIImage, Error>) -> Void)? = nil
     ) {
-        cancel()
+        cancelLoad()
+
+        // An image from memory that `setImage(id:task:)` showed and nobody confirmed is not what the
+        // interface image was showing, so it is taken off before the keep-or-replace decision below.
+        if let unconfirmed = unconfirmedImage {
+            base.setImage(unconfirmed.placeholder)
+        }
+
+        unconfirmedImage = nil
 
         // An image this loader already loaded is shown at once, whatever `keepsCurrentImageWhileLoading`
         // is: that needs no reading of what the interface image shows, which is not possible. For a
@@ -152,6 +201,9 @@ extension RDLWrapper where Base: WKInterfaceImage {
     ///    showing untouched until the new image arrives, instead of replacing it with
     ///    `placeholder` (or clearing it). Defaults to `false`. Only useful when the same view reloads the *same*
     ///    content, e.g. refreshing an avatar, since otherwise the old image is wrong for a moment.
+    ///    An image from memory that an earlier ``setImage(id:task:placeholder:loader:keepsCurrentImageWhileLoading:completion:)``
+    ///    showed and its request has not confirmed does not count as what the interface image is showing:
+    ///    it is replaced by the `placeholder` of that call, since it may be the image of another account.
     ///    - completion: Called once the load finishes, on the main actor. Not called if the load
     ///    is cancelled by a later `setImage`/`cancel()` call on this interface image.
     ///
@@ -163,7 +215,16 @@ extension RDLWrapper where Base: WKInterfaceImage {
         keepsCurrentImageWhileLoading: Bool = false,
         completion: (@Sendable (Result<UIImage, Error>) -> Void)? = nil
     ) {
-        cancel()
+        cancelLoad()
+
+        // An image from memory that an earlier call showed and nobody confirmed is taken off first:
+        // this call may keep the current image and leave the interface image alone, and the copy
+        // would then stay on it if this request failed.
+        if let unconfirmed = unconfirmedImage {
+            base.setImage(unconfirmed.placeholder)
+        }
+
+        unconfirmedImage = nil
 
         // An image this loader already loaded is shown at once. This needs no reading of what the
         // interface image shows, which is not possible, so it works whatever `keepsCurrentImageWhileLoading` is.
@@ -174,7 +235,8 @@ extension RDLWrapper where Base: WKInterfaceImage {
 
         if let cached = loader.cachedImage(id: id) {
             interfaceImage.setImage(cached)
-            restore = { interfaceImage.setImage(placeholder) }
+            unconfirmedImage = RDLUnconfirmedImage(placeholder: placeholder)
+            restore = { [weak interfaceImage] in interfaceImage?.setImage(placeholder) }
         } else {
             if !keepsCurrentImageWhileLoading {
                 interfaceImage.setImage(placeholder)
@@ -196,14 +258,15 @@ extension RDLWrapper where Base: WKInterfaceImage {
         restoringOnFailure restore: (@MainActor () -> Void)?,
         completion: (@Sendable (Result<UIImage, Error>) -> Void)?
     ) {
-        let interfaceImage = base
-
-        loadTask = Task { @MainActor in
+        // Weak: an interface image that goes away while its image loads is not kept alive by the
+        // load, and the task only has an image to set while there is one to set it on.
+        loadTask = Task { @MainActor [weak interfaceImage = base] in
             do {
                 let image = try await load()
                 try Task.checkCancellation()
 
-                interfaceImage.setImage(image)
+                interfaceImage?.setImage(image)
+                interfaceImage?.rdl.unconfirmedImage = nil
                 completion?(.success(image))
             } catch is CancellationError {
                 // A later `setImage`/`cancel()` call already replaced this load.
@@ -213,6 +276,7 @@ extension RDLWrapper where Base: WKInterfaceImage {
                 }
 
                 restore?()
+                interfaceImage?.rdl.unconfirmedImage = nil
                 completion?(.failure(error))
             }
         }
