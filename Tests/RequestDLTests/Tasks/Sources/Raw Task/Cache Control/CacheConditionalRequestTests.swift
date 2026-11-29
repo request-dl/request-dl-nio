@@ -543,6 +543,75 @@ struct CacheConditionalRequestTests {
         #expect(result.headers["ETag"] == [tags.named])
     }
 
+    // MARK: - A 304 after a redirect that set a cookie
+
+    /// `/feed` goes through a page that sets a cookie and comes back to `/feed`, which answers `304` to
+    /// the conditions of the request. The hop that came back carried a cookie the request did not, so
+    /// the `304` is not about what is stored for everyone: the shared entry is neither renewed nor
+    /// served, and the request is made again.
+    @Test(arguments: TransferTestExecutor.allCases.filter(\.isNIO))
+    func a304AfterARedirectThatSetACookie_doesNotRenewNorServeTheStoredResponse(
+        executor: TransferTestExecutor
+    ) async throws {
+        // Given
+        let server = try await ScriptedServer { received in
+            switch received.uri {
+            case "/login":
+                var reply = ScriptedServer.Reply.redirect(302, to: "/feed")
+                reply.headers.append(("Set-Cookie", "sid=1; Path=/"))
+                return reply
+            default:
+                guard received.header("Cookie") != nil else {
+                    return .redirect(302, to: "/login")
+                }
+
+                return received.header("If-None-Match") != nil
+                    ? .init(status: 304, headers: [], body: "")
+                    : .init(status: 200, headers: [("Cache-Control", "no-store")], body: "fresh")
+            }
+        }
+
+        let cache = await makeCache()
+
+        await store(
+            "stored",
+            path: "/feed",
+            headers: [("ETag", "\"v1\""), ("Cache-Control", "max-age=1")],
+            age: 100,
+            server: server,
+            cache: cache
+        )
+
+        let storedAt = try #require(
+            await cache.getCachedData(forKey: server.origin + "/feed", policy: .all)?.cachedResponse.date
+        )
+
+        // When
+        let result = try await completing(within: 30) {
+            try await DataTask {
+                BaseURL(.http, host: "127.0.0.1:\(server.port)")
+                Path("/feed")
+
+                // The chain comes back to the URL that was asked for.
+                executor.pinnedSession
+                    .enableRedirectFollow(max: 20, allowCycles: true)
+                    .cookieJar(CookieJar())
+                    .cachePolicy(.all)
+                    .cacheStrategy(.returnCachedDataElseLoad)
+                    .cache(memoryCapacity: 0, diskCapacity: 0, url: cache.directoryURL)
+            }
+            .result()
+        }
+
+        await cache.waitUntilIdle()
+        let entry = await cache.getCachedData(forKey: server.origin + "/feed", policy: .all)
+        await server.shutdown()
+
+        // Then: what the origin answers now is what is given, and the entry is as it was.
+        #expect(String(decoding: result.payload, as: UTF8.self) == "fresh")
+        #expect(entry?.cachedResponse.date == storedAt)
+    }
+
     // MARK: - The request that is made again is the execution going on
 
     /// What the target of the redirect says is a `304`, and the request is made again. The `.finished`

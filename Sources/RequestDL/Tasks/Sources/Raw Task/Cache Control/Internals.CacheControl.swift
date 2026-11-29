@@ -864,6 +864,15 @@ extension Internals {
                 throw CachedResponseUnavailableError()
             }
 
+            // A hop of the redirects that led here was sent cookies the request did not carry, so the
+            // `304` is about other credentials than the ones the shared entry was stored for, and is
+            // not what extends its life or what is served. The entry is not outdated for that, and is
+            // left as it is, as it is by the revalidation `HEAD` and by what is stored.
+            guard !(requestConfiguration.cookies?.hasSentCookiesTheRequestDidNot ?? false) else {
+                logger?.log(level: .info, "Cache not served - a redirect carried cookies the request did not")
+                throw CachedResponseUnavailableError()
+            }
+
             let headers = RequestDL.HTTPHeaders(head.headers.map { ($0.name, $0.value) })
 
             // The origin says the current entity is another one, so what is stored is outdated as
