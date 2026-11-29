@@ -871,10 +871,14 @@ public struct DataCache: Sendable, Equatable {
             storage.invalidatePromotion(key: key)
         }
 
-        if let disk = await storage.diskStorage[key], disk.cachedResponse.date == date {
+        // What disk holds is the entry that was found or one older than it: an entry that was only
+        // in memory (a write that is not for disk, or too large for it) is newer than the one disk
+        // kept, and would be served from disk next. A newer write is not removed.
+        if let disk = await storage.diskStorage[key], disk.cachedResponse.date <= date {
             storage.invalidatePromotion(key: key)
 
-            // Only what was found: a write that started since is not it, and has its own date.
+            // Only what was found and what it replaced: a write that started since is not it, and
+            // has a date of its own.
             await storage.diskStorage.remove(key, dated: date)
         }
     }

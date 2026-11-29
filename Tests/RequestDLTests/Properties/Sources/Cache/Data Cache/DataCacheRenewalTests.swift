@@ -211,6 +211,30 @@ struct DataCacheRenewalTests {
         #expect(await disk.directories(forKey: name).isEmpty)
     }
 
+    /// The entry that was found is in memory, and is newer than the one disk kept: it was written
+    /// for memory alone, or it was too big for disk. Removed by its date, the older one on disk goes
+    /// with it, or it is the one served next.
+    @Test
+    func removingAnEntryAsItWasRead_removesTheOlderOneOnDiskWhenTheEntryWasOnlyInMemory() async throws {
+        // Given
+        let cache = DataCache(memoryCapacity: 8_000_000, diskCapacity: 8_000_000, suiteName: UUID().uuidString)
+        let key = "https://example.com/" + UUID().uuidString
+
+        let older = response("\"v1\"", date: Date().addingTimeInterval(-20), policy: .disk)
+        let newer = response("\"v2\"", date: Date().addingTimeInterval(-10), policy: .memory)
+
+        await store(older, key: key, in: cache)
+        await store(newer, key: key, in: cache)
+
+        #expect(etag(of: await cache.getCachedData(forKey: key, policy: .all)) == "\"v2\"")
+
+        // When
+        await cache.remove(forKey: key, ifDated: newer.date)
+
+        // Then
+        #expect(await cache.getCachedData(forKey: key, policy: .all) == nil)
+    }
+
     /// The disk is told the date of what was found, and removes what was written at that date or
     /// before: a store of the key that lands as the removal runs is the entry, and is not lost.
     @Test(arguments: 0..<20)
