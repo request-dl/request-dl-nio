@@ -129,7 +129,7 @@ struct TUSResumableUploadDialect: ResumableUploadDialect {
         case 409:
             // tus does not say which offset the server holds in the answer: it is asked for.
             return .conflict(offset: nil)
-        case 403, 404, 410:
+        case _ where isUploadGone(status: head.status.code):
             return .gone
         case 200..<300:
             // A success that does not say what the server holds is not an answer of a tus server
@@ -147,11 +147,23 @@ struct TUSResumableUploadDialect: ResumableUploadDialect {
             }
 
             return .finished
-        case let status where ResumableUploadTransientResponse.isTransient(status: status):
+        case let status where isTransient(status: status):
             return .transient
         default:
             return .other
         }
+    }
+
+    /// Adds the `423` that a server that locks an upload while another request holds it answers
+    /// (tusd before 2.0): the lock goes away when that request ends, which is "not now".
+    func isTransient(status: UInt) -> Bool {
+        status == 423 || ResumableUploadTransientResponse.isTransient(status: status)
+    }
+
+    /// The statuses that the protocol allows a server to answer with when it does not have the
+    /// upload (`HEAD`: "404, 410 or 403"). A `403` is final, as the answer to the `PATCH` already was.
+    func isUploadGone(status: UInt) -> Bool {
+        status == 403 || status == 404 || status == 410
     }
 
     func isFromUploadServer(_ head: ResponseHead) -> Bool {

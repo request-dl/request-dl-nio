@@ -116,16 +116,21 @@ extension RequestTask {
     /// request is not retried: a failure of it is the failure of the upload (an answer that is not a
     /// success is the response, a lost connection is thrown), and nothing has been sent yet, so
     /// sending the task again costs nothing. When
-    /// the connection is lost, or the server answers "not now" (a `5xx`, `408`, `425` or `429`)
-    /// to the request that sends the body or to the one that asks how much of it holds, the
-    /// request waits while a ``RequestController`` it is attached to is suspended, waits `delay`,
-    /// asks the server how much it holds, and sends the rest. The response to the request that
+    /// the connection is lost, or the server answers "not now" (a `5xx`, `408`, `425` or `429`,
+    /// and for tus a `423`, which a server that locks an upload answers while another request
+    /// holds it) to the request that sends the body or to the one that asks how much of it holds,
+    /// the request waits while a ``RequestController`` it is attached to is suspended, waits
+    /// `delay`, asks the server how much it holds, and sends the rest. An answer that carries
+    /// `Retry-After` (seconds or a date) is waited for when that is longer than `delay`, up to a
+    /// minute. The response to the request that
     /// completes the upload is the response of the upload: its head, and its body, even when it
     /// is a failure of the application that the server answered after it stored everything (an
     /// IETF answer that says `Upload-Complete: ?1`; a tus answer of the tus server, when it is
     /// asked and holds the whole body). So is any other
     /// `4xx` that answers the body (a `413`, say), since the server has said no. When the attempts
-    /// run out, the upload fails with the failure of the last one.
+    /// run out, the upload fails with the failure of the last one, and the server is told the upload
+    /// is abandoned, as it is when the request is cancelled (see `onCancellation`), unless it
+    /// answered that it no longer has the upload or could not be reached.
     ///
     /// - Parameters:
     ///   - protocol: The protocol to speak. Defaults to ``IETFResumableUpload``, written
@@ -137,7 +142,8 @@ extension RequestTask {
     ///   flaky network isn't capped, while a server that keeps failing is given up on. Values below
     ///   one are treated as one.
     ///   - delay: Seconds to wait before each attempt. Negative values are treated as zero.
-    ///   - onCancellation: What is done on the server when the request is cancelled. Defaults to
+    ///   - onCancellation: What is done on the server when the request is cancelled, or the upload
+    ///   is given up on. Defaults to
     ///   ``UploadCancellation/terminate``.
     ///   - forwardsCredentialsToOtherOrigins: The server chooses where the upload lives, which can
     ///   be another origin than the request's. By default the requests that go there leave behind
@@ -157,6 +163,18 @@ extension RequestTask {
     /// can pass the size of the body after a retry. Nothing is kept between launches of the
     /// application, and an upload that is abandoned (a request that is cancelled without the
     /// server being told, an application that is closed) is left to the server to expire.
+    ///
+    /// - Note: On the `.urlSession` executor, the system may make a plain upload resumable by
+    /// itself, without this method (observed on macOS 27.2; the system documents it since iOS 17 and
+    /// macOS 14). It adds `Upload-Complete` and `Upload-Draft-Interop-Version` to an upload that has
+    /// none, and if the server answers the IETF draft with a `104` and the connection is lost, it
+    /// asks the server where the upload stands and sends the rest.
+    ///
+    /// That is the system's doing, not this task's: it does not wait between attempts, it has no
+    /// limit on them except the request's timeout, and it never retries a `5xx`. The `.nio`
+    /// executors do none of it, so the same upload can survive a lost connection on one executor
+    /// and fail on the other. Use this method when it has to behave the same on both. A request
+    /// made resumable with it carries upload headers already, and the system adds nothing to it.
     ///
     /// - Important: tus has no way to say how the bytes of an upload are encoded, so a request that
     /// is sent with a `Content-Encoding` (a body compressed with `.compression(_:)`, or the header

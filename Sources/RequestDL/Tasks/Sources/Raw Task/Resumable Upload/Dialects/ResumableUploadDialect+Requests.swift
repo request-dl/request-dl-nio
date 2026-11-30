@@ -152,14 +152,21 @@ extension RequestConfiguration {
 
 extension HTTPHeaders {
 
-    /// The non-negative integer in the header `name`, as an HTTP structured field carries it;
-    /// `nil` when it is absent or is anything else.
+    /// The non-negative integer in the header `name`, as the protocols write it: decimal digits and
+    /// nothing else. A sign (`+10`, `-0`), a fraction, an exponent or a trailing parameter makes it
+    /// something else, and so does a value that does not fit in an `Int64`; `nil` when it is absent
+    /// or is anything else. Only the spaces and tabs that the header grammar allows around a value
+    /// are left out.
     func integer(for name: String) -> Int64? {
-        guard let value = first(name: name)?.trimming(where: \.isWhitespace), let number = Int64(value) else {
+        guard
+            let value = first(name: name)?.trimming(where: { $0 == " " || $0 == "\t" }),
+            !value.isEmpty,
+            value.utf8.allSatisfy({ (0x30...0x39).contains($0) })
+        else {
             return nil
         }
 
-        return number >= .zero ? number : nil
+        return Int64(value)
     }
 
     /// The boolean in the header `name`, as an HTTP structured field carries it (`?1`, `?0`, with
