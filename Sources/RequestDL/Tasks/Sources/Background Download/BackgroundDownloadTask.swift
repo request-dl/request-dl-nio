@@ -145,8 +145,9 @@ import struct Foundation.URL
 /// for the specific cases that still aren't supported.
 ///
 /// What is saved with the download is the path of each file, never the key's bytes, and the
-/// identity is rebuilt from those files every time the server asks for it, in a later launch
-/// too. A path that stops pointing at the file makes that fail, and the download then goes on
+/// identity is rebuilt from those files the first time the server asks for it in a process, and
+/// reused after that, in a later launch too (a relaunch rebuilds it). A path that stops pointing
+/// at the file makes that fail, and the download then goes on
 /// without a client certificate, which a server that requires one refuses. Do not count on an
 /// absolute path inside the app's own container staying valid: the system may change it when
 /// the app is updated or restored, and the app bundle's path in particular is not stable. A
