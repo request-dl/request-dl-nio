@@ -63,15 +63,17 @@ extension Internals {
         /// isn't `.data`-backed.
         ///
         /// `storage` is overwritten with an empty placeholder *before* `body` runs, dropping its
-        /// reference to the old `DataStorage` so `body`'s own copy is the only one left. Skipping
-        /// that step (matching `case .data(var dataStorage):` and mutating `dataStorage` in place
-        /// with `storage` still holding the original) leaves both alive for the duration of the
-        /// call: `Data` sees itself referenced twice, so every `append`/`replaceSubrange` copies
-        /// everything written so far before it can mutate, turning what looks like an amortized
-        /// O(1) write into an O(n) one and a build-up of writes into O(n²). This is the same
-        /// discipline `Internals.ByteURL.withStorage(_:)` relies on to keep repeated writes to a
-        /// single instance linear, extended one level down so it isn't undone by aliasing this
-        /// type introduces internally.
+        /// reference to the old `DataStorage` so `body`'s own copy is the only one left.
+        ///
+        /// Skipping that step (matching `case .data(var dataStorage):` and mutating `dataStorage`
+        /// in place with `storage` still holding the original) leaves both alive for the duration
+        /// of the call: `Data` sees itself referenced twice, so every `append`/`replaceSubrange`
+        /// copies everything written so far before it can mutate, turning what looks like an
+        /// amortized O(1) write into an O(n) one and a build-up of writes into O(n²).
+        ///
+        /// This is the same discipline `Internals.ByteURL.withStorage(_:)` relies on to keep
+        /// repeated writes to a single instance linear, extended one level down so it isn't undone
+        /// by aliasing this type introduces internally.
         private mutating func withDataStorage<Result>(_ body: (inout DataStorage) -> Result) -> Result? {
             guard case .data(var dataStorage) = storage else {
                 return nil

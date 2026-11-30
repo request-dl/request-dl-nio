@@ -139,18 +139,19 @@ extension Internals {
 
             fileprivate var state: State
 
-            /// Its own strong reference to whichever token the `Internals.AsyncStream` that
-            /// created this iterator was carrying (see `makeAsyncIterator()`), not merely
-            /// whatever's left of that stream value's own reference. That distinction matters:
-            /// `for try await` guarantees its own iterator variable stays alive across every call
-            /// to `next()`, since it's `mutating` and has to persist between them, but the
-            /// *stream* value itself has no such guarantee. The compiler is free to release a
-            /// `for`/`for await` loop's sequence expression as soon as `makeAsyncIterator()`
-            /// returns, once nothing else still references it, and a token that only the
-            /// original stream value held would then fire mid-read, cancelling a producer that
-            /// is, in fact, still being consumed. Holding its own reference here means this
-            /// iterator's own lifetime, not whatever happens to the stream value that produced
-            /// it, is what the token's deinit actually answers to from this point on.
+            /// Its own strong reference to whichever token the `Internals.AsyncStream` that created
+            /// this iterator was carrying (see `makeAsyncIterator()`), not merely whatever's left
+            /// of that stream value's own reference. That distinction matters: `for try await`
+            /// guarantees its own iterator variable stays alive across every call to `next()`,
+            /// since it's `mutating` and has to persist between them, but the *stream* value itself
+            /// has no such guarantee.
+            ///
+            /// The compiler is free to release a `for`/`for await` loop's sequence expression as
+            /// soon as `makeAsyncIterator()` returns, once nothing else still references it, and a
+            /// token that only the original stream value held would then fire mid-read, cancelling
+            /// a producer that is, in fact, still being consumed. Holding its own reference here
+            /// means this iterator's own lifetime, not whatever happens to the stream value that
+            /// produced it, is what the token's deinit actually answers to from this point on.
             fileprivate var terminationToken: AsyncStreamTerminationToken?
 
             /// `nil` unless the stream is flow controlled and this iterator actually took over
