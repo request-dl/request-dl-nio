@@ -465,11 +465,9 @@ struct RawTaskExecutorDispatchTests {
     /// passing. Once the first chunk has arrived, everything after it is asserted at once.
     @Test
     func downloadTask_whenResourceTimeoutFiresWhileTheResponseIsHeld_closesTheConnection() async throws {
-        #if DEBUG
         // Started now, so that a stalled runner can be told from a broken test even when no suite
         // that carries `.nonFatalWatchdog` has run before this one.
-        PoolLagMonitor.shared.start()
-        #endif
+        RunnerStall.watch()
 
         for _ in 0..<3 {
             let connections = RawServerConnections()
@@ -544,15 +542,11 @@ struct RawTaskExecutorDispatchTests {
     #if DEBUG
     /// A warning when the runner was stalled for long enough to explain it, an error otherwise.
     static func severityOfNothingTested(under lag: PoolLagMonitor.Lag) -> Issue.Severity {
-        lag.source != nil && lag.seconds > 3 ? .warning : .error
+        RunnerStall.severity(under: lag)
     }
 
     static func stallNote(for lag: PoolLagMonitor.Lag) -> String {
-        guard let source = lag.source, lag.seconds > 3 else {
-            return ""
-        }
-
-        return " This runner was stalled: its \(source.rawValue) was \(Int(lag.seconds.rounded())) s late."
+        RunnerStall.note(for: lag)
     }
 
     @Test
