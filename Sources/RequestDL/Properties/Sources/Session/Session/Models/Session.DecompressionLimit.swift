@@ -8,6 +8,9 @@ extension Session {
 
     /// How far a native gzip/deflate decoder may expand a response on `.nio` and
     /// `.nioTransportServices`.
+    ///
+    /// It has no effect on `.urlSession`, whose system decoder runs before this package sees the
+    /// body. See ``Session/decompressionAlgorithms(_:limit:)``.
     public enum DecompressionLimit: Sendable, Hashable {
 
         /// No limit. This is the default.
