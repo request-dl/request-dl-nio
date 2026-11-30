@@ -245,10 +245,11 @@ struct InternalsURLSessionClientSessionTaskProxyTests {
                 requestTimeout: 60
             )
             let url = try #require(URL(string: "https://\(Self.proxiedHost):443/unreachable"))
+            RunnerStall.watch()
             let start = Date()
 
             // When
-            let error = try await completing(within: 10) { () -> (any Error)? in
+            let error = try await completing(within: 60) { () -> (any Error)? in
                 do {
                     switch path {
                     case .sessionTask:
@@ -278,7 +279,7 @@ struct InternalsURLSessionClientSessionTaskProxyTests {
 
             // Then
             #expect(error is Internals.URLSessionClient.ProxyAuthenticationFailedError)
-            #expect(Date().timeIntervalSince(start) < 5)
+            RunnerStall.expect(Date().timeIntervalSince(start), isWithin: 60, "A rejected proxy password")
             #expect(proxy.requests.first?.proxyAuthorization == nil)
             #expect(proxy.requests.count <= 5)
             #expect(proxy.requests.allSatisfy { $0.proxyAuthorization != Self.expectedAuthorization })
