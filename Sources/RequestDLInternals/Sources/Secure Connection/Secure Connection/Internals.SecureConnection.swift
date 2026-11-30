@@ -315,8 +315,15 @@ extension Internals {
             // here. `revocationPolicy` and `trustDecisionObserver` have no NIOSSL/BoringSSL
             // counterpart at all, unlike Network.framework below, which always gets the evaluator
             // whenever `resolve(from:)` built one. See this type's own doc comment.
+            //
+            // Under `.verification(.none)` BoringSSL still calls an installed callback but drops
+            // its answer, so the connection goes on whatever it says, while a
+            // `trustDecisionObserver` would be told about a refusal that never happened. NIOSSL
+            // gets no callback then, as `.urlSession` answers such a challenge without evaluating
+            // it. Network.framework still enforces pins under `.none` (see `NIOTrustEvaluator`).
             let needsNIOSSLCustomVerification =
-                !(tlsPins ?? []).isEmpty || revocationPolicy != nil || trustDecisionObserver != nil
+                certificateVerification != Internals.CertificateVerification.none
+                && (!(tlsPins ?? []).isEmpty || revocationPolicy != nil || trustDecisionObserver != nil)
 
             #if canImport(Darwin)
             return .init(
