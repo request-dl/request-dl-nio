@@ -556,12 +556,15 @@ extension Internals {
         ///
         /// Back pressure. The `didReceive data:` delegate the other overloads use has no way to say
         /// "not yet": CFNetwork keeps reading the socket and delivering whatever it read, so a
-        /// large or slowly-read body piles up in memory without bound. `URLSessionTask.suspend()`
-        /// is not the answer: under ordinary CPU load (measured with the session's delegate queue
-        /// held up for 200 ms), CFNetwork went on delivering the *entire* body to a task reporting
-        /// `.suspended`. `URLSession.AsyncBytes` is the one public mechanism that holds: a reader
-        /// that stops pulling stalls the connection itself, a few MiB past what it read, under the
-        /// same load. See `pumpResponseBody` for how that is wired into `downloadBuffer`'s
+        /// large or slowly-read body piles up in memory without bound.
+        ///
+        /// `URLSessionTask.suspend()` is not the answer: under ordinary CPU load (measured with the
+        /// session's delegate queue held up for 200 ms), CFNetwork went on delivering the *entire*
+        /// body to a task reporting `.suspended`. `URLSession.AsyncBytes` is the one public
+        /// mechanism that holds: a reader that stops pulling stalls the connection itself, a few
+        /// MiB past what it read, under the same load.
+        ///
+        /// See `pumpResponseBody` for how that is wired into `downloadBuffer`'s
         /// `Internals.FlowControlWindow`, and `InternalsURLSessionClientBackPressureTests` for the
         /// measurements.
         ///
@@ -902,10 +905,12 @@ extension Internals {
         /// quiet (`nil`), or at least one is custom and the header announces only the custom ones:
         /// this package decodes those itself, and never asks the server for `gzip`/`deflate`/`br`,
         /// so there is nothing for CFNetwork to decode (or to leave encoded) behind this package's
-        /// back. How CFNetwork treats an `Accept-Encoding` set by the caller is not something this
-        /// relies on; it has been seen to decode a response whatever the header says, so a native
-        /// encoding in a mixed list is not dispatched to its placeholder: it is a response nobody
-        /// asked for, and fails as one (`Internals.UnsupportedContentEncodingError`), see
+        /// back.
+        ///
+        /// How CFNetwork treats an `Accept-Encoding` set by the caller is not something this relies
+        /// on; it has been seen to decode a response whatever the header says, so a native encoding
+        /// in a mixed list is not dispatched to its placeholder: it is a response nobody asked for,
+        /// and fails as one (`Internals.UnsupportedContentEncodingError`), see
         /// `Internals.Decompression.urlSessionManualAlgorithms`. `.disabled` says `identity`; see
         /// `Internals.Decompression.requiresManualURLSessionHandling`.
         ///
@@ -1659,6 +1664,15 @@ extension Internals.URLSessionClient {
             // way it is built, must be owed what this redirect just set.
             storeCookies(from: response)
 
+            // A `Location` that is not an HTTP(S) URL is not followed and the `3xx` is the response,
+            // as AsyncHTTPClient does, whatever the session says about redirects: the system has
+            // already escaped it into something it would only fail on, with an error whose code
+            // depends on the URL (-1003, -1002, -1000, -1), or, for `data:`, follow.
+            guard Self.isFollowable(location: response) else {
+                completionHandler(nil)
+                return
+            }
+
             switch redirectConfiguration {
             case .disallow:
                 // Nothing is followed, so no hop is built: a rule that cannot build one is no
@@ -1788,6 +1802,21 @@ extension Internals.URLSessionClient {
 
         // MARK: - Private methods
 
+        /// Whether the `Location` of `response`, as the server wrote it, is an HTTP(S) URL. The
+        /// test AsyncHTTPClient makes: `URL(string:relativeTo:)` must parse it, and the scheme must
+        /// be `http` or `https`. A response with no `Location` is left to the system.
+        static func isFollowable(location response: HTTPURLResponse) -> Bool {
+            guard let location = response.value(forHTTPHeaderField: "Location"), !location.isEmpty else {
+                return true
+            }
+
+            guard let scheme = URL(string: location, relativeTo: response.url)?.scheme?.lowercased() else {
+                return false
+            }
+
+            return scheme == "http" || scheme == "https"
+        }
+
         /// Hands `request` to `URLSession` to follow automatically, unless this task's body is
         /// file-backed and `request` still carries one (i.e. its method wasn't downgraded to
         /// `GET`/`HEAD`). On watchOS, `URLSession` neither calls `needNewBodyStream` for such a
@@ -1803,7 +1832,18 @@ extension Internals.URLSessionClient {
         /// not a continuation of the redirected one, so the platform quirk above never applies to
         /// it.
         private func completeRedirect(with redirect: URLRequest, _ completionHandler: (URLRequest?) -> Void) {
-            let request = applyingCookies(to: redirect)
+            var request = applyingCookies(to: redirect)
+
+            // The user and password a `Location` names are the server's, not the caller's:
+            // `URLSession` would answer a later `401` with them, and AsyncHTTPClient never does.
+            // Taken off, both executors return that `401` (RFC 9110, 4.2.4).
+            if let url = request.url?.absoluteString {
+                let stripped = Internals.RedirectSanitizer.removingUserInfo(from: url)
+
+                if stripped != url, let strippedURL = URL(string: stripped) {
+                    request.url = strippedURL
+                }
+            }
 
             guard
                 makeBodyStream != nil,

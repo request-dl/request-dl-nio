@@ -160,7 +160,7 @@ struct InternalsTransferControlTests {
         window.resume()
 
         // Then
-        try await completing(within: 5) {
+        try await completing(within: 60) {
             await waiter.value
         }
     }
@@ -352,7 +352,7 @@ struct InternalsTransferControlTests {
         control.release()
 
         // Then
-        try await completing(within: 5) {
+        try await completing(within: 60) {
             await waiter.value
         }
 

@@ -70,6 +70,71 @@ struct InternalsSystemProxyResolverEnvironmentTests {
         #expect(try proxy("http://example.com", environment)?.host == "proxy.example")
     }
 
+    // MARK: - ALL_PROXY and empty variables (curl's rules)
+
+    @Test(arguments: ["http://example.com", "https://example.com"])
+    func allProxy_isTheLastFallbackForEveryScheme(_ url: String) throws {
+        #expect(try proxy(url, ["ALL_PROXY": "socks5h://tunnel.example:1080"])?.host == "tunnel.example")
+        #expect(
+            try proxy(url, ["all_proxy": "http://lower.example:1", "ALL_PROXY": "http://upper.example:1"])?.host
+                == "lower.example"
+        )
+    }
+
+    @Test
+    func allProxy_neverWinsOverTheSchemeVariable() throws {
+        let all = ["all_proxy": "http://all.example:1", "ALL_PROXY": "http://all.example:1"]
+
+        #expect(
+            try proxy("http://example.com", all.merging(["http_proxy": "http://http.example:1"]) { $1 })?.host
+                == "http.example"
+        )
+        #expect(
+            try proxy("https://example.com", all.merging(["HTTPS_PROXY": "http://https.example:1"]) { $1 })?.host
+                == "https.example"
+        )
+    }
+
+    @Test
+    func allProxy_isSkippedForAnExcludedHost() throws {
+        let environment = ["ALL_PROXY": "http://all.example:1", "no_proxy": "example.com"]
+
+        #expect(try proxy("http://example.com", environment) == nil)
+    }
+
+    @Test
+    func anEmptyVariable_doesNotHideTheOtherSpellingOfIt() throws {
+        #expect(
+            try proxy("https://example.com", ["https_proxy": "", "HTTPS_PROXY": "http://upper.example:1"])?.host
+                == "upper.example"
+        )
+        #expect(
+            try proxy("http://example.com", ["http_proxy": "", "HTTP_PROXY": "http://upper.example:1"])?.host
+                == "upper.example"
+        )
+    }
+
+    @Test
+    func anEmptyVariable_doesNotHideAllProxy() throws {
+        let environment = ["https_proxy": "", "HTTPS_PROXY": "", "all_proxy": "", "ALL_PROXY": "http://all.example:1"]
+
+        #expect(try proxy("https://example.com", environment)?.host == "all.example")
+    }
+
+    @Test
+    func everyVariableEmpty_isDirect() throws {
+        let environment = ["https_proxy": "", "HTTPS_PROXY": "", "all_proxy": "", "ALL_PROXY": ""]
+
+        #expect(try proxy("https://example.com", environment) == nil)
+    }
+
+    @Test
+    func anEmptyNoProxy_doesNotHideTheOtherSpelling() throws {
+        let environment = ["http_proxy": "http://proxy.example:1", "no_proxy": "", "NO_PROXY": "example.com"]
+
+        #expect(try proxy("http://example.com", environment) == nil)
+    }
+
     @Test
     func aSocksProxy_keepsItsCredentialsAndDefaultPort() throws {
         let proxy = try proxy("http://example.com", ["http_proxy": "socks5://user:secret@socks.example"])
