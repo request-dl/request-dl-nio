@@ -865,6 +865,12 @@ public struct DataCache: Sendable, Equatable {
         storage.invalidatePromotion(key: key)
         storage.withMemoryStorage { $0.remove(key) }
         await storage.diskStorage.remove(key)
+
+        // A reader that began after the first call and read the disk before this removal reached
+        // it holds what was removed: it is marked out of date, and if it already installed it, it
+        // is taken out of memory again.
+        storage.invalidatePromotion(key: key)
+        storage.withMemoryStorage { $0.remove(key) }
     }
 
     /// Removes the entry at `key` in each tier that still holds the one that was stored at `date`.
@@ -894,6 +900,11 @@ public struct DataCache: Sendable, Equatable {
             // Only what was found and what it replaced: a write that started since is not it, and
             // has a date of its own.
             await storage.diskStorage.remove(key, dated: date)
+
+            // As in ``remove(forKey:)``: a promotion that began while the disk was being
+            // emptied has read the entry that went, and may have installed it by now.
+            storage.invalidatePromotion(key: key)
+            storage.withMemoryStorage { $0.remove(key, ifDated: date) }
         }
     }
 
@@ -908,6 +919,8 @@ public struct DataCache: Sendable, Equatable {
         storage.invalidateAllPromotions()
         storage.withMemoryStorage { $0.removeAll() }
         await storage.diskStorage.removeAll()
+        storage.invalidateAllPromotions()
+        storage.withMemoryStorage { $0.removeAll() }
     }
 
     ///

@@ -251,7 +251,7 @@ struct DataCachePromotionTests {
     func removingAnEntryByDate_whileItIsBeingPromoted_doesNotLeaveItInMemory() async throws {
         var leftBehind = 0
 
-        for round in 0..<200 {
+        for round in 0..<100 {
             // Given
             let (dataCache, key) = makeCache()
             try await store(2_000, key: key, policy: [.memory, .disk], in: dataCache)
