@@ -88,9 +88,9 @@ A response encoded in something that was not asked for fails the download with `
 
 The decoding runs in a callback of the system's own queue and writes to the user's disk, so a body that expands far beyond what was downloaded is worth bounding.
 
-Unlike a foreground request, where the `limit` of ``Session/decompressionAlgorithms(_:limit:)`` leaves an algorithm of your own to bound itself, it does that here as well, even for an algorithm of your own, when it is ``DecompressionLimit/size(_:)`` or ``DecompressionLimit/ratio(_:)``. Once the decoded file passes it, the download fails with ``BackgroundDownloadDecompressionLimitError`` and what had been written is removed.
+Unlike a foreground request, where the `limit` of ``Session/decompressionAlgorithms(_:limit:)`` leaves an algorithm of your own to bound itself, it does that here as well, even for an algorithm of your own, when it is ``Session/DecompressionLimit/size(_:)`` or ``Session/DecompressionLimit/ratio(_:)``. Once the decoded file passes it, the download fails with ``BackgroundDownloadDecompressionLimitError`` and what had been written is removed.
 
-With ``DecompressionLimit/none``, the default, the bound is a ratio of 100: a file that expands to more than a hundred times what was downloaded fails, because nothing else would stop a small body from filling the disk while every other download's callbacks wait. A response that really is that compressible is a reason to set a limit of your own, and ``DecompressionLimit/size(_:)`` with `Int.max` asks for no bound at all.
+With ``Session/DecompressionLimit/none``, the default, the bound is a ratio of 100: a file that expands to more than a hundred times what was downloaded fails, because nothing else would stop a small body from filling the disk while every other download's callbacks wait. A response that really is that compressible is a reason to set a limit of your own, and ``Session/DecompressionLimit/size(_:)`` with `Int.max` asks for no bound at all.
 
 A decoder that expands a single piece of the file past the limit still holds that piece whole in memory until it returns.
 
