@@ -15,6 +15,7 @@ import Testing
 #if canImport(Darwin)
 import Security
 #else
+import Foundation
 import X509
 #endif
 
@@ -357,6 +358,58 @@ struct InternalsNIOTrustEvaluatorTests {
         #expect(results == [[root], [root], [root]])
         #expect(loads == 1)
     }
+
+    #if !os(Android)
+    /// A system with a directory of certificates and no bundle file still has system roots:
+    /// NIOSSL loads the directory, so the evaluator must too. A file that is not PEM is skipped,
+    /// and a certificate under two names (a hashed link next to its file) is kept once.
+    @Test
+    func systemDefaultCertificates_whenOnlyADirectoryExists_readsEveryCertificateInIt() throws {
+        // Given
+        let directory = temporaryDirectoryURL.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        try Data(Self.rootPEM.utf8).write(to: directory.appendingPathComponent("root.pem"))
+        try Data(Self.rootPEM.utf8).write(to: directory.appendingPathComponent("0a1b2c3d.0"))
+        try Data(Self.intermediatePEM.utf8).write(to: directory.appendingPathComponent("intermediate.pem"))
+        try Data("not a certificate".utf8).write(to: directory.appendingPathComponent("README"))
+
+        // When
+        let certificates = try Internals.NIOTrustEvaluator.systemDefaultCertificates(
+            fileSearchPaths: [directory.appendingPathComponent("missing-bundle.crt").path],
+            directorySearchPaths: [directory.path]
+        )
+
+        // Then
+        #expect(
+            Set(certificates)
+                == [try Certificate(pemEncoded: Self.rootPEM), try Certificate(pemEncoded: Self.intermediatePEM)]
+        )
+    }
+
+    /// The bundle file, when there is one, is what NIOSSL reads first, and is enough.
+    @Test
+    func systemDefaultCertificates_whenABundleFileExists_readsIt() throws {
+        // Given
+        let directory = temporaryDirectoryURL.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let bundle = directory.appendingPathComponent("bundle.crt")
+        try Data(Self.rootPEM.utf8).write(to: bundle)
+        try Data(Self.intermediatePEM.utf8).write(to: directory.appendingPathComponent("intermediate.pem"))
+
+        // When
+        let certificates = try Internals.NIOTrustEvaluator.systemDefaultCertificates(
+            fileSearchPaths: [bundle.path],
+            directorySearchPaths: [directory.path]
+        )
+
+        // Then
+        #expect(certificates == [try Certificate(pemEncoded: Self.rootPEM)])
+    }
+    #endif
     #endif
 
     @Test
