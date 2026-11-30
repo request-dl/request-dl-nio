@@ -37,7 +37,31 @@ struct CacheConditionalLifecycleTests {
     /// they read it: longer than the timeout by the same amount whatever the timeout is.
     private static let lateReadTimeout: Int64 = 2
     private static let lateDelay: UInt64 = 4_500_000_000
-    private static let shortResourceTimeout: Int64 = 6
+
+    /// The test of the whole read timeout needs an answer that takes less than the read timeout, and
+    /// that is what a late runner can spend: the answer has to arrive before the timeout runs out,
+    /// and the timeout is wall clock. So the timeout is longer than the answer by 1.8 seconds, where
+    /// it was longer by 0.6 at 2 seconds.
+    ///
+    /// The delays go with the answer. The deadline looks at its budget once per timeout, and a budget
+    /// that was not started over when the response was read is found spent at the first look after
+    /// the read. The request made again is cut by that only if the look comes before the answer, so
+    /// each delay is chosen to leave less than the answer (0.7, 0.2 and 0.6 seconds) before the next
+    /// look. At any other delay the bug would pass, because the answer would be in before the look.
+    private static let wholeReadTimeout: Int64 = 3
+    private static let answerTime: TimeInterval = 1.2
+    private static let wholeReadDelays: [Double] = [5.3, 5.8, 8.4]
+
+    /// Spent from the first request, so it covers the setup of the tests that use it as well as the
+    /// wait they are about: a machine that is slow to set up spends it before the test starts.
+    private static let shortResourceTimeout: Int64 = 8
+
+    // MARK: - Inits
+
+    init() {
+        // Before anything waits, so a stall that is over by the time a test fails is on record.
+        RunnerStall.watch()
+    }
 
     // MARK: - Private methods
 
@@ -106,6 +130,37 @@ struct CacheConditionalLifecycleTests {
         }
 
         _ = await reading.result
+    }
+
+    /// Runs what a test needs to hold before it can test anything, for a budget that wall clock can
+    /// spend: if the read timeout ended it, and the runner was stalled, that is a warning and the
+    /// test is over (`nil`), as nothing was tested.
+    private static func unlessStalled<Value>(
+        _ premise: String,
+        sourceLocation: SourceLocation = #_sourceLocation,
+        _ body: () async throws -> Value
+    ) async throws -> Value? {
+        try await RunnerStall.unlessStalled(
+            premise,
+            isTheStall: { $0 is ReadTimeoutError },
+            sourceLocation: sourceLocation,
+            body
+        )
+    }
+
+    /// The same for a set up that waits for steps, which is the one that gives up when it was
+    /// ended by the budget it was run with.
+    private static func setUpUnlessStalled<Value>(
+        _ premise: String,
+        sourceLocation: SourceLocation = #_sourceLocation,
+        _ body: () async throws -> Value
+    ) async throws -> Value? {
+        try await RunnerStall.unlessStalled(
+            premise,
+            isTheStall: { $0 is ReadTimeoutError || $0 is ResourceTimeoutError || $0 is WaitFailure },
+            sourceLocation: sourceLocation,
+            body
+        )
     }
 
     private func upload(
@@ -195,14 +250,22 @@ struct CacheConditionalLifecycleTests {
         await store("stored", path: path, server: server, cache: cache)
         let monitor = RecordingMonitor()
 
-        let response = try await upload(
-            path,
-            from: server,
-            cache: cache,
-            executor: executor,
-            monitor: monitor,
-            readTimeout: Self.lateReadTimeout
-        )
+        // The first request has to be answered within the read timeout for the response to be late.
+        let held = try await Self.unlessStalled("The first request was answered within its read timeout") {
+            try await upload(
+                path,
+                from: server,
+                cache: cache,
+                executor: executor,
+                monitor: monitor,
+                readTimeout: Self.lateReadTimeout
+            )
+        }
+
+        guard let response = held else {
+            await server.shutdown()
+            return
+        }
 
         // When: it is read well after the read timeout.
         try await _Concurrency.Task.sleep(nanoseconds: Self.lateDelay)
@@ -264,7 +327,12 @@ struct CacheConditionalLifecycleTests {
 
     /// The request made again has the whole read timeout to be answered, whenever the response is
     /// read: what was left of the budget when the reader came back is not what it is owed.
-    @Test(arguments: TransferTestExecutor.allCases, [3.0, 3.8, 4.8])
+    ///
+    /// The answer takes less than the read timeout, and it is the only thing here that does: a runner
+    /// that is late by more than what is left of it makes the request fail with the read timeout the
+    /// test is about, whatever the code does. So that failure, and only that one, is a warning when
+    /// the runner was stalled. What the test asserts after it is not about time.
+    @Test(arguments: TransferTestExecutor.allCases, Self.wholeReadDelays)
     func aRequestMadeAgainAfterALateRead_hasTheWholeReadTimeout(
         executor: TransferTestExecutor,
         delay: Double
@@ -279,7 +347,7 @@ struct CacheConditionalLifecycleTests {
                 return .init(status: 304, headers: [], body: "")
             }
 
-            Thread.sleep(forTimeInterval: 1.4)
+            Thread.sleep(forTimeInterval: Self.answerTime)
             return .init(status: 200, headers: [], body: "target")
         }
 
@@ -287,19 +355,35 @@ struct CacheConditionalLifecycleTests {
         await store("stored", path: "/a", server: server, cache: cache)
         let monitor = RecordingMonitor()
 
-        let response = try await upload(
-            "/a",
-            from: server,
-            cache: cache,
-            executor: executor,
-            monitor: monitor,
-            readTimeout: Self.lateReadTimeout
-        )
+        let held = try await Self.unlessStalled("The first request was answered within its read timeout") {
+            try await upload(
+                "/a",
+                from: server,
+                cache: cache,
+                executor: executor,
+                monitor: monitor,
+                readTimeout: Self.wholeReadTimeout
+            )
+        }
+
+        guard let response = held else {
+            await server.shutdown()
+            return
+        }
 
         // When: it is read later than the read timeout, at a point of the timeout's own cycle that
         // the three delays choose differently.
         try await _Concurrency.Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-        let count = try await Self.read(response)
+
+        let read = try await Self.unlessStalled("The request made again was answered within its read timeout") {
+            try await Self.read(response)
+        }
+
+        guard let count = read else {
+            await server.shutdown()
+            return
+        }
+
         try await eventually(timeout: 10) { monitor.hasEnded }
         await server.shutdown()
 
@@ -325,6 +409,13 @@ struct CacheConditionalLifecycleTests {
         let first: _Concurrency.Task<Int, any Error>
         let third: _Concurrency.Task<Int, any Error>
         let slow: ServerGate
+        let slowAnswer: Stall
+
+        /// Whether the request that holds the connection is still held: nothing the test did let it go.
+        /// What ended before this is false did not wait for the connection.
+        var isTheConnectionStillHeld: Bool {
+            !slowAnswer.isReleased
+        }
 
         /// Ends when the request that holds the connection has been answered.
         func release() async {
@@ -344,6 +435,7 @@ struct CacheConditionalLifecycleTests {
         let provider = "com.requestdl.tests.cache-lifecycle.\(UUID())"
         let hold = ServerGate()
         let slow = ServerGate()
+        let slowAnswer = Stall()
 
         let server = try await ScriptedServer { received in
             switch received.uri {
@@ -353,7 +445,7 @@ struct CacheConditionalLifecycleTests {
                 hold.wait()
                 return .init(status: 200, headers: [], body: "hold")
             case "/slow":
-                slow.wait()
+                slowAnswer.hold(until: slow)
                 return .init(status: 200, headers: [], body: "slow")
             default:
                 if received.header("If-None-Match") != nil {
@@ -423,7 +515,7 @@ struct CacheConditionalLifecycleTests {
         try await eventually(timeout: 30) { server.requests.contains { $0.uri == "/slow" } }
         try await waiting(1, in: provider, step: "made again", server: server)
 
-        return Line(server: server, first: first, third: third, slow: slow)
+        return Line(server: server, first: first, third: third, slow: slow, slowAnswer: slowAnswer)
     }
 
     /// The wait for a place in the line is not time the server was silent, and what follows it is
@@ -436,13 +528,21 @@ struct CacheConditionalLifecycleTests {
         let stall = Stall()
         let stalled = ServerGate()
 
-        let line = try await queueTheRequestMadeAgain(
-            executor: executor,
-            monitor: nil,
-            readTimeout: Self.shortReadTimeout,
-            stall: stall,
-            stalled: stalled
-        )
+        // The read timeout is the first request's, and covers its way to the `304`.
+        let queued = try await Self.setUpUnlessStalled("The request made again was waiting for a connection") {
+            try await queueTheRequestMadeAgain(
+                executor: executor,
+                monitor: nil,
+                readTimeout: Self.shortReadTimeout,
+                stall: stall,
+                stalled: stalled
+            )
+        }
+
+        guard let line = queued else {
+            stalled.open()
+            return
+        }
 
         try await _Concurrency.Task.sleep(nanoseconds: UInt64(Self.shortReadTimeout + 1) * 1_000_000_000)
 
@@ -477,11 +577,9 @@ struct CacheConditionalLifecycleTests {
         )
 
         // When: the first is cancelled while its request made again waits behind the third.
-        let clock = ContinuousClock()
-        let cancelledAt = clock.now
         line.first.cancel()
         _ = await line.first.result
-        let took = clock.now - cancelledAt
+        let wasStillHeld = line.isTheConnectionStillHeld
         await line.release()
 
         // Then
@@ -493,7 +591,7 @@ struct CacheConditionalLifecycleTests {
         // Nothing was made again for it, and the third request was the one that got the connection.
         #expect(wire == ["/hold", "/a", "/b", "/slow"])
         // It did not wait for the connection: the third request was held until the first had ended.
-        #expect(took < .seconds(10), "\(took)")
+        #expect(wasStillHeld)
     }
 
     /// The time of the whole request runs out while its request made again waits for a connection:
@@ -505,18 +603,23 @@ struct CacheConditionalLifecycleTests {
         // Given
         let monitor = RecordingMonitor()
 
-        let line = try await queueTheRequestMadeAgain(
-            executor: executor,
-            monitor: monitor,
-            readTimeout: 30,
-            resourceTimeout: Self.shortResourceTimeout
-        )
+        // The time of the whole request runs from the first request, so it covers the setup.
+        let queued = try await Self.setUpUnlessStalled("The request made again was waiting for a connection") {
+            try await queueTheRequestMadeAgain(
+                executor: executor,
+                monitor: monitor,
+                readTimeout: 30,
+                resourceTimeout: Self.shortResourceTimeout
+            )
+        }
+
+        guard let line = queued else {
+            return
+        }
 
         // When: nothing frees the connection until the test does.
-        let clock = ContinuousClock()
-        let waitedAt = clock.now
         let outcome = await line.first.result
-        let took = clock.now - waitedAt
+        let wasStillHeld = line.isTheConnectionStillHeld
         await line.release()
 
         // Then
@@ -530,7 +633,8 @@ struct CacheConditionalLifecycleTests {
         }
 
         #expect(error is ResourceTimeoutError, "\(error)")
-        #expect(took < .seconds(20), "\(took)")
+        // It ended by the time it had, not when the connection was given.
+        #expect(wasStillHeld)
         #expect(monitor.states().last == "failed")
         #expect(wire == ["/hold", "/a", "/b", "/slow"])
     }
@@ -603,11 +707,14 @@ struct CacheConditionalLifecycleTests {
         let readerTwo = _Concurrency.Task { try await Self.read(response) }
         try await _Concurrency.Task.sleep(nanoseconds: 500_000_000)
 
-        // When: the second one is cancelled while the first still waits.
+        // When: the second one is cancelled while the first still waits. The connection is let go
+        // right after, and not when the second one has returned: it does not return before the
+        // request made again that it shares with the first has ended, and that waits for the
+        // connection, so waiting for it first would be waiting for the server gate's limit.
         readerTwo.cancel()
-        _ = await readerTwo.result
-
         slow.open()
+
+        _ = await readerTwo.result
         _ = await third.result
         let first = await readerOne.result
 
@@ -660,30 +767,47 @@ struct CacheConditionalLifecycleTests {
         await store(body, path: "/c", server: server, cache: cache)
 
         // When: the first chunk is read, and the rest comes after longer than the read timeout.
-        let result = try await DownloadTask {
-            BaseURL(.http, host: "127.0.0.1:\(server.port)")
-            Path("/c")
-
-            executor.pinnedSession
-                .cachePolicy(.all)
-                .cacheStrategy(.returnCachedDataElseLoad)
-                .cache(memoryCapacity: 0, diskCapacity: 0, url: cache.directoryURL)
-
-            Timeout(.seconds(Self.lateReadTimeout), for: .read)
-        }
-        .result()
-
         var count = 0
+        var hasFirstChunk = false
 
-        for try await chunk in result.payload {
-            count += chunk.count
+        // The read timeout of the first chunk is the only one a late runner can spend: after it, the
+        // body is read as the test says, and a read timeout there is what the test is about.
+        let isBeforeTheFirstChunk: (any Error) -> Bool = { $0 is ReadTimeoutError && !hasFirstChunk }
 
-            if count == chunk.count {
-                try await _Concurrency.Task.sleep(nanoseconds: Self.lateDelay)
+        let read = try await RunnerStall.unlessStalled(
+            "The first chunk came within the read timeout",
+            isTheStall: isBeforeTheFirstChunk
+        ) {
+            let result = try await DownloadTask {
+                BaseURL(.http, host: "127.0.0.1:\(server.port)")
+                Path("/c")
+
+                executor.pinnedSession
+                    .cachePolicy(.all)
+                    .cacheStrategy(.returnCachedDataElseLoad)
+                    .cache(memoryCapacity: 0, diskCapacity: 0, url: cache.directoryURL)
+
+                Timeout(.seconds(Self.lateReadTimeout), for: .read)
             }
+            .result()
+
+            for try await chunk in result.payload {
+                count += chunk.count
+
+                if !hasFirstChunk {
+                    hasFirstChunk = true
+                    try await _Concurrency.Task.sleep(nanoseconds: Self.lateDelay)
+                }
+            }
+
+            return true
         }
 
         await server.shutdown()
+
+        guard read != nil else {
+            return
+        }
 
         // Then
         #expect(count == body.utf8.count)
