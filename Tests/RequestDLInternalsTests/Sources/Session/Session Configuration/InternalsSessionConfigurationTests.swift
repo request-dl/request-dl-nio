@@ -240,11 +240,14 @@ struct InternalsSessionConfigurationTests {
         #expect(urlSessionConfiguration.tlsMaximumSupportedProtocolVersion == .TLSv13)
     }
 
+    /// With no minimum configured, `.urlSession` gets the TLS 1.2 floor `.nio` and
+    /// `.nioTransportServices` have, whatever the system's default is. The maximum is not
+    /// configured either and stays the system's.
     @Test
-    func configuration_whenSecureConnectionOmitsTLSVersionRange_urlSessionConfigurationKeepsSystemDefault()
+    func configuration_whenSecureConnectionOmitsTLSVersionRange_urlSessionConfigurationGetsTheTLS12Floor()
         async throws
     {
-        // Given: absence must stay absence, not get forced to some RequestDL-chosen floor
+        // Given
         let configuration = Internals.Session.Configuration()
         let defaultConfiguration = URLSessionConfiguration.ephemeral
 
@@ -252,14 +255,29 @@ struct InternalsSessionConfigurationTests {
         let urlSessionConfiguration = configuration.buildURLSessionConfiguration()
 
         // Then
-        #expect(
-            urlSessionConfiguration.tlsMinimumSupportedProtocolVersion
-                == defaultConfiguration.tlsMinimumSupportedProtocolVersion
-        )
+        #expect(urlSessionConfiguration.tlsMinimumSupportedProtocolVersion == .TLSv12)
         #expect(
             urlSessionConfiguration.tlsMaximumSupportedProtocolVersion
                 == defaultConfiguration.tlsMaximumSupportedProtocolVersion
         )
+    }
+
+    /// A maximum capped under TLS 1.2 is a request for a legacy protocol: the cap is the floor,
+    /// as on the NIO executors, rather than a range no handshake can satisfy.
+    @Test
+    func configuration_whenSecureConnectionCapsTheMaximumUnderTLS12_urlSessionFloorIsTheCap() async throws {
+        // Given
+        var configuration = Internals.Session.Configuration()
+        var secureConnection = Internals.SecureConnection()
+        secureConnection.maximumTLSVersion = .tlsv11
+        configuration.secureConnection = secureConnection
+
+        // When
+        let urlSessionConfiguration = configuration.buildURLSessionConfiguration()
+
+        // Then
+        #expect(urlSessionConfiguration.tlsMinimumSupportedProtocolVersion == .TLSv11)
+        #expect(urlSessionConfiguration.tlsMaximumSupportedProtocolVersion == .TLSv11)
     }
 
     /// The three network-access flags are also set on the `URLSessionConfiguration`, which

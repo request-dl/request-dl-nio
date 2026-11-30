@@ -605,7 +605,8 @@ extension Internals.Session.Configuration {
     /// `timeout.read` does not reach `timeoutIntervalForRequest` (see below);
     /// `URLSessionConfiguration` has no distinct connect-phase timeout to receive
     /// `timeout.connect`. `secureConnection`'s `minimumTLSVersion`/`maximumTLSVersion` map onto
-    /// `tlsMinimumSupportedProtocolVersion`/`tlsMaximumSupportedProtocolVersion`,
+    /// `tlsMinimumSupportedProtocolVersion`/`tlsMaximumSupportedProtocolVersion` (the minimum
+    /// defaults to TLS 1.2, as on the other executors),
     /// `connectionPool.concurrentHTTP1ConnectionsPerHostSoftLimit` onto
     /// `httpMaximumConnectionsPerHost`, and `multipathServiceType` onto its namesake.
     ///
@@ -680,9 +681,13 @@ extension Internals.Session.Configuration {
         }
 
         #if canImport(Network)
-        if let minimumTLSVersion = secureConnection?.minimumTLSVersion {
-            configuration.tlsMinimumSupportedProtocolVersion = minimumTLSVersion.urlSessionProtocolVersion
-        }
+        // Always written, so `.urlSession` has the same TLS 1.2 floor as `.nio` and
+        // `.nioTransportServices` whatever the system's default is. That default was TLS 1.2 on
+        // macOS 27.2, but RequestDL supports older systems, and an App Transport Security
+        // exception can lower what a session accepts.
+        configuration.tlsMinimumSupportedProtocolVersion =
+            (secureConnection?.resolvedMinimumTLSVersion ?? Internals.SecureConnection.baselineMinimumTLSVersion)
+            .urlSessionProtocolVersion
 
         if let maximumTLSVersion = secureConnection?.maximumTLSVersion {
             configuration.tlsMaximumSupportedProtocolVersion = maximumTLSVersion.urlSessionProtocolVersion
