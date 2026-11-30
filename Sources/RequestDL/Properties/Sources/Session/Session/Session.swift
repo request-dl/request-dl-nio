@@ -457,31 +457,38 @@ public struct Session: Property {
     ///   answers `.doNotFollow` and follows the `Location` itself.
     ///
     /// > Note: A `Location` that is not a URL at all (`http://[bad`, `http://exa mple.com/`) is not
-    /// followed by the `.nio` and `.nioTransportServices` executors, which return the `3xx`
-    /// response. The `URLSession` executor is handed the URL by the system with the bad character
-    /// already percent-escaped (`http://exa%20mple.com/`) and runs the redirect as any other: URL
-    /// overrides and a strategy see it, and the system then fails the request with its own
-    /// `NSURLErrorDomain` error, whose code depends on what is wrong with the URL (-1003 for a host
-    /// that does not resolve, -1002 for a URL with no usable scheme, -1000 for a malformed one, -1
-    /// for a scheme that is not HTTP). A `file:` `Location` fails with -1102 without being offered
-    /// to a strategy, and a `data:` one is followed, and then refused because the response is not
-    /// HTTP.
+    /// > followed by the `.nio` and `.nioTransportServices` executors, which return the `3xx`
+    /// > response.
+    ///
+    /// > The `URLSession` executor is handed the URL by the system with the bad character already
+    /// > percent-escaped (`http://exa%20mple.com/`) and runs the redirect as any other: URL
+    /// > overrides and a strategy see it, and the system then fails the request with its own
+    /// > `NSURLErrorDomain` error, whose code depends on what is wrong with the URL (-1003 for a
+    /// > host that does not resolve, -1002 for a URL with no usable scheme, -1000 for a malformed
+    /// > one, -1 for a scheme that is not HTTP).
+    ///
+    /// > A `file:` `Location` fails with -1102 without being offered to a strategy, and a `data:`
+    /// > one is followed, and then refused because the response is not HTTP.
     ///
     /// > Note: A port must be a number from 0 to 65535. A `Location` with any other port
-    /// (`http://127.0.0.1:99999/`, `:65536`, a number too long to be one, `:12ab`) fails the
-    /// request on every executor with a ``RedirectError`` whose reason is
-    /// ``RedirectError/Reason/invalidURL``, and nothing is sent to that port. On `.nio` and
-    /// `.nioTransportServices`, AsyncHTTPClient 1.42.5 and later refuses it first, and the package
-    /// does too, so the rule does not depend on which fork is resolved. A redirect strategy is
-    /// not asked about such a `Location`, so `.doNotFollow` cannot keep its `3xx`, which is what it
-    /// does for a `Location` that is not a URL at all (see the note above). A strategy that answers
-    /// with such a port fails the request the same way. The other places a URL comes from refuse it
-    /// with their own error. When the request is resolved: ``BaseURLError`` for a ``BaseURL``,
-    /// ``FlexibleURLError`` for a ``FlexibleURL``, and ``URLOverrideError`` for a ``URLOverride``.
-    /// When the request is built, right before it is sent: ``FlexibleURLError`` for a URL that does
-    /// not come from a property (a ``CURLTask`` command, the `Location` an upload answers with),
-    /// without the user, password, query or fragment of the URL. `host:` with no port, `:0` and
-    /// leading zeros are accepted.
+    /// > (`http://127.0.0.1:99999/`, `:65536`, a number too long to be one, `:12ab`) fails the
+    /// > request on every executor with a ``RedirectError`` whose reason is
+    /// > ``RedirectError/Reason/invalidURL``, and nothing is sent to that port.
+    ///
+    /// > On `.nio` and `.nioTransportServices`, AsyncHTTPClient 1.42.5 and later refuses it first,
+    /// > and the package does too, so the rule does not depend on which fork is resolved. A
+    /// > redirect strategy is not asked about such a `Location`, so `.doNotFollow` cannot keep its
+    /// > `3xx`, which is what it does for a `Location` that is not a URL at all (see the note
+    /// > above). A strategy that answers with such a port fails the request the same way.
+    ///
+    /// > The other places a URL comes from refuse it with their own error. When the request is
+    /// > resolved: ``BaseURLError`` for a ``BaseURL``, ``FlexibleURLError`` for a ``FlexibleURL``,
+    /// > and ``URLOverrideError`` for a ``URLOverride``.
+    ///
+    /// > When the request is built, right before it is sent: ``FlexibleURLError`` for a URL that
+    /// > does not come from a property (a ``CURLTask`` command, the `Location` an upload answers
+    /// > with), without the user, password, query or fragment of the URL. `host:` with no port,
+    /// > `:0` and leading zeros are accepted.
     ///
     /// A `304` or `305` is never followed, with a `Location` or not, by any executor.
     ///
@@ -559,18 +566,22 @@ public struct Session: Property {
     ///
     /// A genuinely custom `Decompressor` changes that on `.urlSession`: this session then sets
     /// `Accept-Encoding` itself and announces **only the custom algorithms**, never
-    /// gzip/deflate/br, even if they're in the same list, so native compression is not requested
-    /// in that configuration. How CFNetwork treats an `Accept-Encoding` the caller set isn't
-    /// something this relies on (current systems decode a native encoding by themselves even then),
-    /// so a native encoding that arrives anyway is unsolicited: it is not passed through, nor
-    /// decoded, but fails with ``UnsupportedContentEncodingError`` like any other encoding
-    /// outside the list. Use `.nio`/`.nioTransportServices` to have gzip/deflate and a custom
-    /// algorithm announced together. Those have no such constraint: `async-http-client`'s own
-    /// gzip/deflate handling can stay on alongside manual dispatch for whatever it leaves
-    /// untouched, and `Accept-Encoding` announces the algorithms listed here, unless the request
-    /// sets its own (sessions that list the same algorithms in another order share their
-    /// connections, so the order is not promised). It decodes `gzip` and `deflate` whichever of them is
-    /// listed, and decides from the first encoding a response names.
+    /// gzip/deflate/br, even if they're in the same list, so native compression is not requested in
+    /// that configuration.
+    ///
+    /// How CFNetwork treats an `Accept-Encoding` the caller set isn't something this relies on
+    /// (current systems decode a native encoding by themselves even then), so a native encoding
+    /// that arrives anyway is unsolicited: it is not passed through, nor decoded, but fails with
+    /// ``UnsupportedContentEncodingError`` like any other encoding outside the list.
+    ///
+    /// Use `.nio`/`.nioTransportServices` to have gzip/deflate and a custom algorithm announced
+    /// together. Those have no such constraint: `async-http-client`'s own gzip/deflate handling can
+    /// stay on alongside manual dispatch for whatever it leaves untouched, and `Accept-Encoding`
+    /// announces the algorithms listed here, unless the request sets its own (sessions that list
+    /// the same algorithms in another order share their connections, so the order is not promised).
+    ///
+    /// It decodes `gzip` and `deflate` whichever of them is listed, and decides from the first
+    /// encoding a response names.
     ///
     /// A response whose `Content-Encoding` matches none of the algorithms this session decodes
     /// itself throws ``UnsupportedContentEncodingError``, which is only reachable once this

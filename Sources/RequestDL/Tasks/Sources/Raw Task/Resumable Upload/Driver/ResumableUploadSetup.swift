@@ -112,20 +112,23 @@ extension RequestTask {
     /// (``IETFResumableUpload`` and ``TUSResumableUpload`` are the two there are), since an upload
     /// that is created for one that doesn't isn't one the server can be asked about afterwards.
     ///
-    /// The upload is created first, which is one more request, and the body is then sent to it. That
-    /// request is not retried: a failure of it is the failure of the upload (an answer that is not a
-    /// success is the response, a lost connection is thrown), and nothing has been sent yet, so
-    /// sending the task again costs nothing. When
-    /// the connection is lost, or the server answers "not now" (a `5xx`, `408`, `425` or `429`)
-    /// to the request that sends the body or to the one that asks how much of it holds, the
+    /// The upload is created first, which is one more request, and the body is then sent to it.
+    /// That request is not retried: a failure of it is the failure of the upload (an answer that is
+    /// not a success is the response, a lost connection is thrown), and nothing has been sent yet,
+    /// so sending the task again costs nothing.
+    ///
+    /// When the connection is lost, or the server answers "not now" (a `5xx`, `408`, `425` or
+    /// `429`) to the request that sends the body or to the one that asks how much of it holds, the
     /// request waits while a ``RequestController`` it is attached to is suspended, waits `delay`,
-    /// asks the server how much it holds, and sends the rest. The response to the request that
-    /// completes the upload is the response of the upload: its head, and its body, even when it
-    /// is a failure of the application that the server answered after it stored everything (an
-    /// IETF answer that says `Upload-Complete: ?1`; a tus answer of the tus server, when it is
-    /// asked and holds the whole body). So is any other
-    /// `4xx` that answers the body (a `413`, say), since the server has said no. When the attempts
-    /// run out, the upload fails with the failure of the last one.
+    /// asks the server how much it holds, and sends the rest.
+    ///
+    /// The response to the request that completes the upload is the response of the upload: its
+    /// head, and its body, even when it is a failure of the application that the server answered
+    /// after it stored everything (an IETF answer that says `Upload-Complete: ?1`; a tus answer of
+    /// the tus server, when it is asked and holds the whole body). So is any other `4xx` that
+    /// answers the body (a `413`, say), since the server has said no.
+    ///
+    /// When the attempts run out, the upload fails with the failure of the last one.
     ///
     /// - Parameters:
     ///   - protocol: The protocol to speak. Defaults to ``IETFResumableUpload``, written
