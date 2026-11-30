@@ -43,13 +43,14 @@ extension Internals {
     ///
     /// The nonce for chunk `i` is the base nonce with its last 8 bytes XORed against `i` as a
     /// big-endian `UInt64`, which is unique for the lifetime of one file without fresh randomness
-    /// per chunk. The associated data authenticated alongside each chunk is `i` (big-endian,
-    /// 8 bytes) followed by a 1-byte `isLast` flag. Binding both closes the gap chunking reopens
-    /// relative to whole-blob encryption: without it, a chunk-level GCM tag check alone can't
-    /// catch chunks being reordered, spliced in from a different file, or the trailing chunks
-    /// being dropped to fake a shorter body, as each remaining chunk still verifies fine on its
-    /// own. With the index and finality authenticated, any of those changes what a chunk decrypts
-    /// against, and the tag check fails.
+    /// per chunk. The associated data authenticated alongside each chunk is `i` (big-endian, 8
+    /// bytes) followed by a 1-byte `isLast` flag.
+    ///
+    /// Binding both closes the gap chunking reopens relative to whole-blob encryption: without it,
+    /// a chunk-level GCM tag check alone can't catch chunks being reordered, spliced in from a
+    /// different file, or the trailing chunks being dropped to fake a shorter body, as each
+    /// remaining chunk still verifies fine on its own. With the index and finality authenticated,
+    /// any of those changes what a chunk decrypts against, and the tag check fails.
     ///
     /// The file's address (``Internals/EncryptedFileBufferURL``) may also carry a context, which
     /// goes in front of both. It is what keeps a file from opening anywhere but where it belongs:

@@ -221,14 +221,17 @@ extension Internals {
         ///
         /// The cross-origin decision is taken on what is actually contacted: the URL the previous
         /// hop was sent to against the URL this one is rewritten to (see
-        /// ``Internals/RedirectSanitizer``), not on the `Location` the server wrote. Both
-        /// executors compare a candidate with the previous hop *before* anyone has rewritten it,
-        /// so a `Location` back to the host an override stands in for looks like another origin
+        /// ``Internals/RedirectSanitizer``), not on the `Location` the server wrote.
+        ///
+        /// Both executors compare a candidate with the previous hop *before* anyone has rewritten
+        /// it, so a `Location` back to the host an override stands in for looks like another origin
         /// to them (`staging.example` against the `127.0.0.1` it is mapped to) and they take the
-        /// credentials off. That is undone here for a hop that, once rewritten, stays on the
-        /// origin the previous one went to: the origin a credential was already sent to is not a
-        /// new one. A hop that ends on another origin keeps what the executor took off, and has
-        /// the rest taken off by the same sanitizer as any other redirect.
+        /// credentials off.
+        ///
+        /// That is undone here for a hop that, once rewritten, stays on the origin the previous one
+        /// went to: the origin a credential was already sent to is not a new one. A hop that ends
+        /// on another origin keeps what the executor took off, and has the rest taken off by the
+        /// same sanitizer as any other redirect.
         ///
         /// - Throws: ``Internals/RedirectError`` when a rule covers the URL and the destination
         /// cannot be built (see ``rewriting(_:)``): the redirect fails instead of reaching the
