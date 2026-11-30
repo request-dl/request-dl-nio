@@ -180,9 +180,9 @@ DataTask {
 }
 ```
 
-Off by default. It runs only for a `.urlSession` response that would otherwise be left out: one with no `Content-Length` and with a `Transfer-Encoding`, which is all CFNetwork shows of a chunked body. An HTTP/2 response without `Content-Length` has neither and is stored without it.
+Off by default. When it is on, it runs only for a `.urlSession` response that would otherwise be left out: one with no `Content-Length` and with a `Transfer-Encoding`, which is all CFNetwork shows of a chunked body. An HTTP/2 response without `Content-Length` has neither and is stored without it.
 
-When it is on, the cache writer sends **one extra request** once the body has been received and before it stores it. It is the same `GET`, with `Range: bytes=<n>-<n>` (`n` being the number of bytes received) and, when the response carried a strong `ETag` or a `Last-Modified`, `If-Range` with it.
+The cache writer then sends **one extra request** once the body has been received and before it stores it. It is the same `GET`, with `Range: bytes=<n>-<n>` (`n` being the number of bytes received) and, when the response carried a strong `ETag` or a `Last-Modified`, `If-Range` with it.
 
 The caller already has its response by then, so this does not delay it. The extra request is part of the cost of every write, goes out through the same session (credentials, proxies and certificates included), and gives up after 30 seconds.
 

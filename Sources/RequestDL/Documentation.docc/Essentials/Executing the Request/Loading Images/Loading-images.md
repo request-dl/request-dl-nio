@@ -110,7 +110,7 @@ The copy is keyed by the URL, or by the `id`, and is only written when a load fi
 
 The key does not say who is signed in, so when the account changes, call ``RDLImageLoader/removeAllCachedImages()``: until then the next account's view shows the previous account's copy first. ``RDLImageLoader/load(url:)`` and ``RDLImageLoader/load(id:task:)`` themselves never read it: they always run the request.
 
-Use the loader to manage the in-memory copy:
+Use the loader to manage it:
 
 - ``RDLImageLoader/removeCachedImage(id:)``, ``RDLImageLoader/removeCachedImage(url:)`` and ``RDLImageLoader/removeAllCachedImages()`` forget images (for example after the user changes their avatar). A load that was already running when you call them does not put its result back in memory.
 - ``RDLImageLoader/memoryCacheLimit`` (or `init(dataCache:memoryCacheLimit:memoryCacheTimeToLive:)`) changes the size, with `0` turning the cache off.

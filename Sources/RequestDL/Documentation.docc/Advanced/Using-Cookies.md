@@ -25,7 +25,7 @@ A response fetched with cookies is given back from a ``DataCache`` only to a req
 
 A request that sends a different value for one of them, or none, still does not get it. So a session cookie that the server renews with a new value on every response keeps missing the cache.
 
-To avoid that, declare the account with ``RequestDL/CacheIdentity``. The cache then compares that instead of the cookies, and a response is served to the same identity whatever session cookie it sends (see <doc:Cache-support>).
+The exception is a request that declares the account with ``RequestDL/CacheIdentity``: the cache then compares that instead of the cookies, and a response is served to the same identity whatever session cookie it sends (see <doc:Cache-support>).
 
 The jar does not make a ``DataCache`` private to it. A response kept in a cache shared by several sessions is still kept with the `Set-Cookie` it came with, and a later request served from it does not feed that header into its own jar. A response fetched through a redirect that was sent cookies the first request did not carry is never stored in the cache, because the cache could not tell whose it is.
 
