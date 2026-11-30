@@ -154,6 +154,10 @@ struct RawTask<Content: Property>: RequestTask {
         )
 
         cacheControl.isURLSessionExecutor = isURLSessionExecutor
+        cacheControl.announcedAcceptEncoding = Self.announcedAcceptEncoding(
+            of: resolved.session.configuration.decompression,
+            isURLSessionExecutor: isURLSessionExecutor
+        )
         cacheControl.completenessProbeClient = resolved.requestConfiguration.probesCacheCompleteness ? client : nil
 
         let idle = transferControl?.observer?.idle
@@ -572,6 +576,21 @@ struct RawTask<Content: Property>: RequestTask {
             #endif
             throw error
         }
+    }
+
+    /// The `Accept-Encoding` the executor adds on its own for `decompression`, see
+    /// `Internals.CacheControl.announcedAcceptEncoding`.
+    private static func announcedAcceptEncoding(
+        of decompression: Internals.Decompression,
+        isURLSessionExecutor: Bool
+    ) -> String? {
+        #if canImport(Darwin)
+        if isURLSessionExecutor {
+            return Internals.URLSessionClient.announcedAcceptEncoding(for: decompression)
+        }
+        #endif
+
+        return decompression.nioAcceptEncoding
     }
 
     // MARK: - Private methods, session execution
