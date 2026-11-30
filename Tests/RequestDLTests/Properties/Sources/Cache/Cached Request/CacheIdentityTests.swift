@@ -24,7 +24,7 @@ import struct Foundation.URL
 /// was served the stored response (the first output) or went to the network (its own).
 extension CachedRequestTests {
 
-    private static let identityField = "x-request-dl-identity"
+    private static let identityField = Internals.CacheControl.identityField
 
     private func identityRequest(
         _ testState: TestState,
@@ -60,6 +60,41 @@ extension CachedRequestTests {
         return try #require(
             await testState.dataCache.getCachedData(forKey: cacheKey, policy: .all)?.cachedResponse.varyRequestHeaders
         )
+    }
+
+    // MARK: - The fields of the record are not header names
+
+    /// A response may vary on any header name, whatever the package keeps in its record.
+    @Test(arguments: ["X-Request-DL-Identity", "X-Request-DL-Cookie-Pairs"])
+    func vary_onTheNameTheRecordUsedToKeep_isServedToTheSameRequest(field: String) async throws {
+        let testState = try await TestState()
+        defer { _ = testState }
+
+        _ = try await identityRequest(
+            testState,
+            vary: field,
+            requestHeaders: [(field, "a"), ("Cookie", "session=a")],
+            output: "first"
+        )
+
+        let again = try await identityRequest(
+            testState,
+            vary: field,
+            requestHeaders: [(field, "a"), ("Cookie", "session=a")],
+            output: "second"
+        )
+
+        #expect(again == "first")
+
+        let other = try await identityRequest(
+            testState,
+            vary: field,
+            requestHeaders: [(field, "b"), ("Cookie", "session=a")],
+            output: "third"
+        )
+
+        // The network answered, and the answers it had were the ones the earlier requests queued.
+        #expect(other != "first")
     }
 
     // MARK: - Serving

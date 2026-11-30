@@ -30,6 +30,9 @@ extension Internals {
         /// `_transactions` so the indices ``append(_:)`` hands out stay what they were.
         private var _prefix: [TransactionMetrics] = []
 
+        /// Collectors of requests made again as part of this one.
+        private var _followed: [RequestMetricsCollector] = []
+
         // MARK: - Inits
 
         package init() {}
@@ -70,9 +73,16 @@ extension Internals {
             }
         }
 
+        /// Reads what `other` records after what this one does, whenever the transactions are
+        /// asked for: a request made again as part of this one is not over when it starts.
+        package func follow(_ other: RequestMetricsCollector) {
+            lock.withLock { _followed.append(other) }
+        }
+
         /// The transactions that have ended so far, in the order they ended.
         package func transactions() -> [TransactionMetrics] {
-            lock.withLock { _prefix + _transactions }
+            let (own, followed) = lock.withLock { (_prefix + _transactions, _followed) }
+            return own + followed.flatMap { $0.transactions() }
         }
     }
 }

@@ -10,7 +10,7 @@ Your RequestDL code does not change at all. `SecureConnection { Certificates { C
 
 ### How the identity is built
 
-RequestDL turns your certificate and private key into the identity `URLSession` presents during the handshake **in memory**, pairing the two with `SecIdentityCreate`. Nothing is written to, read from or deleted from any Keychain. The private key is held by the identity, so it stays in memory for as long as `URLSession` or Network.framework still use it (a short while after the session ends) and is released after that. RequestDL does not wipe the memory the key was parsed from. The Keychain's "accessible only while unlocked" protection no longer applies either: the key is as protected as the certificate and key files you configured, so a background download with a client certificate can also run while the device is locked.
+RequestDL turns your certificate and private key into the identity `URLSession` presents during the handshake **in memory**, pairing the two with `SecIdentityCreate`. RequestDL writes nothing to any Keychain and takes no identity from one. The only thing it does there is to clean up what an earlier version left behind (see "Items left by earlier versions"). The private key is held by the identity, so it stays in memory for as long as `URLSession` or Network.framework still use it (a short while after the session ends) and is released after that. RequestDL does not wipe the memory the key was parsed from. The Keychain's "accessible only while unlocked" protection no longer applies either: the key is as protected as the certificate and key files you configured, so a background download with a client certificate can also run while the device is locked.
 
 This has consequences worth knowing:
 
@@ -83,7 +83,7 @@ A request using ``Certificate``/``PrivateKey`` that cannot build a client identi
 
 ## App extensions
 
-Nothing is shared and nothing is stored, so a share extension, widget or other extension that also uses ``Certificate``/``PrivateKey`` needs no capability and cannot affect the app, or the other way around. Each process builds its own identity from the certificate and key it is configured with.
+Nothing is shared and the identity is not stored, so a share extension, widget or other extension that also uses ``Certificate``/``PrivateKey`` needs no capability and does not affect the app's identity, or the other way around. The clean-up of an earlier version's keys (see "Items left by earlier versions") looks in every keychain access group the process can see, so it can reach keys in a group an extension shares with the app. Each process builds its own identity from the certificate and key it is configured with.
 
 ## Topics
 

@@ -650,6 +650,11 @@ extension Internals.Session.Configuration {
         // all.
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
 
+        // That policy stops URLSession from reading its cache, not from writing to it: a response
+        // that is cacheable was also being kept in the in-memory `URLCache` the ephemeral
+        // configuration has, which nothing reads, and which `DataCache.removeAll()` does not clear.
+        configuration.urlCache = nil
+
         // Off: how long a request may stay silent is `Internals.IdleDeadline`'s to decide, the
         // same way on every executor. `timeoutIntervalForRequest` counts time the application
         // spent suspending the transfer, and has no value for "never" other than a very large one.

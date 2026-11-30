@@ -63,7 +63,59 @@ An error response (`404`, `405`, `410`, `414`, `501`) is stored, and reused, onl
 
 A stale response is not removed for its age. It stays until a newer response for the URL replaces it, or the disk tier needs the room, so that ``RequestDL/CacheStrategy/useCachedDataOnly`` can still give it to a caller that is offline. The exception is one that must be validated before it is used (`must-revalidate`, or `no-cache`, which a `304` can add): it is not given while stale, and it is kept for a request that revalidates.
 
-A `304 Not Modified` updates the stored response with the `Cache-Control` directives it carries and keeps the freshness ones it does not mention (`max-age`, `immutable`...), so one that only says `public` does not take the `max-age` away. What the stored response said about revalidation (`no-cache`, `must-revalidate`, `proxy-revalidate`) is the `304`'s to say: when it carries a `Cache-Control` that does not repeat them, the entry no longer has them, so a requirement the server stopped sending does not outlive it. A `304` that says `no-store` removes the entry and the request goes to the network; one that says `no-cache` is used for the request that validated it and must be validated again before every later use.
+A `304 Not Modified` (and a `HEAD` answered `200` with the stored validators) updates the stored response the way RFC 9111 describes: each header it carries replaces the stored one of the same name, as a whole. `Cache-Control` is not merged directive by directive, so a `304` that only says `public` leaves the entry with `public` and no `max-age`, and one that sends a new `Expires` without a `max-age` is not outranked by the `max-age` the stored response had. A requirement the server stopped sending (`no-cache`, `must-revalidate`, `proxy-revalidate`) does not outlive it either. `ETag` (when it is the same entity, `W/` aside), `Last-Modified` and `Date` are replaced as well, so the next conditional request carries the validator the server has now. A `304` to the `HEAD` that names another `ETag` than the stored one is not about the stored response: it updates nothing and the response is loaded (the conditional `GET` of ``RequestDL/CacheStrategy/returnCachedDataElseLoad`` is described below). Not updated are the headers that describe the stored body (`Content-Type`, `Content-Encoding`, `Content-Length`...), `Vary` (what was recorded for the request is recorded under the fields the stored response named), the hop-by-hop headers and the fields a `Connection` header names, and what belongs to the exchange that carried the `304`: `Set-Cookie`, `WWW-Authenticate`, `Authentication-Info`. A `304` to the `HEAD` that says `no-store` removes the entry and the request goes to the network; one that says `no-cache` is used for the request that validated it and must be validated again before every later use.
+
+### Strategies, and URLSession's cache policies
+
+``RequestDL/CacheStrategy/returnCachedDataElseLoad`` serves a stored response while it is **fresh**. A response that is not fresh is asked about by the request that would have replaced it, as URLSession's `.useProtocolCachePolicy` does:
+
+- When it has an `ETag` or a `Last-Modified`, the request goes out with `If-None-Match` (every `ETag` it carries) and `If-Modified-Since`. If the server answers `304 Not Modified`, the caller is given the stored response, with its stored status and body (a `200` for a stored `200`) and the headers the `304` carried (see below), and the stored response is fresh again for as long as those say. Any other answer is the response and replaces the stored one: a `200` with the new body, an error as an error.
+- When it has neither, the request goes out as it is and downloads the body.
+
+```
+GET /orders HTTP/1.1
+If-None-Match: "v1"
+
+HTTP/1.1 304 Not Modified
+ETag: "v1"
+Cache-Control: max-age=600
+```
+
+The caller of this request gets the stored body in a `200`, and the next requests for ten minutes are served without going out.
+
+A request that sends `If-None-Match`, `If-Modified-Since`, `If-Match`, `If-Unmodified-Since`, `If-Range` or `Range` of its own is neither given a stored response nor asked about it (RFC 9111 §4.3.2): what comes back is the origin's answer to those, a `304` included. ``RequestDL/CacheStrategy/useCachedDataOnly`` still gives what is stored.
+
+This is not what URLSession's `.returnCacheDataElseLoad` does, which serves a stored response whatever its age. RequestDL has no strategy that serves stale data and loads only when there is none; ``RequestDL/CacheStrategy/useCachedDataOnly`` serves it without ever loading.
+
+| RequestDL | URLSession |
+| --- | --- |
+| ``RequestDL/CacheStrategy/returnCachedDataElseLoad`` | `.useProtocolCachePolicy` |
+| ``RequestDL/CacheStrategy/reloadAndValidateCachedData`` | `.reloadRevalidatingCacheData`, with a `HEAD` |
+| ``RequestDL/CacheStrategy/useCachedDataOnly`` | `.returnCacheDataDontLoad` (a stale `no-cache` or `must-revalidate` response is not given) |
+| ``RequestDL/CacheStrategy/ignoreCachedData`` | `.reloadIgnoringLocalCacheData` |
+
+> Important: A response that has an `ETag` and no `max-age`, `Expires` or `Last-Modified` has no freshness, so every ``RequestDL/CacheStrategy/returnCachedDataElseLoad`` request for it asks the server, and costs a `304` and no body when it has not changed. Releases before 4.6 treated such a response as fresh for ever and never asked; 4.6 asks, and the body is no longer downloaded again.
+
+A `304` that says `no-store` is used for the request that asked and the stored response is removed. A `304` that is not about the stored response (it came from the target of a redirect, which got the conditions too, or it names another `ETag`) is not given the stored response: the request is made again without conditions, and what it answers is the response. That request is the same execution going on: its read timeout, the states a monitor is told, its progress and its transactions are those of the request, and it goes out with the headers the first one had, `Cookie` included as it was before the `304` arrived. A `304` from the target of a redirect, or one that names another `ETag`, also removes the stored response, which that URL no longer answers with or which the origin says is outdated, so the next request is a plain one. The end of a `304` that asked about a stored response is held until the response is read or let go, and the time it waits for that is not idle time: a response read late is not cut by the read timeout, and one that is cancelled ends as cancelled.
+
+### How a response is revalidated
+
+``RequestDL/CacheStrategy/reloadAndValidateCachedData`` confirms the stored response with a separate `HEAD` request for the same URL, carrying the headers of the request and, from the stored response, `If-None-Match` (its `ETag`) and `If-Modified-Since` (its `Last-Modified`). The response is used when:
+
+- the server answers `304`, or
+- it answers with the `ETag` and `Last-Modified` the stored response has, and the same `Content-Length` when both state one. A different length is another representation (RFC 9111 §4.3.5), and the response is loaded again.
+
+Any other answer loads the response with the request itself, which carries no condition. A stored response with neither `ETag` nor `Last-Modified` has nothing to confirm it with: no `HEAD` is sent, and the response is loaded.
+
+Because it is a `HEAD`, a server that does not implement it (`405`, `404`, `501`) costs a `HEAD` and then the full `GET`, on every request, and so does a URL that is signed for `GET` only (a presigned object-store URL answers the `HEAD` with `403`). For those, ``RequestDL/CacheStrategy/returnCachedDataElseLoad`` asks with the request itself, a conditional `GET`, which every server answers.
+
+### What is stored
+
+A response with `Cache-Control: no-store` is never stored. One with `no-cache` is, when it has an `ETag` or a `Last-Modified` to confirm it with, and it is never served without the server's confirmation: ``RequestDL/CacheStrategy/reloadAndValidateCachedData`` serves it after a `304`, and ``RequestDL/CacheStrategy/returnCachedDataElseLoad`` asks with a conditional `GET` and serves it after a `304`. One that says `no-cache` and has neither validator is not stored, since nothing could confirm it.
+
+### Writes do not invalidate
+
+A `POST`, `PUT`, `PATCH` or `DELETE` is never cached and does not remove what is stored for its URL, the same as URLSession's cache. After `PUT /me`, a `GET /me` that is still fresh is served the old body. Remove it yourself with ``RequestDL/DataCache/remove(forKey:)`` when the write succeeds.
 
 ### Large responses and a slow cache
 
@@ -119,15 +171,21 @@ The probe only runs when the response advertised `Accept-Ranges: bytes`, which k
 
 > Important: The probe says the body is as long as the server says it is. It does not check the bytes themselves.
 
+> Important: ``RequestDL/DataCache/setCachedData(_:forKey:)`` stores what it is given as it is, and a request that reads an entry whose response `url` is another URL than its key takes it for the answer to a redirect (below) and removes it. An entry you make yourself, bundled offline data for instance, needs the URL of its key as the response's, or none.
+
 ### Responses that came through a redirect
 
 An entry is stored under the URL that was requested, and a response that was reached through a redirect is not the answer of that URL: `/latest` can be a `302` to `/v1` today and to `/v2` tomorrow. A response that was answered by another URL than the one requested (the session followed a redirect, whatever its status) is therefore **not cached under the URL that redirected**, and the next request for it goes out and meets the redirect again.
 
 The URL that answered it is cached when it is requested directly: `GET /v1` stores `/v1`, and serves it. To have a redirect's target cached, ask for the target. A redirect that the session does not follow (its own `3xx` is the response) is stored as any other response.
 
+An entry that an earlier release stored under the URL that redirected (it kept the final URL as the response's) is not served either: the lookup finds it, sees that it answered another URL, removes it, and the request goes out. An entry written by the `.nio` executor of those releases kept the URL that was requested, so it cannot be told from any other, and stays until it expires.
+
 ### Responses to requests with credentials
 
 A cache is keyed by URL, and a ``RequestDL/DataCache`` is often one store for the whole process, so a response fetched with one account's credentials must not be given to another. A request that sends `Authorization`, `Cookie` or `Proxy-Authorization` (a `Cookie` the session's cookie jar adds counts) has its response stored with a SHA-256 digest of each of the three, never their values, and the response is only served to a request that sends the same: not to another account, and not to a request with none. A response stored for a request with none of them is public and is served to every request.
+
+The other side of that: a request that sends credentials is served that public entry, since nothing says the response depends on them. An endpoint that answers differently when signed in (a feed, prices for members) and that something fetched without a token first (a screen before login, a widget, a background refresh) leaves an entry that the signed-in user then gets until it expires. Have the server send `Vary: Authorization`, or declare a ``RequestDL/CacheIdentity``, for endpoints that personalise.
 
 Those three are the only headers that separate accounts. An `X-API-Key`, or any other header or token of your own, does not, and neither does the client identity of a mutual TLS connection: two accounts that differ only by those share what is cached under a URL, and the second is served the first's response. When the account is told by one of them, declare it with ``RequestDL/CacheIdentity`` (below), or have the server say `Vary: X-API-Key` so that the header is compared.
 
@@ -146,7 +204,7 @@ DataTask {
 
 With an identity:
 
-- The response is stored with a digest of the identity and none of the credentials, and is served to a request that declares the same identity, whatever `Authorization` or `Cookie` it sends. The identity itself is not written to the disk, but its digest is, and **the digest is not a secret unless the cache has an ``RequestDL/DataCache/EncryptionKey``**: with one it is an HMAC-SHA256 under a key derived from it, which cannot be computed or tested against a guess without the key; without one it is a plain SHA-256, and whoever can read the cache directory (a backup, another process of the same user) can recover a user ID or an email address by trying candidates. Declare an opaque identifier, one that means nothing outside the app, or set an encryption key.
+- The response is stored with a digest of the identity and none of the credentials, and is served to a request that declares the same identity, whatever `Authorization` or `Cookie` it sends. The identity itself is not written to the disk, but its digest is. With an ``RequestDL/DataCache/EncryptionKey`` the whole record is sealed with AES-GCM, the digest included, so it is unreadable without the key (the digest is also an HMAC-SHA256 under a key derived from it, which only adds a layer). Without one the digest is a plain SHA-256, and so is the rest of the record: the body and the headers of the response are in plain text in the same directory, which tells whoever can read it (a backup, another process of the same user) far more than a digest of an ID they can already test candidates against. Declare an opaque identifier, one that means nothing outside the app, or set an encryption key.
 - It is not served to another identity, nor to a request that declares none; a response stored with no identity (for credentials, or a public one) is not an identity's own, so only the public one is served to it.
 - A `Vary` of `Authorization`, `Cookie` or `Proxy-Authorization` is satisfied by the identity. Any other field in `Vary` is compared as usual.
 - An empty identity, or one that is only whitespace, is ignored: the request is cached by its credentials.
@@ -160,7 +218,7 @@ By default, cached responses are written to disk as plaintext. If the cached con
 A few things to know before turning it on:
 
 1. **Only the disk tier is encrypted.** The in-memory tier (``RequestDL/DataCache/Policy/memory``) is never encrypted — it only ever exists as bytes in your process' own memory, out of scope for this feature. If that matters for your threat model, restrict the policy to ``RequestDL/DataCache/Policy/disk`` for the data you're encrypting.
-2. **RequestDL does not manage the key itself.** Generating, rotating, and securely storing the key bytes (Keychain, a KMS, whatever fits your app) is your responsibility. RequestDL only carries the key across the boundary and uses it to seal/open cache files. The key has to be at least 16 bytes long, and 32 is recommended (AES-256-GCM): a key of 16, 24 or 32 bytes is used as it is, and a longer one of any other length is run through HKDF-SHA256. A shorter key, an empty one included (what a Keychain read that found nothing gives), would be as good as public once stretched to a key, so ``RequestDL/DataCache/EncryptionKey`` does not make a usable one of it: a cache that has it writes nothing to the disk tier and finds nothing in it, instead of looking encrypted while anyone could read it. The memory tier keeps working.
+2. **RequestDL does not manage the key itself.** Generating, rotating, and securely storing the key bytes (Keychain, a KMS, whatever fits your app) is your responsibility. RequestDL only carries the key across the boundary and uses it to seal/open cache files. The key has to be at least 16 bytes long, and 32 is recommended (AES-256-GCM): a key of 16, 24 or 32 bytes is used as it is, and a longer one of any other length is run through HKDF-SHA256. A shorter key, an empty one included (what a Keychain read that found nothing gives), would be as good as public once stretched to a key, so ``RequestDL/DataCache/EncryptionKey`` does not make a usable one of it: a cache that has it writes nothing to the disk tier and finds nothing in it, instead of looking encrypted while anyone could read it. The memory tier keeps working, and a warning is logged when such a key is set, since nothing else says that the cache stopped persisting. The disk tier is left as it is for that launch: it writes, evicts and sweeps nothing, so what the real key wrote before is there when the key comes back. Calling ``RequestDL/DataCache/removeAll()`` still clears it.
 3. **The key stays set until you change it.** `.cache(...)`'s `encryptionKey` parameter and ``RequestDL/DataCache/encryptionKey`` write to the same shared storage for a given directory/suite/URL. Passing a key sets it; passing `nil` to `.cache(...)` leaves whatever key that storage already has, so it does not turn encryption off. To stop encrypting, set ``RequestDL/DataCache/encryptionKey`` to `nil` on the cache itself. A storage that has no key reads ciphertext it cannot open, which — same as a wrong key — is treated as a plain cache miss, so set the key before the first request that reads or writes the directory.
 4. **The names of the entries do not say what was fetched, but they say when.** What is encrypted is the body and the response record (status, headers). Each entry lives in a directory named after the date of the response and an HMAC-SHA256 of the URL, made with a key derived from yours (not your key itself), so the URL, its query string included, cannot be read from the cache directory or from a backup of it. The same URL gets the same part of the name under the same key, and another key gives other names. What stays visible is the date of each response, how many entries there are, how big their files are, and that two of them are for the same URL (not which). A cache with no key keeps naming its entries after the URL, in base64 (or a SHA-256 of it when it is long).
 

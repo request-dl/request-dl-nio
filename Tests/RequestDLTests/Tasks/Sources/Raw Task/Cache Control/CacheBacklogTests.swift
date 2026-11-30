@@ -109,7 +109,7 @@ struct CacheBacklogTests {
                     control.beforeWriting = { try? await gate.wait() }
                 }
 
-                guard case .cache(let onHead?, _) = await control(UnusedClient()) else {
+                guard case .cache(let onHead?, _, _) = await control(UnusedClient()) else {
                     Issue.record("A response to a plain GET was not offered to the cache")
                     return (0, false, key)
                 }

@@ -88,8 +88,14 @@ struct CacheRevalidationTests {
             lock.withLock { _requests }
         }
 
+        /// The `If-None-Match` of each conditional request, in the order they were sent.
+        var ifNoneMatch: [String?] {
+            lock.withLock { _ifNoneMatch }
+        }
+
         private let lock = SwiftAsyncStream.Lock()
         private var _requests = 0
+        private var _ifNoneMatch: [String?] = []
 
         init(head: Internals.ResponseHead?, onRequest: (@Sendable () async -> Void)? = nil) {
             self.head = head
@@ -111,7 +117,11 @@ struct CacheRevalidationTests {
             logger: Internals.TaskLogger?,
             metrics: Internals.RequestMetricsCollector?
         ) async throws -> Internals.ResponseHead {
-            lock.withLock { _requests += 1 }
+            lock.withLock {
+                _requests += 1
+                _ifNoneMatch.append(configuration.headers["If-None-Match"]?.first)
+            }
+
             await onRequest?()
 
             // What each executor records for the conditional request it sends.
@@ -167,11 +177,12 @@ struct CacheRevalidationTests {
         status: UInt = 200,
         varyRequestHeaders: [String: String]? = nil,
         policy: DataCache.Policy.Set = .all,
-        age seconds: Double = 0
+        age seconds: Double = 0,
+        entryID: UUID? = nil
     ) -> CachedResponse {
         CachedResponse(
             response: .init(
-                url: "https://example.com",
+                url: "",
                 status: .init(code: status, reason: ""),
                 version: .init(minor: 1, major: 1),
                 headers: headers.map { .init(name: $0.0, value: $0.1) },
@@ -179,7 +190,8 @@ struct CacheRevalidationTests {
             ),
             policy: policy,
             varyRequestHeaders: varyRequestHeaders,
-            date: Date().addingTimeInterval(-seconds)
+            date: Date().addingTimeInterval(-seconds),
+            entryID: entryID
         )
     }
 
@@ -197,7 +209,7 @@ struct CacheRevalidationTests {
 
     private func head(status: UInt, _ headers: [(String, String)]) -> Internals.ResponseHead {
         .init(
-            url: "https://example.com",
+            url: "",
             status: .init(code: status, reason: ""),
             version: .init(minor: 1, major: 1),
             headers: headers.map { .init(name: $0.0, value: $0.1) },
@@ -321,8 +333,7 @@ struct CacheRevalidationTests {
     }
 
     /// RFC 9111 §4.3.4: the `Cache-Control` of a `304` replaces the stored one. A requirement to
-    /// revalidate that the server stopped sending is not kept, while the freshness the `304` did
-    /// not repeat is (see `...CarriesOnlyPublic...` below).
+    /// revalidate that the server stopped sending is not kept.
     @Test(arguments: ["no-cache", "must-revalidate", "proxy-revalidate"])
     func revalidation_whenA304DropsARevalidationDirective_theEntryNoLongerHasIt(directive: String) async throws {
         // Given
@@ -408,9 +419,10 @@ struct CacheRevalidationTests {
         #expect(!stored.contains("max-age=3600"), "\(stored)")
     }
 
-    /// What a `304` that says nothing about freshness leaves alone: the lifetime of the entry.
+    /// The `Cache-Control` of a `304` is the field of the stored response from then on, as a whole
+    /// (RFC 9111 §4.3.4): what it does not repeat is not kept.
     @Test
-    func revalidation_whenA304CarriesOnlyPublic_theEntryKeepsItsFreshness() async throws {
+    func revalidation_whenA304CarriesOnlyPublic_itReplacesTheCacheControlAsAWhole() async throws {
         // Given
         let dataCache = makeCache()
         let configuration = makeConfiguration(strategy: .reloadAndValidateCachedData)
@@ -429,11 +441,100 @@ struct CacheRevalidationTests {
         )
 
         // Then
-        let stored = await storedCacheControl(configuration, in: dataCache)
-        #expect(stored.contains("public"), "\(stored)")
-        #expect(stored.contains("max-age=3600"), "\(stored)")
-        #expect(stored.contains("immutable"), "\(stored)")
-        #expect(!stored.contains("no-cache"), "\(stored)")
+        #expect(await storedCacheControl(configuration, in: dataCache) == "public")
+    }
+
+    /// A `max-age` that stays outranks the `Expires` of the `304` (RFC 9111 §5.3), so the server
+    /// could shorten a lifetime only by repeating it: the review's probe, a day cut to a minute.
+    @Test(arguments: [DataCache.Policy.Set.memory, .disk, .all])
+    func revalidation_whenA304ShortensTheLifetimeWithExpires_theStoredMaxAgeDoesNotOutrankIt(
+        _ policy: DataCache.Policy.Set
+    ) async throws {
+        // Given
+        let dataCache = makeCache()
+        let configuration = makeConfiguration(strategy: .reloadAndValidateCachedData, policy: policy)
+
+        await store(
+            response([("ETag", "\"v1\""), ("Cache-Control", "max-age=86400")], policy: policy, age: 100),
+            key: configuration.url,
+            in: dataCache
+        )
+
+        let client = Client(
+            head: head(status: 304, [("Cache-Control", "public"), ("Expires", httpDate(-1))])
+        )
+
+        // When
+        _ = await decide(configuration, in: dataCache, client: client)
+
+        // Then: nothing of the day is left, so the entry is stale by the `Expires` it was given.
+        let stored = try #require(await dataCache.getCachedData(forKey: configuration.url, policy: policy))
+        #expect(stored.response.headers["Cache-Control"] == ["public"])
+        #expect(stored.response.headers["Expires"]?.count == 1)
+
+        // And it is stale, not fresh for the day that was left: it is not served without the network.
+        var again = configuration
+        again.cacheStrategy = .returnCachedDataElseLoad
+        let reused = await decide(again, in: dataCache, client: client)
+
+        #expect(isServed(reused) == false)
+    }
+
+    /// RFC 9111 §3.2: the validators and the date of the `304` are the ones the entry has from
+    /// then on, and the next conditional request carries them.
+    @Test(arguments: [DataCache.Policy.Set.memory, .disk, .all])
+    func revalidation_whenA304CarriesNewValidators_theEntryTakesThemAndTheNextRequestSendsThem(
+        _ policy: DataCache.Policy.Set
+    ) async throws {
+        // Given: an entry of a write that has an identity of its own, as the ones that are stored.
+        let dataCache = makeCache()
+        let configuration = makeConfiguration(strategy: .reloadAndValidateCachedData, policy: policy)
+        let id = UUID()
+
+        await store(
+            response(
+                [
+                    ("ETag", "\"v1\""), ("Last-Modified", "Mon, 01 Jan 2024 00:00:00 GMT"),
+                    ("Date", "Mon, 01 Jan 2024 00:00:00 GMT"), ("Cache-Control", "max-age=5"),
+                    ("Content-Type", "text/plain"), ("Content-Length", "4"),
+                ],
+                policy: policy,
+                age: 10,
+                entryID: id
+            ),
+            key: configuration.url,
+            in: dataCache
+        )
+
+        let retagged = Client(
+            head: head(
+                status: 304,
+                [
+                    ("ETag", "W/\"v1\""), ("Last-Modified", "Tue, 02 Jan 2024 00:00:00 GMT"),
+                    ("Date", "Tue, 02 Jan 2024 00:00:00 GMT"), ("Cache-Control", "max-age=7200"),
+                    // About the body, which a `304` does not carry: not taken.
+                    ("Content-Type", "application/json"), ("Content-Length", "0"),
+                ]
+            )
+        )
+
+        // When
+        let first = await decide(configuration, in: dataCache, client: retagged)
+        let second = await decide(configuration, in: dataCache, client: retagged)
+
+        // Then
+        #expect(sources(first) == [.revalidation, .cache])
+        #expect(sources(second) == [.revalidation, .cache])
+        #expect(retagged.ifNoneMatch == ["\"v1\"", "W/\"v1\""])
+
+        let stored = try #require(await dataCache.getCachedData(forKey: configuration.url, policy: policy))
+        #expect(stored.response.headers["ETag"] == ["W/\"v1\""])
+        #expect(stored.response.headers["Last-Modified"] == ["Tue, 02 Jan 2024 00:00:00 GMT"])
+        #expect(stored.response.headers["Date"] == ["Tue, 02 Jan 2024 00:00:00 GMT"])
+        #expect(stored.response.headers["Content-Type"] == ["text/plain"])
+        #expect(stored.response.headers["Content-Length"] == ["4"])
+        #expect(stored.cachedResponse.entryID == id)
+        #expect(await stored.data == Data("body".utf8))
     }
 
     @Test
@@ -883,6 +984,147 @@ struct CacheRevalidationTests {
 
         let stored = await dataCache.getCachedData(forKey: configuration.url, policy: .all)
         #expect(stored?.response.headers["Age"] == nil)
+    }
+
+    // MARK: - The conditional HEAD
+
+    /// With neither `ETag` nor `Last-Modified` the `HEAD` has nothing to say, and nothing it
+    /// answers is taken as a confirmation: the request that follows is the same without it.
+    @Test
+    func revalidation_whenTheEntryHasNoValidator_noHeadIsSent() async throws {
+        // Given
+        let dataCache = makeCache()
+        let configuration = makeConfiguration(strategy: .reloadAndValidateCachedData)
+
+        await store(response([("Cache-Control", "max-age=3600")]), key: configuration.url, in: dataCache)
+
+        let client = Client(head: head(status: 304, [("Cache-Control", "max-age=3600")]))
+
+        // When
+        let output = await decide(configuration, in: dataCache, client: client)
+
+        // Then
+        #expect(client.requests == 0)
+        #expect(isServed(output) == false)
+    }
+
+    /// RFC 9111 §4.3.5: a `HEAD` that matches the validators and reports another size is not the
+    /// same representation.
+    @Test(arguments: [("4", true), ("999", false)])
+    func revalidation_whenTheHeadAnswers200_itsContentLengthHasToBeTheStoredOne(
+        _ length: String,
+        isServedFromCache: Bool
+    ) async throws {
+        // Given
+        let dataCache = makeCache()
+        let configuration = makeConfiguration(strategy: .reloadAndValidateCachedData)
+
+        await store(
+            response([("ETag", "\"v1\""), ("Content-Length", "4"), ("Cache-Control", "max-age=3600")]),
+            key: configuration.url,
+            in: dataCache
+        )
+
+        let client = Client(
+            head: head(
+                status: 200,
+                [("ETag", "\"v1\""), ("Content-Length", length), ("Cache-Control", "max-age=3600")]
+            )
+        )
+
+        // When
+        let output = await decide(configuration, in: dataCache, client: client)
+
+        // Then
+        #expect(client.requests == 1)
+        #expect(isServed(output) == isServedFromCache)
+    }
+
+    /// A `HEAD` that says nothing of the size (some servers leave it out) is not a disagreement.
+    @Test
+    func revalidation_whenTheHeadAnswers200WithoutAContentLength_theEntryIsConfirmed() async throws {
+        // Given
+        let dataCache = makeCache()
+        let configuration = makeConfiguration(strategy: .reloadAndValidateCachedData)
+
+        await store(
+            response([("ETag", "\"v1\""), ("Content-Length", "4"), ("Cache-Control", "max-age=3600")]),
+            key: configuration.url,
+            in: dataCache
+        )
+
+        let client = Client(head: head(status: 200, [("ETag", "\"v1\""), ("Cache-Control", "max-age=3600")]))
+
+        // When
+        let output = await decide(configuration, in: dataCache, client: client)
+
+        // Then
+        #expect(isServed(output))
+    }
+
+    /// RFC 9111 §4.3.4: a `304` that names another entity than the stored one does not update it,
+    /// and is not a confirmation of it: the response is loaded.
+    @Test
+    func revalidation_whenA304NamesAnotherETag_theEntryIsNotUpdatedAndTheResponseIsLoaded() async throws {
+        // Given
+        let dataCache = makeCache()
+        let configuration = makeConfiguration(strategy: .reloadAndValidateCachedData)
+
+        await store(
+            response([("ETag", "\"v1\""), ("Cache-Control", "max-age=3600")], age: 7_200),
+            key: configuration.url,
+            in: dataCache
+        )
+
+        // When
+        let output = await decide(
+            configuration,
+            in: dataCache,
+            client: Client(head: head(status: 304, [("ETag", "\"v2\""), ("Cache-Control", "max-age=60")]))
+        )
+
+        // Then
+        #expect(isServed(output) == false)
+
+        let stored = try #require(await dataCache.getCachedData(forKey: configuration.url, policy: .all))
+        #expect(stored.response.headers["ETag"] == ["\"v1\""])
+        #expect(stored.response.headers["Cache-Control"] == ["max-age=3600"])
+    }
+
+    /// A `304` does not carry what belongs to the exchange it came on into the stored response.
+    @Test
+    func revalidation_whenA304CarriesACookieAChallengeOrAHopHeader_theEntryDoesNotTakeThem() async throws {
+        // Given
+        let dataCache = makeCache()
+        let configuration = makeConfiguration(strategy: .reloadAndValidateCachedData)
+
+        await store(
+            response([("ETag", "\"v1\""), ("Cache-Control", "max-age=3600")], age: 7_200),
+            key: configuration.url,
+            in: dataCache
+        )
+
+        let confirmation = head(
+            status: 304,
+            [
+                ("Set-Cookie", "session=A"), ("Set-Cookie2", "session=A"), ("WWW-Authenticate", "Basic"),
+                ("Authentication-Info", "x"), ("Proxy-Authentication-Info", "y"),
+                ("Connection", "X-Hop"), ("X-Hop", "1"), ("X-Revision", "2"),
+            ]
+        )
+
+        // When
+        _ = await decide(configuration, in: dataCache, client: Client(head: confirmation))
+
+        // Then
+        let stored = try #require(await dataCache.getCachedData(forKey: configuration.url, policy: .all))
+
+        for name in ["Set-Cookie", "Set-Cookie2", "WWW-Authenticate", "Authentication-Info", "X-Hop"] {
+            #expect(stored.response.headers[name] == nil, "\(name)")
+        }
+
+        #expect(stored.response.headers["Proxy-Authentication-Info"] == nil)
+        #expect(stored.response.headers["X-Revision"] == ["2"])
     }
 
     // MARK: - A revalidation does not touch an entry written meanwhile

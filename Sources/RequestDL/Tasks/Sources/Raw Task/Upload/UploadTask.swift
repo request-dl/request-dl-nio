@@ -46,11 +46,17 @@
 /// The same goes for a server that answers early with a `2xx` and does *not* close the
 /// connection, which goes on waiting for the rest of the body. The task can then complete
 /// successfully with only part of the body sent: a 16 MiB upload returned `200` after the upload
-/// had reported 32768 of 16777216 bytes, and the connection stayed open, held by that request
-/// until the server gave up on the body. Whether that happens or the whole body is sent depends
+/// had reported 32768 of 16777216 bytes. Whether that happens or the whole body is sent depends
 /// on how the answer reaches the client, so the same answer from the same server can follow a
 /// whole upload or a cut one. A `2xx` never confirms that the whole body was sent: compare the
 /// upload progress with the size of the body.
+///
+/// Once the answer is complete, with a body or without one (a `204`, or `Content-Length: 0`), the
+/// request is ended: the connection is closed, or the stream of an HTTP/2 connection is reset, so
+/// the answer does not hold a connection of
+/// ``Session/maximumConnectionsPerHost(_:)`` until the server gives up on the body. That is what
+/// the `async-http-client` fork 1.42.5 does, which this package requires. Before it, an answer with
+/// no body left the connection held, and before 1.42.4 so did one with a body.
 public struct UploadTask<Content: Property>: RequestTask {
 
     // MARK: - Private properties

@@ -200,6 +200,14 @@ public struct DataCache: Sendable, Equatable {
         /// How many writes are in progress for each key. Guarded by `lock`.
         private var _writesInProgress: [String: Int] = [:]
 
+        /// How many times writes in progress were told that what they were going to add is no
+        /// longer wanted (see ``supersedeWrites(dated:)``). Guarded by `lock`.
+        private var _epoch = 0
+
+        /// What each of those said, by the epoch it started: the cutoff date, or `nil` for all
+        /// writes. Only kept while there is a write that could be asked. Guarded by `lock`.
+        private var _removals: [(epoch: Int, cutoff: Date?)] = []
+
         /// Keys whose entry is being read from the disk tier to be kept in the memory tier. The
         /// value says whether what was read is still what the cache holds: any write, revalidation
         /// or removal of the key since the read began sets it to `false`. Guarded by `lock`.
@@ -208,16 +216,18 @@ public struct DataCache: Sendable, Equatable {
         // MARK: - Internal methods
 
         /// Starts a write for `key`: until the token ends, ``isWriting(key:)`` answers `true`.
-        func beginWrite(key: String) -> WriteToken {
-            lock.withLock {
+        func beginWrite(key: String, date: Date = Date()) -> WriteToken {
+            let epoch = lock.withLock { () -> Int in
                 _writesInProgress[key, default: 0] += 1
 
                 if _promotions[key] != nil {
                     _promotions[key] = false
                 }
+
+                return _epoch
             }
 
-            return WriteToken { [weak self] in self?.endWrite(key: key) }
+            return WriteToken(startEpoch: epoch, date: date) { [weak self] in self?.endWrite(key: key) }
         }
 
         fileprivate func endWrite(key: String) {
@@ -227,6 +237,39 @@ public struct DataCache: Sendable, Equatable {
                 }
 
                 _writesInProgress[key] = count > 1 ? count - 1 : nil
+
+                if _writesInProgress.isEmpty {
+                    _removals.removeAll()
+                }
+            }
+        }
+
+        /// Tells the writes in progress that the cache was cleared under them: what they are going
+        /// to add is not wanted, as it is not for the entries that were removed.
+        ///
+        /// A write puts its record on disk before it has a body, and the removal leaves a record
+        /// that is still being written (see ``DiskStorage/removeAll()``). Without this the write
+        /// finished it afterwards, and it was in the cache the caller had just emptied.
+        ///
+        /// - Parameter cutoff: Only the writes of responses dated at or before it, as the removal
+        /// by date; `nil` for all of them.
+        func supersedeWrites(dated cutoff: Date? = nil) {
+            lock.withLock {
+                guard !_writesInProgress.isEmpty else {
+                    return
+                }
+
+                _epoch += 1
+                _removals.append((_epoch, cutoff))
+            }
+        }
+
+        /// Whether a removal came after `token`'s write began that covers it.
+        func isSuperseded(_ token: WriteToken) -> Bool {
+            lock.withLock {
+                _removals.contains { removal in
+                    removal.epoch > token.startEpoch && removal.cutoff.map { token.date <= $0 } ?? true
+                }
             }
         }
 
@@ -501,9 +544,20 @@ public struct DataCache: Sendable, Equatable {
     /// written. See ``removeAll()`` for clearing the cache outright, e.g. after a suspected key
     /// compromise.
     ///
+    /// A key shorter than 16 bytes is not usable: the disk tier then writes and finds nothing, and a
+    /// warning is logged when it is set.
     public var encryptionKey: DataCache.EncryptionKey? {
         get { storage.encryptionKey }
-        nonmutating set { storage.encryptionKey = newValue }
+        nonmutating set {
+            // A key that is set again as it is, which every request that carries one does, is not
+            // news.
+            if let newValue, !newValue.isUsable, newValue != storage.encryptionKey {
+                Internals.Log.cacheEncryptionKeyTooShort(newValue.symmetricKey.bitCount / 8)
+                    .log(level: .warning, logger: logger)
+            }
+
+            storage.encryptionKey = newValue
+        }
     }
 
     // MARK: - Internal properties
@@ -767,6 +821,11 @@ public struct DataCache: Sendable, Equatable {
     ///    - cachedData: The cached data to be stored.
     ///    - key: The key associated with the cached data.
     ///
+    /// - Important: The response's `url` is what a request finds out whether it was reached
+    /// through a redirect with: an entry whose `url` is another URL than the one it is looked up
+    /// by is taken for an answer to a redirect, and is removed when a request reads it. Store
+    /// an entry you make yourself with the URL of its key, or with none.
+    ///
     public func setCachedData(_ cachedData: CachedData, forKey key: String) async {
         var buffer = await allocateBuffer(
             key: key,
@@ -806,21 +865,32 @@ public struct DataCache: Sendable, Equatable {
             return
         }
 
-        if let memory = await storage.memoryStorage[key], memory.cachedResponse.date == date {
+        // Looked at and removed in one step: what the key holds a moment later may be a write that
+        // began since, and that one is not the entry.
+        if storage.withMemoryStorage({ $0.remove(key, ifDated: date) }) {
             storage.invalidatePromotion(key: key)
-            storage.withMemoryStorage { $0.remove(key) }
         }
 
-        if let disk = await storage.diskStorage[key], disk.cachedResponse.date == date {
+        // What disk holds is the entry that was found or one older than it: an entry that was only
+        // in memory (a write that is not for disk, or too large for it) is newer than the one disk
+        // kept, and would be served from disk next. A newer write is not removed.
+        if let disk = await storage.diskStorage[key], disk.cachedResponse.date <= date {
             storage.invalidatePromotion(key: key)
-            await storage.diskStorage.remove(key)
+
+            // Only what was found and what it replaced: a write that started since is not it, and
+            // has a date of its own.
+            await storage.diskStorage.remove(key, dated: date)
         }
     }
 
     ///
     /// Removes all cached data from the cache.
     ///
+    /// A response that is being written when this is called is not kept either: the write is
+    /// discarded when it ends, and nothing of it is in the cache afterwards.
+    ///
     public func removeAll() async {
+        storage.supersedeWrites()
         storage.invalidateAllPromotions()
         storage.withMemoryStorage { $0.removeAll() }
         await storage.diskStorage.removeAll()
@@ -831,9 +901,11 @@ public struct DataCache: Sendable, Equatable {
     ///
     /// - Parameter date: The cut-off: entries whose response is dated at or before it are removed,
     ///   and later ones are kept. The name is `since` for historical reasons, the comparison
-    ///   has always been this one.
+    ///   has always been this one. A response that is being written, dated at or before it, is
+    ///   discarded when it ends.
     ///
     public func removeAll(since date: Date) async {
+        storage.supersedeWrites(dated: date)
         storage.invalidateAllPromotions()
         storage.withMemoryStorage { $0.removeAll(since: date) }
         await storage.diskStorage.removeAll(since: date)
@@ -853,6 +925,15 @@ public struct DataCache: Sendable, Equatable {
         }
 
         let key = base64EncodedKey(key)
+
+        // A key that is being written is about to hold another response, and a renewal that moves
+        // the body of the entry in place meanwhile makes a second whole generation of the key,
+        // dated by the 304 and not by the write: the write's `finishRecord(at:)` only removes the
+        // generations that are older than it, and a scan after a restart takes the newest, which
+        // would be the old body.
+        guard !storage.isWriting(key: key) else {
+            return
+        }
 
         storage.invalidatePromotion(key: key)
 
@@ -925,7 +1006,7 @@ public struct DataCache: Sendable, Equatable {
         let key = base64EncodedKey(key)
 
         // Before anything is installed in a tier: from then on the entry exists, empty.
-        let writeToken = storage.beginWrite(key: key)
+        let writeToken = storage.beginWrite(key: key, date: cachedResponse.date)
 
         var memoryBuffer: Internals.AnyBuffer?
         var memoryDataURL: Internals.ByteURL?
@@ -1032,6 +1113,26 @@ public struct DataCache: Sendable, Equatable {
         buffer.writeToken?.end()
     }
 
+    /// Removes what a write put in each tier, for a write that a removal of the cache has come
+    /// after: the exact records it allocated, and nothing it replaced.
+    private func discardSupersededWrite(_ buffer: Buffer, contentLengthHint: Int64) async {
+        if let key = buffer.key, let memoryDataURL = buffer.memoryDataURL {
+            storage.withMemoryStorage { $0.remove(key, ifDataURL: memoryDataURL) }
+        }
+
+        if let diskRecordURL = buffer.diskRecordURL {
+            await storage.diskStorage.removeRecord(at: diskRecordURL)
+        }
+
+        if buffer.memoryDataURL != nil {
+            storage.reconcileMemoryUsage(contentLengthHint: contentLengthHint, actualSize: 0)
+        }
+
+        if buffer.diskRecordURL != nil {
+            storage.reconcileDiskUsage(contentLengthHint: contentLengthHint, actualSize: 0)
+        }
+    }
+
     /// Reconciles each tier's tracked usage estimate with a completed write's real byte count,
     /// once the whole body has been written through `buffer` successfully.
     ///
@@ -1046,13 +1147,28 @@ public struct DataCache: Sendable, Equatable {
     func finalizeWrite(_ buffer: Buffer, contentLengthHint: Int64) async {
         // Closed here, before the entry can be read: the disk buffer is otherwise closed when it is
         // released, and an encrypted file has no final chunk until then.
-        await buffer.closeDiskBuffer()
+        let diskClosed = await buffer.closeDiskBuffer()
 
         defer { buffer.writeToken?.end() }
 
+        // The cache was cleared while this was being written: what it holds is not wanted, and
+        // is not put back to what it replaced either, which is among what was removed.
+        if let token = buffer.writeToken, storage.isSuperseded(token) {
+            await discardSupersededWrite(buffer, contentLengthHint: contentLengthHint)
+            return
+        }
+
+        // A disk record that could not be closed is not a response, and finishing it would remove
+        // the generations before it, the last good ones. It goes, as a write that failed does.
+        let diskFailed = !diskClosed
+
+        if diskFailed, let diskRecordURL = buffer.diskRecordURL {
+            await storage.diskStorage.removeRecord(at: diskRecordURL)
+        }
+
         // The write is whole now: the record stops being an unfinished one, and the generations
         // of the key before it are no longer needed. A tier the body outgrew has no record left.
-        if let diskRecordURL = buffer.diskRecordURL, !buffer.diskOverflowed {
+        if let diskRecordURL = buffer.diskRecordURL, !buffer.diskOverflowed, !diskFailed {
             await storage.diskStorage.finishRecord(at: diskRecordURL)
         }
 
@@ -1076,7 +1192,7 @@ public struct DataCache: Sendable, Equatable {
         if buffer.diskRecordURL != nil {
             storage.reconcileDiskUsage(
                 contentLengthHint: contentLengthHint,
-                actualSize: buffer.diskOverflowed ? 0 : actualSize
+                actualSize: buffer.diskOverflowed || diskFailed ? 0 : actualSize
             )
         }
     }

@@ -71,6 +71,18 @@ extension Internals {
             case metrics(TransactionMetrics)
         }
 
+        /// What is done with the ending of an exchange that asked a question of the origin whose
+        /// answer may be to make the request again, see ``holdEndOfNotModified()``.
+        private enum Hold {
+            case none
+            /// Waiting for the head that says whether the answer is a `304`.
+            case armed
+            /// The answer is a `304`: whether its end was reported already, and was kept back.
+            case notModified(isEndPending: Bool)
+            /// The request is made again, and the end of the `304` has not been reported yet.
+            case skippingNextEnd
+        }
+
         /// The deadline this execution's activity feeds, if it has one.
         package let idle: Internals.IdleDeadline?
 
@@ -92,6 +104,7 @@ extension Internals {
         private var _isDelivering = false
         private var _isClosed = false
         private var _isSuspended = false
+        private var _hold = Hold.none
 
         // MARK: - Inits
 
@@ -156,6 +169,17 @@ extension Internals {
         package func didReceiveHead(_ head: Internals.ResponseHead) {
             idle?.touch()
 
+            lock.withLock {
+                guard case .armed = _hold else {
+                    return
+                }
+
+                // The head of the response: a `304` is held, anything else is the answer. A `3xx`
+                // that is not `304` is the answer when the request does not follow redirects; when
+                // it does, the hops are not reported here, only where it ended.
+                _hold = head.status.code == 304 ? .notModified(isEndPending: false) : .none
+            }
+
             guard hasDelivery else {
                 return
             }
@@ -199,6 +223,32 @@ extension Internals {
         }
 
         package func didChange(_ state: State) {
+            let isHeldBack = lock.withLock { () -> Bool in
+                guard case .finished = state else {
+                    // A failure, or a cancellation, is the end whatever the hold was waiting for.
+                    if state.isTerminal {
+                        _hold = .none
+                    }
+
+                    return false
+                }
+
+                switch _hold {
+                case .notModified(false):
+                    _hold = .notModified(isEndPending: true)
+                    return true
+                case .skippingNextEnd:
+                    _hold = .none
+                    return true
+                default:
+                    return false
+                }
+            }
+
+            guard !isHeldBack else {
+                return
+            }
+
             if state.isTerminal {
                 idle?.finish()
             } else {
@@ -250,6 +300,88 @@ extension Internals {
 
             if shouldStart {
                 spawn()
+            }
+        }
+
+        /// Keeps back the end of the next exchange that answers `304`, until it is resolved.
+        ///
+        /// For a request that asks the origin whether a stored response is still the answer, and
+        /// whose `304` may turn out not to be about it, so that the request is made again. That
+        /// `304` ends on its own the moment its head is in, and its ending closes this observer and
+        /// stops the idle deadline: what the request that follows does would then happen after the
+        /// execution reported it was over. A head that is not a `304` ends the hold, and what it
+        /// held back was nothing.
+        package func holdEndOfNotModified() {
+            lock.withLock { _hold = .armed }
+        }
+
+        /// What became of the `304` that ``holdEndOfNotModified()`` held back.
+        package enum NotModifiedOutcome: Sendable {
+            /// It was answered with what was stored: its ending is the ending of the execution, and
+            /// is reported now, or when it comes.
+            case served
+            /// The request is made again, through this same observer, and the ending of the `304`
+            /// is dropped.
+            case resend
+            /// The execution ended before it was decided: that is how it ends.
+            case failed(any Error)
+        }
+
+        /// Says what became of the `304` that ``holdEndOfNotModified()`` held back.
+        package func resolveNotModified(_ outcome: NotModifiedOutcome) {
+            var wasHeld = false
+
+            let ending = lock.withLock { () -> State? in
+                switch _hold {
+                case .none, .skippingNextEnd:
+                    return nil
+
+                case .armed:
+                    // No head came in: whatever ends the exchange ends it on its own.
+                    _hold = .none
+                    return nil
+
+                case .notModified(let isEndPending):
+                    wasHeld = true
+
+                    switch outcome {
+                    case .served:
+                        _hold = .none
+                        return isEndPending ? .finished : nil
+
+                    case .resend:
+                        // Dropped when it was reported, skipped when it has yet to be.
+                        _hold = isEndPending ? .none : .skippingNextEnd
+                        return nil
+
+                    case .failed(let error):
+                        _hold = .none
+                        return .failed(error)
+                    }
+                }
+            }
+
+            // The client stopped holding the exchange: what the server is asked now, if anything, is
+            // asked afresh, with the whole budget. What was left of it when the reader came back
+            // is not what the request made again is owed.
+            if wasHeld {
+                idle?.touch()
+            }
+
+            if let ending {
+                didChange(ending)
+            }
+        }
+
+        /// Whether the end of a `304` is being held back, which is the client's doing and not the
+        /// server's: nothing is owed by the server, so the idle deadline does not count it.
+        package var isHoldingNotModified: Bool {
+            lock.withLock {
+                if case .notModified = _hold {
+                    return true
+                }
+
+                return false
             }
         }
 

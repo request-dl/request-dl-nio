@@ -43,6 +43,12 @@ extension DataCache {
         /// whatever is derived from it is as public as it is.
         static let minimumByteCount = 16
 
+        /// Whether the key is long enough to encrypt with. A key that is not makes the disk tier
+        /// unusable: nothing is written to it, found in it, evicted from it or swept out of it.
+        var isUsable: Bool {
+            symmetricKey.bitCount >= Self.minimumByteCount * 8
+        }
+
         // MARK: - Inits
 
         /// - Parameter data: Raw key bytes. 32 bytes is recommended, for AES-256-GCM.
@@ -94,6 +100,16 @@ extension DataCache {
                     outputByteCount: 32
                 )
             }
+        }
+
+        // MARK: - Equatable
+
+        /// Two keys are equal when they are made of the same bytes. The name key of a key that is
+        /// too short is random, so it is not part of the comparison: it is not the key's value.
+        public static func == (lhs: EncryptionKey, rhs: EncryptionKey) -> Bool {
+            // An empty key is a key all the same, and `SymmetricKey` does not call two of them equal.
+            lhs.symmetricKey.bitCount == rhs.symmetricKey.bitCount
+                && (lhs.symmetricKey.bitCount == .zero || lhs.symmetricKey == rhs.symmetricKey)
         }
     }
 }

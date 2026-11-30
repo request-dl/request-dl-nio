@@ -13,6 +13,7 @@ import FoundationEssentials
 import class Foundation.JSONDecoder
 import class Foundation.JSONEncoder
 import struct Foundation.Date
+import struct Foundation.UUID
 #endif
 
 struct CachedResponseTests {
@@ -132,5 +133,95 @@ struct CachedResponseTests {
             )
         )
         #expect(!entry(headers: [("ETag", "\"v1\"")]).isSameEntry(as: stored))
+    }
+
+    // MARK: - isSameEntry(as:) and the identity of a write
+
+    private func identified(
+        _ id: UUID?,
+        headers: [(String, String)],
+        date: Date = Date()
+    ) -> CachedResponse {
+        CachedResponse(
+            response: .init(
+                url: "https://localhost/",
+                status: .init(code: 200, reason: "Ok"),
+                version: .init(minor: 1, major: 1),
+                headers: headers.map { .init(name: $0.0, value: $0.1) },
+                isKeepAlive: true
+            ),
+            policy: .all,
+            date: date,
+            entryID: id
+        )
+    }
+
+    /// A `304` may carry a new `ETag` and `Last-Modified` (RFC 9111 §3.2): the entry is the same one.
+    @Test
+    func isSameEntry_whenTheValidatorsChangedWithinOneWrite_isTrue() {
+        let id = UUID()
+        let stored = identified(id, headers: [("ETag", "\"v1\""), ("Last-Modified", "a"), ("Content-Type", "x")])
+        let renewed = identified(id, headers: [("ETag", "\"v2\""), ("Last-Modified", "b"), ("Content-Type", "x")])
+
+        #expect(renewed.isSameEntry(as: stored))
+        #expect(stored.isSameEntry(as: renewed))
+    }
+
+    /// A new response for the key is another one, even when it says what the stored one did.
+    @Test
+    func isSameEntry_whenAnotherWriteSaysTheSame_isFalse() {
+        let stored = identified(UUID(), headers: [("ETag", "\"v1\"")])
+        let replaced = identified(UUID(), headers: [("ETag", "\"v1\"")])
+
+        #expect(!replaced.isSameEntry(as: stored))
+    }
+
+    @Test
+    func isSameEntry_whenTheHeadersThatDescribeTheBodyDiffer_isFalse() {
+        let id = UUID()
+
+        #expect(
+            !identified(id, headers: [("Content-Type", "a")])
+                .isSameEntry(as: identified(id, headers: [("Content-Type", "b")]))
+        )
+    }
+
+    /// An entry stored before writes had an identity is told apart by its validators.
+    @Test
+    func isSameEntry_whenOneOfThemHasNoIdentity_comparesTheValidators() {
+        let id = UUID()
+
+        #expect(
+            identified(nil, headers: [("ETag", "\"v1\"")]).isSameEntry(
+                as: identified(id, headers: [("ETag", "\"v1\"")])
+            )
+        )
+        #expect(
+            !identified(nil, headers: [("ETag", "\"v2\"")]).isSameEntry(
+                as: identified(id, headers: [("ETag", "\"v1\"")])
+            )
+        )
+    }
+
+    @Test
+    func cachedResponse_whenDecodedFromAnEntryWrittenBeforeItHadAnIdentity_hasNone() throws {
+        struct Written: Encodable {
+            let response: Internals.ResponseHead
+            let policy: DataCache.Policy.Set
+            let date: Date
+        }
+
+        let data = try JSONEncoder().encode(Written(response: response(), policy: .all, date: Date()))
+        let decoded = try JSONDecoder().decode(CachedResponse.self, from: data)
+
+        #expect(decoded.entryID == nil)
+
+        let id = UUID()
+        let withID = try JSONDecoder().decode(
+            CachedResponse.self,
+            from: JSONEncoder().encode(identified(id, headers: []))
+        )
+
+        #expect(withID.entryID == id)
     }
 }

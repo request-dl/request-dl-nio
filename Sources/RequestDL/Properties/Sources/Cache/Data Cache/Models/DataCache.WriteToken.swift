@@ -4,6 +4,12 @@
 
 import SwiftAsyncStream
 
+#if canImport(FoundationEssentials)
+import FoundationEssentials
+#else
+import struct Foundation.Date
+#endif
+
 extension DataCache {
 
     /// Marks a key as being written for as long as it lives.
@@ -19,12 +25,21 @@ extension DataCache {
     /// can never stay unreadable for good.
     final class WriteToken: @unchecked Sendable {
 
+        /// How many times the cache was told to drop what it holds when this write began: what a
+        /// removal that came later is compared against (see ``Storage/isSuperseded(_:)``).
+        let startEpoch: Int
+
+        /// The date of the response this write stores, which a removal by date is compared with.
+        let date: Date
+
         private let lock = Lock()
         private let onEnd: @Sendable () -> Void
         private var isEnded = false
 
         /// - Parameter onEnd: Lifts the mark. Called once, the first time the token ends.
-        init(onEnd: @escaping @Sendable () -> Void) {
+        init(startEpoch: Int = 0, date: Date = Date(), onEnd: @escaping @Sendable () -> Void) {
+            self.startEpoch = startEpoch
+            self.date = date
             self.onEnd = onEnd
         }
 

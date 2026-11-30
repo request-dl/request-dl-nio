@@ -488,6 +488,11 @@ struct DiskStorage: Sendable {
     /// `fileProtection`: `swift-crypto` needs no OS-specific support.
     var encryptionKey: DataCache.EncryptionKey?
 
+    /// Whether this storage can write an entry: with no key, or with a usable one.
+    private var isWritable: Bool {
+        encryptionKey?.isUsable ?? true
+    }
+
     /// What starts the name of every entry written under an encryption key, and nothing else
     /// does: a `.` cannot be in the base64url of a URL, and the long form (`sha256.`) is not this.
     /// It is what tells an entry of this kind from one written before names were hidden.
@@ -845,6 +850,22 @@ struct DiskStorage: Sendable {
         }
     }
 
+    /// Removes the directories of `key` that are dated `date` or before, and only those.
+    ///
+    /// For whoever found the entry of that date unusable or out of date, some time ago: the entry
+    /// and what it replaced go, as when a write is finished (see ``finishRecord(at:)``), and
+    /// another write of the key, finished or not, that is newer is not what was found.
+    /// ``remove(_:)`` takes every directory of the key, a newer write that is still going on
+    /// included.
+    func remove(_ key: String, dated date: Date) async {
+        let name = entryName(for: key)
+
+        for directory in await directories(forKey: name) where directory.date <= date {
+            await Self.removeItem(at: directory.url.filePath)
+            index.remove(name, ifLocation: directory.url)
+        }
+    }
+
     /// Marks the write that made the record at `url` as closed, and drops what it replaced.
     ///
     /// Until this runs the record is not a response: another process that opens the directory, or
@@ -994,6 +1015,12 @@ struct DiskStorage: Sendable {
         maximumCapacity: Int64,
         knownUsage: Int64? = nil
     ) async -> (buffer: Internals.AnyBuffer?, usage: Int64?, recordURL: URL?) {
+        // A key that is too short writes nothing (see ``DataCache/EncryptionKey``). Without this the
+        // write would fail only when the first chunk is sealed, after it had already evicted
+        // entries to make room for itself, and, being the first to measure the directory, swept
+        // the ones of the key that is usually in the Keychain.
+        guard isWritable else { return (nil, nil, nil) }
+
         guard let response = try? JSONEncoder().encode(cachedResponse) else { return (nil, nil, nil) }
 
         // `contentLength` comes from a response's `Content-Length`, which a server controls, so
@@ -1114,6 +1141,13 @@ struct DiskStorage: Sendable {
 
             index.removeAll()
             return .zero
+        }
+
+        // Nothing is evicted, and nothing swept, for a key that cannot write: what is on disk
+        // belongs to the key that is not this one, which is the one that comes back when the
+        // Keychain answers again.
+        guard isWritable else {
+            return knownUsage ?? .zero
         }
 
         let measured = await measure()
@@ -1467,7 +1501,7 @@ struct DiskStorage: Sendable {
     }
 
     /// Every directory of `key`, by name alone, whatever its state.
-    private func directories(forKey key: String) async -> [(url: URL, date: Date)] {
+    func directories(forKey key: String) async -> [(url: URL, date: Date)] {
         guard let names = try? await Internals.directoryEntryNames(atPath: directory.filePath.string) else {
             return []
         }

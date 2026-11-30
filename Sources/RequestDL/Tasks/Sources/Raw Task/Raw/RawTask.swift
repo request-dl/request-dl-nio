@@ -3,6 +3,7 @@
 //
 
 import RequestDLInternals
+import SwiftAsyncStream
 import Tracing
 
 #if canImport(FoundationEssentials)
@@ -627,7 +628,7 @@ struct RawTask<Content: Property>: RequestTask {
                 }
 
                 return (task, nil)
-            case .cache(let cache, let revalidation):
+            case .cache(let cache, let revalidation, let conditional):
                 // The revalidation happened before the request that follows it, and no executor
                 // reports it: it is a request the caller did not make.
                 for transaction in revalidation {
@@ -639,6 +640,7 @@ struct RawTask<Content: Property>: RequestTask {
                     client: client,
                     isURLSessionExecutor: isURLSessionExecutor,
                     cache: cache,
+                    conditional: conditional,
                     logger: logger,
                     transferControl: transferControl
                 )
@@ -682,6 +684,7 @@ struct RawTask<Content: Property>: RequestTask {
         client: any RequestExecutingClient,
         isURLSessionExecutor: Bool,
         cache: (@Sendable (Internals.ResponseHead) -> Internals.AsyncStream<Internals.Chunk>?)?,
+        conditional: Internals.CacheControl.Conditional? = nil,
         logger: Internals.TaskLogger?,
         transferControl: Internals.TransferControl?
     ) async throws -> (task: SessionTask, onResponseHead: OnResponseHead?) {
@@ -699,7 +702,23 @@ struct RawTask<Content: Property>: RequestTask {
         let span = startRequestSpan(tracer: tracer, configuration: &configuration)
 
         do {
-            let task = try await client.execute(
+            // What goes out again, as it is, when the stored response turns out not to be the
+            // answer to the `304`.
+            let unconditional = configuration
+
+            // A stored response that is not fresh is asked about with this request: what the
+            // origin answers `304` to is the stored response, which `conditional` gives in its
+            // place.
+            for header in conditional?.headers ?? [] {
+                configuration.headers.add(name: header.name, value: header.value)
+            }
+
+            // The end of a `304` is kept back until what stands in for it is decided: if it has to be
+            // made again, it is the same execution going on, with its deadline and its observer.
+            let observer = conditional == nil ? nil : transferControl?.observer
+            observer?.holdEndOfNotModified()
+
+            var task = try await client.execute(
                 configuration: configuration,
                 decompression: resolved.session.configuration.decompression,
                 cache: cache,
@@ -707,12 +726,148 @@ struct RawTask<Content: Property>: RequestTask {
                 transferControl: transferControl
             )
 
+            if let conditional {
+                let metrics = task.metrics
+                let replays = ReplaySeeds()
+                let network = task.seed
+
+                // One seed for what the caller holds: ending it ends the request, and whatever
+                // stood in for its `304`, for as long as the caller reads. Held by the closure
+                // below alone, a replay ended with the response that was handed out and not
+                // with the bytes taken from it.
+                //
+                // A response that goes away before its `304` was read ends what was held back: as
+                // served when it is let go, as the failure it is when it is cancelled (a resource
+                // timeout included). The read timeout cannot end it: it does not run while the end
+                // of the `304` is held, and before the head nothing is held.
+                let seed = Internals.TaskSeed(
+                    cancel: {
+                        network()
+                        replays.cancel()
+
+                        observer?.resolveNotModified(.failed(Internals.TaskCancelledError()))
+                    },
+                    release: {
+                        replays.drop()
+                        observer?.resolveNotModified(.served)
+                    }
+                )
+
+                task = SessionTask(
+                    seed: seed,
+                    response: task.response.replacingNotModified { head in
+                        do {
+                            // Nothing is served or made again for a response that was cancelled.
+                            try replays.throwIfCancelled(timedOut: observer?.idle)
+
+                            let (response, seed) = try await conditional.notModified(head, metrics)
+                            replays.hold(seed)
+                            observer?.resolveNotModified(.served)
+                            return response
+                        } catch is CachedResponseUnavailableError {
+                            // The `304` is not about anything that can be given (it came from
+                            // where the request was sent on to, or from another entity, or the
+                            // stored response is gone): the request is made again, as the caller
+                            // made it, and goes on where this one was. It goes out with the headers
+                            // the first one had, a `Cookie` included as it was worked out before the
+                            // `304` could change what the jar holds.
+                            do {
+                                try replays.throwIfCancelled(timedOut: observer?.idle)
+
+                                // Whoever reads the response being cancelled is cancelling this.
+                                try _Concurrency.Task.checkCancellation()
+                                observer?.resolveNotModified(.resend)
+
+                                // The wait for a connection is not idle time, as it is not for the
+                                // first request.
+                                let retry = try await Internals.IdleDeadline.$queueing.withValue(observer?.idle) {
+                                    try await client.execute(
+                                        configuration: unconditional,
+                                        decompression: resolved.session.configuration.decompression,
+                                        cache: cache,
+                                        logger: logger,
+                                        transferControl: transferControl
+                                    )
+                                }
+
+                                if let metrics, let retried = retry.metrics {
+                                    metrics.follow(retried)
+                                }
+
+                                replays.hold(retry.seed)
+                                return retry.response
+                            } catch {
+                                // Nothing reports the end of a request that never got to exist.
+                                observer?.didChange(.failed(error))
+                                throw error
+                            }
+                        } catch {
+                            observer?.resolveNotModified(.failed(error))
+                            throw error
+                        }
+                    },
+                    metrics: metrics
+                )
+            }
+
             return (task, { result in endRequestSpan(span, with: result) })
         } catch {
             span.recordError(error)
             span.setStatus(.init(code: .error))
             span.end()
             throw error
+        }
+    }
+
+    /// Holds the seeds of what stood in for a `304`: the stored response, or the request made
+    /// again.
+    private final class ReplaySeeds: @unchecked Sendable {
+
+        private let lock = SwiftAsyncStream.Lock()
+        private var seeds: [Internals.TaskSeed] = []
+        private var wasCancelled = false
+
+        /// A seed that comes after the cancellation is ended at once: nothing is left to read it.
+        func hold(_ seed: Internals.TaskSeed) {
+            let isCancelled = lock.withLock { () -> Bool in
+                guard !wasCancelled else {
+                    return true
+                }
+
+                seeds.append(seed)
+                return false
+            }
+
+            if isCancelled {
+                seed()
+            }
+        }
+
+        /// - Throws: What a response that was cancelled ends with, so that nothing is served or
+        /// made again for it: the read timeout when that is what cancelled it.
+        func throwIfCancelled(timedOut idle: Internals.IdleDeadline?) throws {
+            guard lock.withLock({ wasCancelled }) else {
+                return
+            }
+
+            throw idle?.isExpired == true ? Internals.ReadTimeoutError() : Internals.TaskCancelledError()
+        }
+
+        /// Lets go of what is held, which ends it the way letting go of a response does.
+        func drop() {
+            lock.withLock { seeds = [] }
+        }
+
+        func cancel() {
+            let held = lock.withLock { () -> [Internals.TaskSeed] in
+                wasCancelled = true
+                defer { seeds = [] }
+                return seeds
+            }
+
+            for seed in held {
+                seed()
+            }
         }
     }
 

@@ -569,7 +569,7 @@ struct CachedRequestTests {
         // slow enough to take longer than that between caching the entry and validating it found
         // the entry expired: the revalidation `HEAD` had already used up the server's one
         // response, so the refetch got the server's default one instead.
-        let cacheData = await mockCachedData(makeHeaders(eTag: eTag, maxAgeSeconds: 3_600))
+        let cacheData = await mockCachedData(makeHeaders(eTag: eTag, maxAgeSeconds: 3_600), includeContentLength: false)
         let cacheKey = "https://" + testState.localServer.baseURL + testState.uri
 
         // When
@@ -682,7 +682,7 @@ struct CachedRequestTests {
         let cacheKey = "https://" + testState.localServer.baseURL + testState.uri
 
         await testState.dataCache.setCachedData(
-            await mockCachedData(makeHeaders(eTag: eTag, maxAgeSeconds: 3_600)),
+            await mockCachedData(makeHeaders(eTag: eTag, maxAgeSeconds: 3_600), includeContentLength: false),
             forKey: cacheKey
         )
 
@@ -713,7 +713,7 @@ struct CachedRequestTests {
         let cacheKey = "https://" + testState.localServer.baseURL + testState.uri
 
         await testState.dataCache.setCachedData(
-            await mockCachedData(makeHeaders()),
+            await mockCachedData(makeHeaders(eTag: UUID())),
             forKey: cacheKey
         )
 
@@ -758,7 +758,7 @@ struct CachedRequestTests {
         let cacheKey = "https://" + testState.localServer.baseURL + testState.uri
 
         await testState.dataCache.setCachedData(
-            await mockCachedData(makeHeaders(eTag: eTag, maxAgeSeconds: 3_600)),
+            await mockCachedData(makeHeaders(eTag: eTag, maxAgeSeconds: 3_600), includeContentLength: false),
             forKey: cacheKey
         )
 
@@ -786,7 +786,7 @@ struct CachedRequestTests {
         let cacheKey = "https://" + testState.localServer.baseURL + testState.uri
 
         await testState.dataCache.setCachedData(
-            await mockCachedData(makeHeaders()),
+            await mockCachedData(makeHeaders(eTag: UUID())),
             forKey: cacheKey
         )
 
@@ -893,10 +893,11 @@ struct CachedRequestTests {
         )
 
         // Then
-        // `public` is the 304's; the `max-age` it did not repeat is the entry's own, and stays.
+        // `Cache-Control` is the 304's, as a whole: its `public`, and no `max-age`, which it did not
+        // repeat. Its `Expires` is the lifetime.
         let cacheControl = updatedCachedData?.response.headers.first(name: "Cache-Control") ?? ""
         #expect(cacheControl.contains("public"))
-        #expect(cacheControl.contains("max-age"))
+        #expect(!cacheControl.contains("max-age"))
         #expect(updatedCachedData?.response.headers.first(name: "Expires") != nil)
         #expect(updatedCachedData?.response != cacheData.response)
         #expect(response.head.headers.first(name: "Cache-Control") == cacheControl)
@@ -906,7 +907,7 @@ struct CachedRequestTests {
     func cache_whenReloadAndValidateCachedDataHeadersChange_updatesCachedHeaders() async throws {
         let testState = try await TestState()
         let eTag = UUID()
-        let cacheData = await mockCachedData(makeHeaders(eTag: eTag))
+        let cacheData = await mockCachedData(makeHeaders(eTag: eTag), includeContentLength: false)
         let cacheKey = "https://" + testState.localServer.baseURL + testState.uri
 
         // When
@@ -1230,6 +1231,71 @@ struct CachedRequestTests {
 
         // Then
         #expect(cachedData == nil)
+    }
+
+    // MARK: - `no-cache` and `no-store` responses
+
+    /// RFC 9111 §5.2.2.4: `no-cache` may be stored, and is confirmed with the origin before every
+    /// use. Only `no-store` forbids writing it down.
+    @Test(arguments: ["no-cache", "no-cache, private", "no-cache=\"Set-Cookie\""])
+    func cache_whenTheResponseSaysNoCacheAndHasAValidator_isStoredForRevalidation(_ directive: String) async throws {
+        let testState = try await TestState()
+        defer { _ = testState }
+
+        // Given
+        let cacheKey = "https://" + testState.localServer.baseURL + testState.uri
+
+        // When
+        _ = try await performCacheRequest(
+            testState: testState,
+            headers: [("Cache-Control", directive), ("ETag", "\"v1\"")],
+            cacheStrategy: .returnCachedDataElseLoad
+        )
+
+        await testState.dataCache.waitUntilIdle()
+
+        // Then
+        let cachedData = await testState.dataCache.getCachedData(forKey: cacheKey, policy: .all)
+        #expect(cachedData?.response.headers.first(name: "ETag") == "\"v1\"")
+    }
+
+    @Test(arguments: ["no-store", "no-store, no-cache", "no-cache, no-store"])
+    func cache_whenTheResponseSaysNoStore_isNotStoredWhateverItsValidators(_ directive: String) async throws {
+        let testState = try await TestState()
+        defer { _ = testState }
+
+        // Given: the same request with a response that may be stored, to show that the key is the
+        // one an entry is written under.
+        let control = try await TestState()
+        defer { _ = control }
+
+        _ = try await performCacheRequest(
+            testState: control,
+            headers: [("Cache-Control", "max-age=60"), ("ETag", "\"v1\"")],
+            cacheStrategy: .returnCachedDataElseLoad
+        )
+
+        await control.dataCache.waitUntilIdle()
+
+        let controlEntry = await control.dataCache.getCachedData(
+            forKey: "https://" + control.localServer.baseURL + control.uri,
+            policy: .all
+        )
+
+        #expect(controlEntry != nil)
+
+        // When
+        _ = try await performCacheRequest(
+            testState: testState,
+            headers: [("Cache-Control", directive), ("ETag", "\"v1\"")],
+            cacheStrategy: .returnCachedDataElseLoad
+        )
+
+        await testState.dataCache.waitUntilIdle()
+
+        // Then
+        let cacheKey = "https://" + testState.localServer.baseURL + testState.uri
+        #expect(await testState.dataCache.getCachedData(forKey: cacheKey, policy: .all) == nil)
     }
 
     // MARK: - A response to a request with credentials
@@ -1767,7 +1833,7 @@ extension CachedRequestTests {
 
         return await CachedData(
             response: ResponseHead(
-                url: URL(string: "https://localhost:8888"),
+                url: nil,
                 status: .init(code: 200, reason: "Ok"),
                 version: .init(minor: 1, major: 2),
                 headers: HTTPHeaders(responseHeaders),
@@ -1853,7 +1919,7 @@ extension CachedRequestTests {
         let monitor = RecordingMonitor()
 
         await testState.dataCache.setCachedData(
-            await mockCachedData(makeHeaders(eTag: eTag, maxAgeSeconds: 3_600)),
+            await mockCachedData(makeHeaders(eTag: eTag, maxAgeSeconds: 3_600), includeContentLength: false),
             forKey: cacheKey
         )
 
@@ -1882,7 +1948,7 @@ extension CachedRequestTests {
         let monitor = RecordingMonitor()
 
         await testState.dataCache.setCachedData(
-            await mockCachedData(makeHeaders()),
+            await mockCachedData(makeHeaders(eTag: UUID())),
             forKey: cacheKey
         )
 

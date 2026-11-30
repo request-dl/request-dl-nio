@@ -12,6 +12,7 @@ import struct Foundation.Data
 import struct Foundation.Date
 import struct Foundation.URL
 import struct Foundation.URLComponents
+import struct Foundation.UUID
 #endif
 
 extension Internals {
@@ -23,10 +24,38 @@ extension Internals {
             /// Nothing served from the cache: the request has to go out. `revalidation` is what was
             /// measured on the way, when the cache was consulted by a conditional request that did
             /// not settle the matter, and comes before whatever the request itself measures.
+            ///
+            /// `conditional` is set when the entry that was found is stale but has a validator: the
+            /// request goes out asking whether it is still the answer, and a `304` is answered with
+            /// the entry.
             case cache(
                 (@Sendable (Internals.ResponseHead) -> Internals.AsyncStream<Internals.Chunk>?)?,
-                revalidation: [Internals.TransactionMetrics]
+                revalidation: [Internals.TransactionMetrics],
+                conditional: Conditional? = nil
             )
+        }
+
+        /// A stored response that the request itself asks the origin about (RFC 9111 §4.3.1):
+        /// `headers` are added to it, and a `304` that answers it is given the stored response.
+        struct Conditional: Sendable {
+
+            /// `If-None-Match` and `If-Modified-Since`, from the stored response.
+            let headers: [(name: String, value: String)]
+
+            /// The stored response, with the headers of the `304` that confirmed it, for the head
+            /// of `notModified` to stand in for. `metrics` is where the request recorded its
+            /// transaction, and the cache's own is added to it.
+            ///
+            /// The seed that comes with the response is what ends it, and has to live as long as
+            /// the response does.
+            ///
+            /// - Throws: ``CachedResponseUnavailableError`` when the stored response cannot be
+            /// given for this `304`: it came from the target of a redirect, or names another
+            /// entity, or the stored response cannot be read. The caller makes the request again
+            /// without conditions.
+            let notModified:
+                @Sendable (Internals.ResponseHead, Internals.RequestMetricsCollector?) async throws
+                    -> (response: Internals.AsyncResponse, seed: Internals.TaskSeed)
         }
 
         // MARK: - Internal properties
@@ -63,7 +92,14 @@ extension Internals {
                 ]
             )
 
-            if effectiveCacheStrategy != .ignoreCachedData {
+            var conditional: Conditional?
+
+            // A request that has conditions or a range of its own is asking about the origin's
+            // response, and what it is told is what the origin says of those: a stored response is
+            // not given for it (RFC 9111 §4.3.2), unless it asked for nothing else.
+            let bypassesStored = hasOwnConditions && effectiveCacheStrategy != .useCachedDataOnly
+
+            if effectiveCacheStrategy != .ignoreCachedData, !bypassesStored {
                 if let cachedData = await storedCachedData() {
                     let cachedSessionTask = await checkIfCachedDataStillValid(
                         client: client,
@@ -76,6 +112,8 @@ extension Internals {
                         logger?.log(level: .debug, "Cache hit - returning cached session task")
                         return .task(cachedSessionTask)
                     }
+
+                    conditional = await makeConditional(for: cachedData)
                 } else if case .useCachedDataOnly = effectiveCacheStrategy {
                     logger?.log(
                         level: .warning,
@@ -83,6 +121,8 @@ extension Internals {
                     )
                     return .task(emptyCachedDataTask())
                 }
+            } else if bypassesStored {
+                logger?.log(level: .info, "Cache not read - the request has conditions or a range of its own")
             } else {
                 logger?.log(level: .info, "Cache ignored by strategy: ignoreCachedData")
             }
@@ -92,7 +132,8 @@ extension Internals {
                     dataCache: dataCache,
                     requestConfiguration: requestConfiguration
                 ),
-                revalidation: revalidation.transactions()
+                revalidation: revalidation.transactions(),
+                conditional: conditional
             )
         }
 
@@ -127,6 +168,25 @@ extension Internals {
                 ),
                 matchesVary(of: cachedData.cachedResponse)
             else {
+                return nil
+            }
+
+            // What a redirect led to is not what this URL answers (see `cacheIfNeeded`), and the
+            // releases before this one stored it under the URL that was requested: `.urlSession`
+            // kept the final URL as the response's, so `/latest` went on answering with `/v1` for
+            // as long as the entry was fresh. Not served, and not kept either, since nothing
+            // will ever find it right.
+            if Self.isRedirected(cachedData.cachedResponse.response, from: requestConfiguration.url) {
+                logger?.log(
+                    level: .info,
+                    "Cache entry ignored - it answered a redirect, not the URL that was requested"
+                )
+
+                await dataCache.remove(
+                    forKey: requestConfiguration.url,
+                    ifDated: cachedData.cachedResponse.date
+                )
+
                 return nil
             }
 
@@ -233,8 +293,11 @@ extension Internals {
         }
 
         /// Where a stored response keeps the digest of the ``CacheIdentity`` it was stored for.
-        /// Not a header name, so it never collides with a `Vary` field.
-        private static let identityField = "x-request-dl-identity"
+        ///
+        /// Not a header name, so it never collides with a `Vary` field: the `:` is not a character
+        /// a field name can have. A name that was one made a response that varies on it a
+        /// permanent miss, since the record held the digest where it kept the request's value.
+        static let identityField = ":request-dl-identity"
 
         /// The digest of the identity this request declares, or `nil` when it declares none.
         ///
@@ -244,11 +307,13 @@ extension Internals {
         /// the same bytes as a credential are not the same value, and so that the identity is not
         /// written to the record as it is.
         ///
-        /// When the cache has an `encryptionKey` the digest is an HMAC under a key derived from
-        /// it (`hmac-sha256:`), which nobody can compute, or test a guess against, without that
-        /// key. Without one it is the plain SHA-256 (`sha256:`), which is not a secret: an
+        /// When the cache has an `encryptionKey` the record is sealed, and the digest in it is an
+        /// HMAC under a key derived from the key (`hmac-sha256:`) as well: a second layer, not the
+        /// protection. Without one it is the plain SHA-256 (`sha256:`), which is not a secret: an
         /// identity with little entropy (a numeric user ID, an email address) can be recovered
-        /// from a record someone can read. A record written with the other kind of digest, or
+        /// from a record someone can read, and that record has the response in plain text too.
+        ///
+        /// A record written with the other kind of digest, or
         /// under another key, does not match: it is a miss, and is replaced by the response.
         private var requestIdentityDigest: String? {
             guard let identity = requestConfiguration.cacheIdentity?.trimming(where: \.isWhitespace),
@@ -291,9 +356,9 @@ extension Internals {
         }
 
         /// Where a stored response keeps the digest of each cookie it was fetched with, comma
-        /// separated, next to the digest of the whole header. Not a header name, so it never
-        /// collides with a `Vary` field.
-        private static let cookiePairsField = "x-request-dl-cookie-pairs"
+        /// separated, next to the digest of the whole header. Not a header name (see
+        /// ``identityField``), so it never collides with a `Vary` field.
+        static let cookiePairsField = ":request-dl-cookie-pairs"
 
         /// Whether this request sends every cookie the stored response was fetched with, and
         /// maybe more.
@@ -694,6 +759,198 @@ extension Internals {
             return piece
         }
 
+        /// Asks the origin about a stored response that is not fresh, with the request that is going
+        /// out anyway (RFC 9111 §4.3.1), instead of downloading the body again to find out that it
+        /// did not change.
+        ///
+        /// Only for `returnCachedDataElseLoad`, the strategy that loads a stale response: the
+        /// others either confirm it first (`reloadAndValidateCachedData`) or never load. Not for a
+        /// request that has conditions or a range of its own, where what comes back is about those,
+        /// and not for an entry that cannot be read, which the request replaces.
+        private func makeConditional(for cachedData: CachedData) async -> Conditional? {
+            guard
+                effectiveCacheStrategy == .returnCachedDataElseLoad,
+                requestConfiguration.isCacheEnabled,
+                isBodyConsistent(cachedData),
+                !hasOwnConditions
+            else {
+                return nil
+            }
+
+            let response = cachedData.response.headers
+            var headers: [(name: String, value: String)] = []
+
+            // A weak entity tag is as good as a strong one for `If-None-Match` (RFC 9110 §13.1.2),
+            // and every `ETag` the response carried is sent, as the `HEAD` of a revalidation does.
+            if let entityTags = response["ETag"], !entityTags.isEmpty {
+                headers.append(("If-None-Match", entityTags.joined(separator: ", ")))
+            }
+
+            // With an entity tag, `If-Modified-Since` is ignored by the server (RFC 9110 §13.1.3),
+            // but is still sent: an origin behind a cache that only knows dates would otherwise
+            // get nothing to ask with.
+            if let lastModified = response["Last-Modified"]?.first {
+                headers.append(("If-Modified-Since", lastModified))
+            }
+
+            guard !headers.isEmpty else {
+                return nil
+            }
+
+            // The first piece is read now, before the request goes out: an entry that fails to
+            // open is not worth asking about.
+            var body = cachedData.buffer
+
+            guard await Self.readPiece(of: &body) != nil else {
+                return nil
+            }
+
+            let control = self
+
+            return Conditional(headers: headers) { head, metrics in
+                try await control.serveNotModified(head, confirming: cachedData, metrics: metrics)
+            }
+        }
+
+        /// Whether the request carries a condition or a range of its own.
+        private var hasOwnConditions: Bool {
+            Self.conditionalFields.contains { !(requestConfiguration.headers[$0] ?? []).isEmpty }
+        }
+
+        /// The request headers that make a request conditional or partial, and the request is not
+        /// asked about the stored response when it has one of them.
+        private static let conditionalFields = [
+            "If-None-Match", "If-Modified-Since", "If-Match", "If-Unmodified-Since", "If-Range", "Range",
+        ]
+
+        /// Whether a `304` is about the stored response: when it carries an `ETag` and the stored
+        /// response has one, they have to be the same entity (RFC 9111 §4.3.4, compared weakly as
+        /// `If-None-Match` is, RFC 9110 §8.8.3.2). A `304` that names another one confirms nothing
+        /// that is stored, and must not relabel the stored body with it.
+        private static func confirms(_ headers: RequestDL.HTTPHeaders, _ stored: CachedResponse) -> Bool {
+            // One entity tag to a header, whatever it holds: a comma can be part of the tag.
+            func opaque(_ values: [String]) -> Set<String> {
+                Set(
+                    values
+                        .map { $0.trimming(where: \.isWhitespace) }
+                        .map { $0.hasPrefix("W/") ? String($0.dropFirst(2)) : $0 }
+                )
+            }
+
+            let sent = opaque(headers["ETag"] ?? [])
+            let kept = opaque(stored.response.headerValues(named: "ETag"))
+
+            return sent.isEmpty || kept.isEmpty || !sent.isDisjoint(with: kept)
+        }
+
+        /// The response to give for a `304` that answered ``makeConditional(for:)``'s request.
+        ///
+        /// The stored response is renewed with the headers of the `304` (RFC 9111 §4.3.4) as a
+        /// revalidation does, and what is given is the renewed entry: with its body, and the
+        /// status and headers it has now.
+        private func serveNotModified(
+            _ head: Internals.ResponseHead,
+            confirming cachedData: CachedData,
+            metrics: Internals.RequestMetricsCollector?
+        ) async throws -> (response: Internals.AsyncResponse, seed: Internals.TaskSeed) {
+            let startedAt = Date()
+
+            // A `304` from somewhere the request was sent on to is not about the stored response.
+            // The URL answers with a redirect now, and what is stored under it is not one: it is
+            // removed, or every request would send its validators on to the target and be made
+            // again.
+            guard !Self.isRedirected(head, from: requestConfiguration.url) else {
+                await dataCache.remove(forKey: requestConfiguration.url, ifDated: cachedData.cachedResponse.date)
+                throw CachedResponseUnavailableError()
+            }
+
+            // A hop of the redirects that led here was sent cookies the request did not carry, so the
+            // `304` is about other credentials than the ones the shared entry was stored for, and is
+            // not what extends its life or what is served. The entry is not outdated for that, and is
+            // left as it is, as it is by the revalidation `HEAD` and by what is stored.
+            guard !(requestConfiguration.cookies?.hasSentCookiesTheRequestDidNot ?? false) else {
+                logger?.log(level: .info, "Cache not served - a redirect carried cookies the request did not")
+                throw CachedResponseUnavailableError()
+            }
+
+            let headers = RequestDL.HTTPHeaders(head.headers.map { ($0.name, $0.value) })
+
+            // The origin says the current entity is another one, so what is stored is outdated as
+            // well, and is removed for the same reason.
+            guard Self.confirms(headers, cachedData.cachedResponse) else {
+                await dataCache.remove(forKey: requestConfiguration.url, ifDated: cachedData.cachedResponse.date)
+                throw CachedResponseUnavailableError()
+            }
+
+            // What the origin confirmed is used for this request and not kept.
+            let forbidsStoring = directives(headers["Cache-Control"] ?? []).contains { $0.lowercased() == "no-store" }
+
+            var served = cachedData
+
+            if forbidsStoring {
+                logger?.log(level: .info, "Cache not renewed - the 304 says no-store")
+                await dataCache.remove(forKey: requestConfiguration.url, ifDated: cachedData.cachedResponse.date)
+            } else if let updated = await renew(cachedData, with: headers) {
+                served = updated
+            }
+
+            let collector = Internals.RequestMetricsCollector()
+
+            guard
+                let session = await makeCachedSession(
+                    served,
+                    startedAt: startedAt,
+                    revalidation: collector,
+                    validated: true
+                )
+            else {
+                throw CachedResponseUnavailableError()
+            }
+
+            for transaction in session.metrics?.transactions() ?? [] {
+                metrics?.append(transaction)
+            }
+
+            return (session.response, session.seed)
+        }
+
+        /// The stored response of `cachedData`, rewritten with the headers of the `304` that
+        /// confirmed it, and read back.
+        ///
+        /// What is stored afterwards has to be this entry. The conditional request is a round
+        /// trip, and the key can be written meanwhile by a request that did not match it (another
+        /// account, a different `Vary`): that record is not what was confirmed, and is handed to no
+        /// one on the strength of this response. Another revalidation of the same entry may have
+        /// got there first, and what it left is just as good. The entry is checked against this
+        /// request again for the same reason, since nothing above did.
+        ///
+        /// Written back whether or not a header changed. What revalidating confirms is that the
+        /// stored response is current as of now (RFC 9111 §4.3.4), and that is carried by
+        /// `CachedResponse.date`, which a server repeating the same `Cache-Control` leaves looking
+        /// just as old as it was.
+        private func renew(_ cachedData: CachedData, with headers: RequestDL.HTTPHeaders) async -> CachedData? {
+            let modifiedHeaders = updateCacheHeaders(
+                RequestDL.HTTPHeaders(cachedData.cachedResponse.response.headers.map { ($0.name, $0.value) }),
+                with: headers
+            )
+
+            let cachedResponse = updateCachedResponse(cachedData.cachedResponse, with: modifiedHeaders)
+
+            guard
+                let updated = await dataCache.renewCached(
+                    key: requestConfiguration.url,
+                    cachedResponse: cachedResponse,
+                    expecting: cachedData.cachedResponse,
+                    policy: requestConfiguration.cachePolicy
+                ),
+                matchesVary(of: updated.cachedResponse)
+            else {
+                return nil
+            }
+
+            return updated
+        }
+
         private func validateCachedData(
             client: any RequestExecutingClient,
             dataCache: DataCache,
@@ -717,41 +974,7 @@ extension Internals {
                 return nil
             }
 
-            let modifiedHeaders = updateCacheHeaders(
-                RequestDL.HTTPHeaders(cachedData.cachedResponse.response.headers.map { ($0.name, $0.value) }),
-                with: headers
-            )
-
-            // Written back whether or not a header changed. What revalidating confirms is that
-            // the stored response is current as of now (RFC 9111 §4.3.4), and that is carried by
-            // `CachedResponse.date`, which a server repeating the same `Cache-Control` leaves
-            // looking just as old as it was: skipping the write kept the entry stale, removed it
-            // on the next look and sent the request to the network after all, a conditional
-            // request and a full download per use.
-            let cachedResponse = updateCachedResponse(
-                cachedData.cachedResponse,
-                with: modifiedHeaders
-            )
-
-            // What is stored afterwards has to be this entry. The conditional request is a round
-            // trip, and the key can be written meanwhile by a request that did not match it
-            // (another account, a different `Vary`): that record is not what was confirmed, and
-            // is handed to no one on the strength of this response. Another revalidation of the
-            // same entry may have got there first, and what it left is just as good. The entry
-            // is checked against this request again for the same reason, since nothing above did.
-            guard
-                let updated = await dataCache.renewCached(
-                    key: requestConfiguration.url,
-                    cachedResponse: cachedResponse,
-                    expecting: cachedData.cachedResponse,
-                    policy: requestConfiguration.cachePolicy
-                ),
-                matchesVary(of: updated.cachedResponse)
-            else {
-                return nil
-            }
-
-            return updated
+            return await renew(cachedData, with: headers)
         }
 
         private func getUpdatedHeadersForCache(
@@ -759,6 +982,14 @@ extension Internals {
             cached cachedData: CachedData,
             revalidation: Internals.RequestMetricsCollector
         ) async -> RequestDL.HTTPHeaders? {
+            // Nothing to confirm it with: the answer to a `HEAD` can only be "a response", and one
+            // that has neither validator is never accepted below. The request that follows is the
+            // same either way, so this one is not sent.
+            guard hasValidator(cachedData.response.headers) else {
+                logger?.log(level: .info, "Cache not validated - the entry has no ETag or Last-Modified to send")
+                return nil
+            }
+
             var requestConfiguration = requestConfiguration
             requestConfiguration.method = "HEAD"
 
@@ -809,7 +1040,14 @@ extension Internals {
                 // comparison identical, so `validateCachedData` would never refresh
                 // `CachedResponse.date` and revalidation could never extend an already-stale
                 // entry's life.
-                return RequestDL.HTTPHeaders(head.headers.map { ($0.name, $0.value) })
+                let headers = RequestDL.HTTPHeaders(head.headers.map { ($0.name, $0.value) })
+
+                guard Self.confirms(headers, cachedData.cachedResponse) else {
+                    logger?.log(level: .info, "Cache invalidated (the 304 names another ETag), will fetch fresh data")
+                    return nil
+                }
+
+                return headers
             }
 
             // Both sides defaulted before comparing. `response.headers[name]` is optional and the
@@ -842,6 +1080,19 @@ extension Internals {
                 }
             }
 
+            // A `HEAD` that matches the validators and reports another size than the stored one is
+            // not the same representation (RFC 9111 §4.3.5): the stored body is not served.
+            let storedLength = cachedData.response.headers["Content-Length"] ?? []
+            let freshLength = head.headerValues(named: "Content-Length")
+
+            if !storedLength.isEmpty, !freshLength.isEmpty, storedLength != freshLength {
+                logger?.log(
+                    level: .info,
+                    "Cache invalidated (the HEAD reports another Content-Length), will fetch fresh data"
+                )
+                return nil
+            }
+
             guard hasValidatorEvidence else {
                 logger?.log(
                     level: .info,
@@ -851,6 +1102,12 @@ extension Internals {
             }
 
             return RequestDL.HTTPHeaders(head.headers.map { ($0.name, $0.value) })
+        }
+
+        /// Whether a response has an `ETag` or a `Last-Modified`, which is what a request that
+        /// confirms it is made of.
+        private func hasValidator(_ headers: RequestDL.HTTPHeaders) -> Bool {
+            !(headers["ETag"] ?? []).isEmpty || !(headers["Last-Modified"] ?? []).isEmpty
         }
 
         /// Sets a conditional request header from the values the cached response carries.
@@ -870,20 +1127,43 @@ extension Internals {
             }
         }
 
-        /// Folds the freshness directives the server just sent into the cached response.
+        /// Updates the stored response with the headers of the `304` that confirmed it (RFC 9111
+        /// §3.2, §4.3.4): each header the `304` carries replaces every instance of it in the stored
+        /// response, except the ones that describe the body or the connection (see
+        /// ``CachedResponse/headersNotUpdatedByRevalidation``), which a `304` does not speak for.
         ///
-        /// - Important: The new value has to win. Must not pass the new headers through the
-        /// `cachedHeaders` parameter of a helper that prefers whatever was already there: that
-        /// could only ever add a directive that was missing and never refresh one that existed,
-        /// and picking up a fresher `max-age` is the entire point of revalidating.
+        /// - Important: The new value has to win, as a whole. `Cache-Control` is replaced, not
+        /// merged directive by directive: what the server stopped saying it no longer says, and a
+        /// `max-age` that stays outranks the `Expires` the `304` sends (RFC 9111 §5.3), so the
+        /// server could never shorten a lifetime but by repeating it. `ETag`, `Last-Modified` and
+        /// `Date` are replaced too, so the next conditional request carries the validator the
+        /// server has now.
         private func updateCacheHeaders(
             _ cachedHeaders: RequestDL.HTTPHeaders,
             with newHeaders: RequestDL.HTTPHeaders
         ) -> RequestDL.HTTPHeaders {
             var merged = cachedHeaders
 
-            mergeCacheControl(&merged, with: newHeaders)
-            replaceHeader(&merged, with: newHeaders, for: "Expires")
+            var names: [String] = []
+
+            for header in newHeaders where !names.contains(where: { $0.lowercased() == header.name.lowercased() }) {
+                names.append(header.name)
+            }
+
+            // What the `304` says is for the connection it came on (RFC 9110 §7.6.1) is not the
+            // response's.
+            let nominated = Set(
+                (newHeaders["Connection"] ?? [])
+                    .flatMap { $0.split(separator: ",") }
+                    .map { $0.trimming(where: \.isWhitespace).lowercased() }
+            )
+
+            for name in names
+            where !CachedResponse.headersNotUpdatedByRevalidation.contains(name.lowercased())
+                && !nominated.contains(name.lowercased())
+            {
+                replaceHeader(&merged, with: newHeaders, for: name)
+            }
 
             // `Age` is how old the response already was when it was received, counted from there
             // on. What was just confirmed is as old as this response says, which is no age at all
@@ -897,73 +1177,6 @@ extension Internals {
 
             return merged
         }
-
-        /// What the new `Cache-Control` says wins, directive by directive. A directive it does not
-        /// mention keeps what the stored response said, except the ones that demand revalidation.
-        ///
-        /// A `304` rarely repeats everything: one that sends only `public` says nothing about
-        /// freshness, and replacing the header with it took the `max-age` away, which left the entry
-        /// with no lifetime at all. So what the stored response said about freshness (`max-age`,
-        /// `immutable`, `stale-while-revalidate`...) stays when the `304` does not repeat it.
-        ///
-        /// What it said about revalidation does not (`no-cache`, `no-store`, `must-revalidate`,
-        /// `proxy-revalidate`): a `Cache-Control` that is on the `304` replaces the field the
-        /// stored response had (RFC 9111 §4.3.4), so a requirement the server stopped sending is
-        /// one it no longer makes. Kept, it made the entry stale for good: `isFresh` is `false`
-        /// for a `no-cache`, so every later request went to the network and `.useCachedDataOnly`
-        /// refused the entry, until a `200` replaced it.
-        private func mergeCacheControl(
-            _ headers: inout RequestDL.HTTPHeaders,
-            with newHeaders: RequestDL.HTTPHeaders
-        ) {
-            guard let new = newHeaders["Cache-Control"], !new.isEmpty else {
-                return
-            }
-
-            func name(of directive: String) -> String {
-                directive.split(separator: "=", maxSplits: 1).first
-                    .map { $0.trimming(where: \.isWhitespace).lowercased() } ?? ""
-            }
-
-            // The same directives, as they were written: nothing to update.
-            if headers["Cache-Control"] ?? [] == new {
-                return
-            }
-
-            let fresh = Array(directives(new)).filter { !$0.isEmpty }
-            var freshNames = Set(fresh.map(name(of:)))
-
-            // `public` and `private` say opposite things: the one that is new replaces the other.
-            if freshNames.contains("public") {
-                freshNames.insert("private")
-            } else if freshNames.contains("private") {
-                freshNames.insert("public")
-            }
-
-            let kept = directives(headers["Cache-Control"] ?? [])
-                .filter {
-                    !$0.isEmpty
-                        && !freshNames.contains(name(of: $0))
-                        && !Self.revalidationDirectives.contains(name(of: $0))
-                }
-
-            let merged = (fresh + kept).joined(separator: ", ")
-
-            // A `304` that repeats the stored directives in another order or spacing changes nothing.
-            if Set(directives(headers["Cache-Control"] ?? []).map { $0.lowercased() })
-                == Set((fresh + kept).map { $0.lowercased() })
-            {
-                return
-            }
-
-            headers.remove(name: "Cache-Control")
-            headers.add(name: "Cache-Control", value: merged)
-        }
-
-        /// The directives that make a stored response need the origin before it is served.
-        private static let revalidationDirectives: Set<String> = [
-            "no-cache", "no-store", "must-revalidate", "proxy-revalidate",
-        ]
 
         private func replaceHeader(
             _ headers: inout RequestDL.HTTPHeaders,
@@ -998,7 +1211,8 @@ extension Internals {
                     isKeepAlive: cachedResponse.response.isKeepAlive
                 ),
                 policy: cachedResponse.policy,
-                varyRequestHeaders: cachedResponse.varyRequestHeaders
+                varyRequestHeaders: cachedResponse.varyRequestHeaders,
+                entryID: cachedResponse.entryID
             )
         }
 
@@ -1082,7 +1296,7 @@ extension Internals {
                     Self.isCacheableByDefault(statusCode: head.status.code),
                     // An error is only kept when it says for how long: see `isHeuristicallyFresh`.
                     head.status.code < 400 || declaresFreshnessLifetime(headHeaders),
-                    !containsNoCache(headers: headHeaders["Cache-Control"] ?? []),
+                    allowsStoring(headHeaders),
                     !requestForbidsStoring,
                     // `Vary: *` is a response that no later request can be said to match.
                     !isAny(vary)
@@ -1209,7 +1423,8 @@ extension Internals {
                             cachedResponse: .init(
                                 response: head,
                                 policy: requestConfiguration.cachePolicy,
-                                varyRequestHeaders: varyRequestHeaders
+                                varyRequestHeaders: varyRequestHeaders,
+                                entryID: UUID()
                             ),
                             contentLength: Int64(contentLength)
                         )
@@ -1494,7 +1709,39 @@ extension Internals {
 
         // MARK: - Private methods, header parsing
 
-        /// Whether the response forbids being served from, or written to, the cache.
+        /// Whether `Cache-Control` and the validators let the response be written down.
+        ///
+        /// Only `no-store` forbids it (RFC 9111 §3, §5.2.2.5). `no-cache` allows storing and
+        /// asks for the origin's confirmation before every use (§5.2.2.4): a response that says
+        /// `no-cache` and has an `ETag` or a `Last-Modified` is what a request that confirms it can
+        /// use (``CacheStrategy/reloadAndValidateCachedData``, or the conditional request of
+        /// ``CacheStrategy/returnCachedDataElseLoad``), and URLSession and OkHttp keep it. It is
+        /// not given by ``CacheStrategy/useCachedDataOnly``, which cannot confirm it. One with
+        /// nothing to confirm it with can never be used, so it is not stored.
+        private func allowsStoring(_ headers: RequestDL.HTTPHeaders) -> Bool {
+            var hasNoCache = false
+
+            for directive in directives(headers["Cache-Control"] ?? []) {
+                let directive = directive.lowercased()
+
+                if directive == "no-store" {
+                    return false
+                }
+
+                if directive == "no-cache" || directive.hasPrefix("no-cache=") {
+                    hasNoCache = true
+                }
+            }
+
+            guard hasNoCache else {
+                return true
+            }
+
+            return hasValidator(headers)
+        }
+
+        /// Whether the response asks not to be served without the origin's confirmation, or not to
+        /// be written down: `no-cache` and `no-store`. What may be stored is ``allowsStoring(_:)``.
         ///
         /// - Note: `no-store` is honoured as of 4.0. It was ignored, and it is the stronger of
         /// the two: `no-cache` allows storing as long as the entry is revalidated before reuse,

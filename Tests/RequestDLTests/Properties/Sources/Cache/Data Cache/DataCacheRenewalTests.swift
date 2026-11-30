@@ -59,6 +59,45 @@ struct DataCacheRenewalTests {
         cached?.cachedResponse.response.headers.first { $0.name == "ETag" }?.value
     }
 
+    // MARK: - A renewal while the key is being written
+
+    /// A write that is starting will replace the entry. A renewal that moves the entry's body to a
+    /// directory dated by the 304 meanwhile leaves two whole generations of the key, and a scan
+    /// after a restart takes the newest: the old body, renewed.
+    @Test(arguments: [DataCache.Policy.Set.memory, .disk, .all])
+    func renewingAnEntry_whileItsKeyIsBeingWritten_leavesItAlone(_ policy: DataCache.Policy.Set) async throws {
+        // Given
+        let cache = DataCache(memoryCapacity: 8_000_000, diskCapacity: 8_000_000, suiteName: UUID().uuidString)
+        let key = "https://example.com/" + UUID().uuidString
+
+        let original = response("\"v1\"", date: Date().addingTimeInterval(-10), policy: policy)
+        await store(original, key: key, in: cache)
+
+        // A write of the key that has begun and not finished.
+        let token = cache.storage.beginWrite(key: cache.base64EncodedKey(key))
+
+        // When
+        await cache.updateCached(
+            key: key,
+            cachedResponse: response("\"v1\"", date: Date(), policy: policy),
+            expecting: original
+        )
+
+        token.end()
+
+        // Then: nothing was renewed, and there is one generation of the key on disk.
+        let stored = try #require(await cache.getCachedData(forKey: key, policy: policy))
+        #expect(stored.cachedResponse.date == original.date)
+
+        if policy.contains(.disk) {
+            let directories = await cache.storage.diskStorage.directories(
+                forKey: cache.storage.diskStorage.entryName(for: cache.base64EncodedKey(key))
+            )
+
+            #expect(directories.count == 1)
+        }
+    }
+
     // MARK: - A renewal under a reader
 
     @Test
@@ -135,6 +174,111 @@ struct DataCacheRenewalTests {
 
         // Then
         #expect(await cache.getCachedData(forKey: key, policy: .all) == nil)
+    }
+
+    // MARK: - Removing the entry that was found
+
+    /// Two writes of a key are on disk, the newer one finished first. What was found is the newer
+    /// one, which is what is removed, with what it replaced: the older one does not come back.
+    /// Asked about the older one, which is not what the key holds, nothing is removed.
+    @Test
+    func removingAnEntryAsItWasRead_removesWhatItReplacedAndNotWhatIsNewer() async throws {
+        // Given
+        let cache = DataCache(memoryCapacity: 0, diskCapacity: 8_000_000, suiteName: UUID().uuidString)
+        let key = "https://example.com/" + UUID().uuidString
+
+        let older = response("\"v1\"", date: Date().addingTimeInterval(-20), policy: .disk)
+        let newer = response("\"v2\"", date: Date().addingTimeInterval(-10), policy: .disk)
+
+        await store(newer, key: key, in: cache)
+        await store(older, key: key, in: cache)
+
+        let disk = cache.storage.diskStorage
+        let name = disk.entryName(for: cache.base64EncodedKey(key))
+        #expect(await disk.directories(forKey: name).count == 2)
+
+        // When: it is asked about the older one, which is not what the key holds.
+        await cache.remove(forKey: key, ifDated: older.date)
+
+        // Then
+        #expect(etag(of: await cache.getCachedData(forKey: key, policy: .disk)) == "\"v2\"")
+
+        // When: it is asked about the one it holds.
+        await cache.remove(forKey: key, ifDated: newer.date)
+
+        // Then: both went.
+        #expect(await cache.getCachedData(forKey: key, policy: .disk) == nil)
+        #expect(await disk.directories(forKey: name).isEmpty)
+    }
+
+    /// The entry that was found is in memory, and is newer than the one disk kept: it was written
+    /// for memory alone, or it was too big for disk. Removed by its date, the older one on disk goes
+    /// with it, or it is the one served next.
+    @Test
+    func removingAnEntryAsItWasRead_removesTheOlderOneOnDiskWhenTheEntryWasOnlyInMemory() async throws {
+        // Given
+        let cache = DataCache(memoryCapacity: 8_000_000, diskCapacity: 8_000_000, suiteName: UUID().uuidString)
+        let key = "https://example.com/" + UUID().uuidString
+
+        let older = response("\"v1\"", date: Date().addingTimeInterval(-20), policy: .disk)
+        let newer = response("\"v2\"", date: Date().addingTimeInterval(-10), policy: .memory)
+
+        await store(older, key: key, in: cache)
+        await store(newer, key: key, in: cache)
+
+        #expect(etag(of: await cache.getCachedData(forKey: key, policy: .all)) == "\"v2\"")
+
+        // When
+        await cache.remove(forKey: key, ifDated: newer.date)
+
+        // Then
+        #expect(await cache.getCachedData(forKey: key, policy: .all) == nil)
+    }
+
+    /// The disk is told the date of what was found, and removes what was written at that date or
+    /// before: a store of the key that lands as the removal runs is the entry, and is not lost.
+    @Test(arguments: 0..<20)
+    func removingAnEntryAsItWasRead_doesNotLoseAStoreThatRacesItOnDisk(_ round: Int) async throws {
+        let cache = DataCache(memoryCapacity: 0, diskCapacity: 8_000_000, suiteName: UUID().uuidString)
+
+        for index in 0..<15 {
+            // Given
+            let key = "https://example.com/\(round)/\(index)"
+            let first = response("\"v1\"", date: Date().addingTimeInterval(-10), policy: .disk)
+            let second = response("\"v2\"", date: Date(), policy: .disk)
+            await store(first, key: key, in: cache)
+
+            // When
+            async let removal: Void = cache.remove(forKey: key, ifDated: first.date)
+            async let storing: Void = store(second, key: key, in: cache)
+            _ = await (removal, storing)
+
+            // Then
+            #expect(etag(of: await cache.getCachedData(forKey: key, policy: .disk)) == "\"v2\"")
+        }
+    }
+
+    /// The memory tier is told the date of what was found as well, and looks at it where it removes:
+    /// a store of the key that lands as the removal runs is the entry, and is not lost.
+    @Test(arguments: 0..<20)
+    func removingAnEntryAsItWasRead_doesNotLoseAStoreThatRacesIt(_ round: Int) async throws {
+        let cache = DataCache(memoryCapacity: 8_000_000, diskCapacity: 0, suiteName: UUID().uuidString)
+
+        for index in 0..<100 {
+            // Given
+            let key = "https://example.com/\(round)/\(index)"
+            let first = response("\"v1\"", date: Date().addingTimeInterval(-10), policy: .memory)
+            let second = response("\"v2\"", date: Date(), policy: .memory)
+            await store(first, key: key, in: cache)
+
+            // When: it is removed as it was read while the key is stored again.
+            async let removal: Void = cache.remove(forKey: key, ifDated: first.date)
+            async let storing: Void = store(second, key: key, in: cache)
+            _ = await (removal, storing)
+
+            // Then
+            #expect(etag(of: await cache.getCachedData(forKey: key, policy: .memory)) == "\"v2\"")
+        }
     }
 
     // MARK: - A write that fails

@@ -96,7 +96,7 @@ struct CacheFreshnessTests {
 
     private func head(
         status: UInt = 200,
-        url: String = "https://example.com",
+        url: String = "",
         _ headers: [(String, String)]
     ) -> Internals.ResponseHead {
         .init(
@@ -470,7 +470,7 @@ struct CacheFreshnessTests {
         let dataCache = makeCache()
         let configuration = makeConfiguration(strategy: .returnCachedDataElseLoad)
 
-        guard case .cache(let writer, _) = await decide(configuration, in: dataCache) else {
+        guard case .cache(let writer, _, _) = await decide(configuration, in: dataCache) else {
             Issue.record("Nothing was stored, so the request should go out")
             return
         }
@@ -488,8 +488,11 @@ struct CacheFreshnessTests {
 
     // MARK: - What a 304 does to an entry
 
+    /// RFC 9111 §4.3.4: the `Cache-Control` of the `304` is the one the entry has from then on, as a
+    /// whole. What it does not say, the entry no longer says: here a lifetime, which leaves it to be
+    /// estimated, and from nothing to estimate from it is stale.
     @Test
-    func revalidation_whenA304SaysNothingOfFreshness_theEntryKeepsItsMaxAge() async throws {
+    func revalidation_whenA304SaysNothingOfFreshness_theEntryDoesNotKeepItsMaxAge() async throws {
         // Given: an entry whose `max-age` ran out.
         let dataCache = makeCache()
         let configuration = makeConfiguration(strategy: .reloadAndValidateCachedData)
@@ -507,19 +510,16 @@ struct CacheFreshnessTests {
             client: Client(head: head(status: 304, [("Cache-Control", "private")]))
         )
 
-        // Then: the entry is served, now with the new directive and the lifetime it had.
+        // Then: the entry is served for the request that confirmed it, with the directive it was given.
         #expect(isServed(confirmed))
 
         let stored = try #require(await dataCache.getCachedData(forKey: configuration.url, policy: .all))
-        let cacheControl = stored.response.headers["Cache-Control"]?.joined(separator: ",") ?? ""
-        #expect(cacheControl.contains("private"))
-        #expect(cacheControl.contains("max-age=3600"))
-        #expect(!cacheControl.contains("public"))
+        #expect(stored.response.headers["Cache-Control"] == ["private"])
 
-        // And: it is fresh for the next request, without asking the origin again.
+        // And: nothing says how long it lasts, so the next request does not take it for fresh.
         var again = configuration
         again.cacheStrategy = .returnCachedDataElseLoad
-        #expect(sources(await decide(again, in: dataCache)) == [.cache])
+        #expect(sources(await decide(again, in: dataCache)) != [.cache])
     }
 
     @Test

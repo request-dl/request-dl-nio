@@ -3,7 +3,9 @@
 //
 
 import Crypto
+import Logging
 import RequestDLInternals
+import SwiftAsyncStream
 import Testing
 
 @testable import RequestDL
@@ -15,6 +17,7 @@ import FoundationEssentials
 import struct Foundation.Data
 import struct Foundation.Date
 import struct Foundation.URL
+import struct Foundation.UUID
 #endif
 
 struct DataCacheEncryptedEntryTests {
@@ -116,6 +119,75 @@ struct DataCacheEncryptedEntryTests {
         }
     }
 
+    private final class Warnings: @unchecked Sendable {
+
+        var count: Int {
+            lock.withLock { _count }
+        }
+
+        private let lock = SwiftAsyncStream.Lock()
+        private var _count = 0
+
+        func record(_ record: TestLogHandler.LogRecord) {
+            if record.level == .warning, "\(record.message)".contains("encryption key") {
+                lock.withLock { _count += 1 }
+            }
+        }
+    }
+
+    /// A key that is not usable turns the disk tier off. Nothing said so.
+    @Test(arguments: [0, 15])
+    func aKeyShorterThanSixteenBytes_logsAWarning_onceForTheKeyThatIsSet(size: Int) async throws {
+        let warnings = Warnings()
+
+        await Logger.withTesting(
+            recorded: { warnings.record($0) },
+            perform: { logger in
+                let cache = DataCache(diskCapacity: 1_000_000, suiteName: UUID().uuidString, logger: logger)
+
+                cache.encryptionKey = .init(Data(repeating: 0x07, count: size))
+                cache.encryptionKey = .init(Data(repeating: 0x07, count: size))
+            }
+        )
+
+        #expect(warnings.count == 1)
+    }
+
+    @Test(arguments: [16, 32, 20])
+    func aUsableKey_logsNoWarning(size: Int) async throws {
+        let warnings = Warnings()
+
+        await Logger.withTesting(
+            recorded: { warnings.record($0) },
+            perform: { logger in
+                let cache = DataCache(diskCapacity: 1_000_000, suiteName: UUID().uuidString, logger: logger)
+
+                cache.encryptionKey = .init(Data(repeating: 0x07, count: size))
+                cache.encryptionKey = nil
+            }
+        )
+
+        #expect(warnings.count == 0)
+    }
+
+    /// Keys of the same bytes are the same key, short ones included: their name key is random, and
+    /// is not the value being compared.
+    @Test(arguments: [0, 1, 15, 16, 24, 32, 40])
+    func twoKeysOfTheSameBytes_areEqual(size: Int) {
+        #expect(
+            DataCache.EncryptionKey(Data(repeating: 0x07, count: size))
+                == DataCache.EncryptionKey(Data(repeating: 0x07, count: size))
+        )
+    }
+
+    @Test(arguments: [1, 15, 16, 32, 40])
+    func twoKeysOfDifferentBytes_areNotEqual(size: Int) {
+        #expect(
+            DataCache.EncryptionKey(Data(repeating: 0x07, count: size))
+                != DataCache.EncryptionKey(Data(repeating: 0x08, count: size))
+        )
+    }
+
     /// What anyone can do with a cache that was "encrypted" with an empty key (what a Keychain
     /// read that found nothing gives): derive the key from the constants of the package and the
     /// response record opens. Nothing may be on disk for that to work on.
@@ -146,7 +218,7 @@ struct DataCacheEncryptedEntryTests {
 
             var opened: [Data] = []
 
-            for name in try await Internals.directoryEntryNames(atPath: directoryURL.filePath.string) {
+            for name in (try? await Internals.directoryEntryNames(atPath: directoryURL.filePath.string)) ?? [] {
                 let url = directoryURL.appendingPathComponent(name).appendingPathComponent("response.record")
                 let raw = await Internals.FileBuffer(url).getBytes() ?? []
 
@@ -172,7 +244,9 @@ struct DataCacheEncryptedEntryTests {
     private static func contents(of directory: URL) async throws -> [UInt8] {
         var all: [UInt8] = []
 
-        for name in try await Internals.directoryEntryNames(atPath: directory.filePath.string) {
+        // A directory that was never made holds nothing, which is what a cache that wrote nothing
+        // has.
+        for name in (try? await Internals.directoryEntryNames(atPath: directory.filePath.string)) ?? [] {
             let record = directory.appendingPathComponent(name)
 
             for file in ["data.record", "response.record"] {

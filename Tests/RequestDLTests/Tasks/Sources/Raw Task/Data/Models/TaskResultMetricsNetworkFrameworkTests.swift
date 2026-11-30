@@ -81,24 +81,40 @@ struct TaskResultMetricsNetworkFrameworkTests {
         #expect(result.metrics?.transactions.first?.connection?.domainLookup != nil)
     }
 
+    /// The second request goes through the same client, and so through the connection the first
+    /// one left. The table of clients keeps at most 64, and in a run that has many requests in
+    /// flight it drops an idle one before the next request finds it: the second request then
+    /// goes through a client of its own, with a connection of its own, and says so. That is not
+    /// what is asked here, so a second request that was not on the same client is asked again,
+    /// and a connection that is never reused fails the test.
     @Test
     func dataTask_whenSecondRequestSharesTheSession_reportsTheConnectionAsReused() async throws {
-        // Given
-        let (localServer, uri) = try await makeServer()
-        defer { localServer.cleanup(at: uri) }
+        var last = ""
 
-        let session = session()
-        _ = try await request(localServer, uri: uri, session: session).result()
+        for _ in 0..<10 {
+            // Given
+            let (localServer, uri) = try await makeServer()
+            defer { localServer.cleanup(at: uri) }
 
-        // When
-        let second = try await request(localServer, uri: uri, session: session).result()
+            let session = session()
+            _ = try await request(localServer, uri: uri, session: session).result()
 
-        // Then: it did not go through the phases that establish a connection.
-        let connection = try #require(second.metrics?.transactions.first?.connection)
-        #expect(connection.isReused == true)
-        #expect(connection.domainLookup == nil)
-        #expect(connection.connect == nil)
-        #expect(connection.secureConnection == nil)
+            // When
+            let second = try await request(localServer, uri: uri, session: session).result()
+
+            // Then: it did not go through the phases that establish a connection.
+            let connection = try #require(second.metrics?.transactions.first?.connection)
+            last = String(describing: connection)
+
+            if connection.isReused == true {
+                #expect(connection.domainLookup == nil)
+                #expect(connection.connect == nil)
+                #expect(connection.secureConnection == nil)
+                return
+            }
+        }
+
+        Issue.record("The connection was never reused, last: \(last)")
     }
 
     // MARK: - Private methods
