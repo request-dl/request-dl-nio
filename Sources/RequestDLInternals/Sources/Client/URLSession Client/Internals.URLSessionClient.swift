@@ -1664,6 +1664,15 @@ extension Internals.URLSessionClient {
             // way it is built, must be owed what this redirect just set.
             storeCookies(from: response)
 
+            // A `Location` that is not an HTTP(S) URL is not followed and the `3xx` is the response,
+            // as AsyncHTTPClient does, whatever the session says about redirects: the system has
+            // already escaped it into something it would only fail on, with an error whose code
+            // depends on the URL (-1003, -1002, -1000, -1), or, for `data:`, follow.
+            guard Self.isFollowable(location: response) else {
+                completionHandler(nil)
+                return
+            }
+
             switch redirectConfiguration {
             case .disallow:
                 // Nothing is followed, so no hop is built: a rule that cannot build one is no
@@ -1793,6 +1802,21 @@ extension Internals.URLSessionClient {
 
         // MARK: - Private methods
 
+        /// Whether the `Location` of `response`, as the server wrote it, is an HTTP(S) URL. The
+        /// test AsyncHTTPClient makes: `URL(string:relativeTo:)` must parse it, and the scheme must
+        /// be `http` or `https`. A response with no `Location` is left to the system.
+        static func isFollowable(location response: HTTPURLResponse) -> Bool {
+            guard let location = response.value(forHTTPHeaderField: "Location"), !location.isEmpty else {
+                return true
+            }
+
+            guard let scheme = URL(string: location, relativeTo: response.url)?.scheme?.lowercased() else {
+                return false
+            }
+
+            return scheme == "http" || scheme == "https"
+        }
+
         /// Hands `request` to `URLSession` to follow automatically, unless this task's body is
         /// file-backed and `request` still carries one (i.e. its method wasn't downgraded to
         /// `GET`/`HEAD`). On watchOS, `URLSession` neither calls `needNewBodyStream` for such a
@@ -1808,7 +1832,18 @@ extension Internals.URLSessionClient {
         /// not a continuation of the redirected one, so the platform quirk above never applies to
         /// it.
         private func completeRedirect(with redirect: URLRequest, _ completionHandler: (URLRequest?) -> Void) {
-            let request = applyingCookies(to: redirect)
+            var request = applyingCookies(to: redirect)
+
+            // The user and password a `Location` names are the server's, not the caller's:
+            // `URLSession` would answer a later `401` with them, and AsyncHTTPClient never does.
+            // Taken off, both executors return that `401` (RFC 9110, 4.2.4).
+            if let url = request.url?.absoluteString {
+                let stripped = Internals.RedirectSanitizer.removingUserInfo(from: url)
+
+                if stripped != url, let strippedURL = URL(string: stripped) {
+                    request.url = strippedURL
+                }
+            }
 
             guard
                 makeBodyStream != nil,

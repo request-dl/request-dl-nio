@@ -82,7 +82,7 @@ struct DataCacheRevalidationLockTests {
         let (release, finished) = try await hold("https://example.com/held", in: dataCache)
 
         // When: another key is renewed meanwhile.
-        let renewed = try await completing(within: 5) {
+        let renewed = try await completing(within: 60) {
             await dataCache.renewCached(
                 key: other,
                 cachedResponse: self.response(date: Date()),

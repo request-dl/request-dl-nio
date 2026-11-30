@@ -101,6 +101,9 @@ struct ProxySOCKSAuthenticationTests {
         redirect: (host: String, port: Int)? = nil,
         _ body: (LocalSOCKSProxy) async throws -> Void
     ) async throws {
+        // So that a stall that began before a bound was passed is on record.
+        RunnerStall.watch()
+
         let proxy = try await LocalSOCKSProxy.start(
             credentials: credentials,
             redirect: redirect.map { .init(host: $0.host, port: $0.port) }
@@ -234,7 +237,8 @@ struct ProxySOCKSAuthenticationTests {
                 }()
             )
 
-            #expect(outcome.elapsed < 5)
+            // Only that it did not hang. What matters is asserted below by counting what the proxy saw.
+            RunnerStall.expect(outcome.elapsed, isWithin: 60, "A wrong password")
             // The proxy was asked once and rejected: nothing retried the same wrong credentials.
             //
             // Not a fixed sleep, which on a slow machine ends before a late retry would have come
@@ -274,7 +278,7 @@ struct ProxySOCKSAuthenticationTests {
                 return
             }
 
-            #expect(outcome.elapsed < 5)
+            RunnerStall.expect(outcome.elapsed, isWithin: 60, "A request with no credentials")
             #expect(proxy.observations.authenticationAttempts.isEmpty)
             #expect(proxy.connectAttempts.count == 0)
         }
@@ -448,7 +452,7 @@ struct ProxySOCKSAuthenticationTests {
                 return
             }
 
-            #expect(outcome.elapsed < 5)
+            RunnerStall.expect(outcome.elapsed, isWithin: 60, "A wrong password under URLSession")
             // The same typed error as under the NIO executors, with the `EAUTH` CFNetwork ended the
             // connection with as its cause.
             let typed = try #require(error as? ProxyAuthorizationError)

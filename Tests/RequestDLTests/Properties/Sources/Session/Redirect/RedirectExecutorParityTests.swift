@@ -553,19 +553,74 @@ struct RedirectExecutorParityTests {
         }
     }
 
-    /// A `Location` that is no URL at all (`http://[bad`): the redirect is not followed and the
-    /// `3xx` is the response. Only the AsyncHTTPClient executors: `URLSession` is handed the URL
-    /// with the bad character escaped, runs the redirect handling on it (a strategy is asked) and
-    /// then fails the exchange with its own `NSURLErrorDomain` error, which cannot be changed from
-    /// here. `Session.enableRedirectFollow(max:allowCycles:)` documents it, and the test below
-    /// pins it.
-    @Test(arguments: TransferTestExecutor.allCases.filter(\.isNIO), [Mode.standard, .follow, .strategy])
-    func dataTask_whenTheLocationIsNotAURL_returnsTheRedirectResponse(
+    /// A `Location` that is no URL at all (`http://[bad`, `http://exa mple.com/`), or one that is
+    /// not an HTTP(S) URL (`ftp:`, `mailto:`, `data:`): the redirect is not followed and the `3xx`
+    /// is the response, on every executor. `URLSession` is handed such a URL with the bad character
+    /// escaped and used to follow it and fail with its own `NSURLErrorDomain` error (the code
+    /// depended on what was wrong), or, for `data:`, to follow it and fail on a response that is
+    /// not HTTP.
+    @Test(arguments: TransferTestExecutor.allCases, [Mode.standard, .follow, .strategy])
+    func dataTask_whenTheLocationIsNotAnHTTPURL_returnsTheRedirectResponse(
+        executor: TransferTestExecutor,
+        mode: Mode
+    ) async throws {
+        for location in ["http://[bad", "http://exa mple.com/", "ftp://127.0.0.1/x", "mailto:a@b.c", "data:,hi"] {
+            // Given
+            let server = try await ScriptedServer { _ in .redirect(to: location) }
+            let asked = LockedValueBox(false)
+
+            // When
+            let result = try await DataTask {
+                BaseURL(.http, host: "127.0.0.1:\(server.port)")
+                Path("/start")
+
+                if mode == .strategy {
+                    executor.pinnedSession.onRedirect { context in
+                        asked.withLockedValue { $0 = true }
+                        return .follow(context.redirectRequest)
+                    }
+                } else {
+                    mode.apply(to: executor.pinnedSession)
+                }
+            }
+            .result()
+
+            let requests = server.requests
+            await server.shutdown()
+
+            // Then
+            #expect(result.head.status.code == 302, "\(location)")
+            #expect(requests.map(\.uri) == ["/start"], "\(location)")
+            #expect(!asked.withLockedValue { $0 }, "\(location)")
+        }
+    }
+
+    /// The user and password in a `Location` are the server's, not the caller's. `URLSession` used
+    /// to answer a later `401` with them (curl sends them up front); AsyncHTTPClient never did.
+    /// Now no executor does, so the `401` is the response.
+    @Test(arguments: TransferTestExecutor.allCases, [Mode.standard, .follow, .strategy])
+    func dataTask_whenTheLocationHasUserInfo_doesNotAnswerAChallengeWithIt(
         executor: TransferTestExecutor,
         mode: Mode
     ) async throws {
         // Given
-        let server = try await ScriptedServer { _ in .redirect(to: "http://[bad") }
+        let origin = LockedValueBox("")
+
+        let server = try await ScriptedServer { received in
+            if received.uri == "/start" {
+                return .redirect(to: "http://user:s3cret@\(origin.withLockedValue { $0 })/auth")
+            }
+
+            return received.header("Authorization") == nil
+                ? .init(
+                    status: 401,
+                    headers: [("WWW-Authenticate", "Basic realm=\"x\"")],
+                    body: "denied"
+                )
+                : .ok()
+        }
+
+        origin.withLockedValue { $0 = "127.0.0.1:\(server.port)" }
 
         // When
         let result = try await DataTask {
@@ -580,46 +635,10 @@ struct RedirectExecutorParityTests {
         await server.shutdown()
 
         // Then
-        #expect(result.head.status.code == 302)
-        #expect(requests.map(\.uri) == ["/start"])
+        #expect(result.head.status.code == 401)
+        #expect(requests.map(\.uri).prefix(2) == ["/start", "/auth"])
+        #expect(requests.allSatisfy { $0.header("Authorization") == nil })
     }
-
-    #if canImport(Darwin)
-    /// What the doc of `Session.enableRedirectFollow(max:allowCycles:)` says of `URLSession`: the
-    /// strategy is asked about the escaped URL, and the system then fails with its own error.
-    @Test
-    func dataTask_whenTheLocationIsNotAURL_urlSessionAsksTheStrategyAndFailsWithItsOwnError() async throws {
-        // Given
-        let server = try await ScriptedServer { _ in .redirect(to: "http://[bad") }
-        let askedAbout = LockedValueBox<String?>(nil)
-
-        // When
-        var thrown: URLError?
-
-        do {
-            _ = try await DataTask {
-                BaseURL(.http, host: "127.0.0.1:\(server.port)")
-                Path("/start")
-
-                TransferTestExecutor.urlSession.pinnedSession.onRedirect { context in
-                    askedAbout.withLockedValue { $0 = context.redirectRequest.url }
-                    return .follow(context.redirectRequest)
-                }
-            }
-            .result()
-        } catch let error as URLError {
-            thrown = error
-        }
-
-        let requests = server.requests
-        await server.shutdown()
-
-        // Then
-        #expect(askedAbout.withLockedValue { $0 } == "http://%5Bbad/")
-        #expect(thrown?.code == .cannotFindHost)
-        #expect(requests.map(\.uri) == ["/start"])
-    }
-    #endif
 
     /// The `Location` is followed as the server wrote it, but the user and password in it are not
     /// reported back in `ResponseHead.url`, which goes to logs as often as not.
