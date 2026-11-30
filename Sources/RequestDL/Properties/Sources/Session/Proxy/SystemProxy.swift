@@ -37,15 +37,19 @@ import RequestDLInternals
 /// both and ``CURLTask`` follows curl: write the port.
 ///
 /// > Note: Which environment variables are read is close to curl's, with these differences, for
-/// the platforms that read them: `https` URLs read `https_proxy` (or `HTTPS_PROXY`) and every
-/// other URL reads `http_proxy` (or `HTTP_PROXY`, which curl never reads; it is ignored when the
-/// `REQUEST_METHOD` variable is set, which is Python's rule, to keep a CGI server's request
-/// header from choosing the proxy). `ALL_PROXY` is not read, and a variable that is set but
-/// empty hides the other spelling of it (`https_proxy=` with `HTTPS_PROXY=http://proxy:3128`
-/// goes direct), where curl uses `ALL_PROXY` and skips an empty variable. `no_proxy` follows the
-/// same "first one present wins" rule. A `socks4` or `socks4a` proxy is spoken to as SOCKS5, so
-/// one that only speaks SOCKS4 fails the handshake, and every SOCKS proxy is given the
-/// destination as a name to resolve itself, which is curl's `socks5h`.
+/// the platforms that read them. A request reads the first of these that is set to a value:
+/// `https_proxy` and `HTTPS_PROXY` for an `https` URL, `http_proxy` and `HTTP_PROXY` for every
+/// other URL, then `all_proxy` and `ALL_PROXY` for both. `HTTP_PROXY` is one curl never reads;
+/// it is ignored when the `REQUEST_METHOD` variable is set, which is Python's rule, to keep a CGI
+/// server's request header from choosing the proxy.
+///
+/// A variable that is set but empty counts as not set, as in curl: `https_proxy=` with
+/// `HTTPS_PROXY=http://proxy:3128` uses that proxy, and `no_proxy` and `NO_PROXY` follow the same
+/// rule. With every variable unset or empty, the connection is direct.
+///
+/// A `socks4` or `socks4a` proxy is spoken to as SOCKS5, so one that only speaks SOCKS4 fails the
+/// handshake, and every SOCKS proxy is given the destination as a name to resolve itself, which is
+/// curl's `socks5h`.
 ///
 /// > Note: An explicit ``Proxy`` takes precedence. Declaring both leaves the explicit one in
 /// effect.

@@ -24,9 +24,10 @@ extension Internals.SystemProxyResolver {
     ///   `REQUEST_METHOD` is set (Python's rule, not curl's). A CGI server turns a request's
     ///   `Proxy:` header into that variable (httpoxy), and the request would then pick the proxy
     ///   for the server's own outgoing connections.
-    /// - `ALL_PROXY` is not read, and a variable that is set but empty hides the other spelling of
-    ///   it (`https_proxy=` with `HTTPS_PROXY=http://proxy:3128` is no proxy). curl reads
-    ///   `ALL_PROXY` and skips an empty variable.
+    /// - `all_proxy` and then `ALL_PROXY` are the last fallback, for every scheme, as in curl. A
+    ///   variable that is set but empty counts as not set, as in curl, so `https_proxy=` with
+    ///   `HTTPS_PROXY=http://proxy:3128` is that proxy, and the same holds for `no_proxy` and
+    ///   `NO_PROXY`. With none of them set to a value, the connection is direct.
     /// - `socks4`, `socks4a` and `socks5` are all spoken as SOCKS5, and the destination is sent as a
     ///   name (the proxy resolves it), as curl does for `socks5h` only.
     /// - `no_proxy` entries are names, suffixes, `host:port`, `*`, and address ranges in CIDR
@@ -58,7 +59,7 @@ extension Internals.SystemProxyResolver {
             !isExcluded(
                 host: host,
                 port: url.port ?? Self.defaultPort(forScheme: scheme),
-                by: environment["no_proxy"] ?? environment["NO_PROXY"]
+                by: firstValue(of: ["no_proxy", "NO_PROXY"], in: environment)?.value
             )
         else {
             return nil
@@ -70,14 +71,11 @@ extension Internals.SystemProxyResolver {
             names.append("HTTP_PROXY")
         }
 
-        guard
-            let (variable, value) = names.lazy.compactMap({ name in environment[name].map { (name, $0) } }).first
-        else {
-            return nil
-        }
+        names += ["all_proxy", "ALL_PROXY"]
 
-        // An empty variable is how a proxy is switched off for one process, not a mistake.
-        guard !value.isEmpty else {
+        // An empty variable is not set, as in curl: it does not hide the other spelling of itself
+        // or the next variable in the list.
+        guard let (variable, value) = firstValue(of: names, in: environment) else {
             return nil
         }
 
@@ -156,6 +154,20 @@ extension Internals.SystemProxyResolver {
         }
 
         return (username, password)
+    }
+
+    /// The first of `names` that is set to something. An empty value is skipped.
+    private static func firstValue(
+        of names: [String],
+        in environment: [String: String]
+    ) -> (name: String, value: String)? {
+        for name in names {
+            if let value = environment[name], !value.isEmpty {
+                return (name, value)
+            }
+        }
+
+        return nil
     }
 
     // MARK: - no_proxy
