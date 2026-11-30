@@ -79,6 +79,9 @@ struct MixedDecompressionTests {
             ([TagDecompressor()] as [any Decompressor], "tag"),
             ([.gzip] as [any Decompressor], "gzip"),
             ([.gzip, .deflate] as [any Decompressor], "gzip, deflate"),
+            // `.nio` has no brotli decoder: announcing `br` would invite a response it then fails on.
+            ([.gzip, .deflate, .brotliURLSessionOnly] as [any Decompressor], "gzip, deflate"),
+            ([.brotliURLSessionOnly, .gzip, TagDecompressor()] as [any Decompressor], "gzip, tag"),
         ]
     )
     private func theConfiguredAlgorithms_areWhatIsAnnouncedUnderNIO(
@@ -98,6 +101,23 @@ struct MixedDecompressionTests {
 
         // Then
         #expect(acceptEncoding(in: server.request) == expected)
+    }
+
+    @Test
+    private func aListOfOnlyBrotli_announcesNothingUnderNIO() async throws {
+        // Given
+        let server = try Server()
+        respond(with: server, encoding: "identity", body: Array("plain".utf8))
+
+        // When
+        _ = try await DataTask {
+            BaseURL(.http, host: "127.0.0.1:\(server.port)")
+            Session().decompressionAlgorithms([.brotliURLSessionOnly]).requiredExecutor(.nio)
+        }
+        .result()
+
+        // Then
+        #expect(acceptEncoding(in: server.request) == nil)
     }
 
     @Test

@@ -96,6 +96,22 @@ extension Internals {
             }
         }
 
+        /// The `Accept-Encoding` value the NIO clients announce: ``acceptEncoding`` without the
+        /// algorithms that need `.urlSession` (`.brotliURLSessionOnly`).
+        ///
+        /// `.nio` and `.nioTransportServices` cannot decode those. Announcing one makes a server
+        /// that supports it answer in an encoding this transport then fails on, where leaving it
+        /// out gets a `gzip` response that works. `nil` when nothing is left to announce.
+        package var nioAcceptEncoding: String? {
+            switch self {
+            case .disabled:
+                return nil
+            case .enabled(let algorithms, _):
+                let names = algorithms.filter { !$0.requiresURLSession }.map(\.contentEncodingValue)
+                return names.isEmpty ? nil : names.joined(separator: ", ")
+            }
+        }
+
         // MARK: - Internal methods
 
         /// `NIOHTTPResponseDecompressor` only ever reacts to a `Content-Encoding: gzip`/`deflate`
