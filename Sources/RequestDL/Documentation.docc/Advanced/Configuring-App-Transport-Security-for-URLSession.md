@@ -18,7 +18,9 @@ RequestDL reacts differently to each of these:
 
 ### Why this is needed at all
 
-ATS is a system-wide policy, enforced by the OS before your app's TLS preferences ever come into play. By default it already requires TLS 1.2 or later and forward-secrecy cipher suites for every connection `URLSession` makes, and it blocks anything weaker outright rather than letting the request attempt a weaker handshake. RequestDL cannot lower or relax that policy on your behalf at request-construction time; there is no API surface for it. The only way to change what `URLSession` will allow is the same way any other Apple-platform app does it: an `NSAppTransportSecurity` dictionary in `Info.plist`, per Apple's [Cocoa Keys reference](https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CocoaKeys.html#//apple_ref/doc/uid/TP40009251-SW35).
+ATS is a system-wide policy, enforced by the OS before your app's TLS preferences ever come into play. By default it already requires TLS 1.2 or later and forward-secrecy cipher suites for every connection `URLSession` makes, and it blocks anything weaker outright rather than letting the request attempt a weaker handshake.
+
+RequestDL cannot lower or relax that policy on your behalf at request-construction time; there is no API surface for it. The only way to change what `URLSession` will allow is the same way any other Apple-platform app does it: an `NSAppTransportSecurity` dictionary in `Info.plist`, per Apple's [Cocoa Keys reference](https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CocoaKeys.html#//apple_ref/doc/uid/TP40009251-SW35).
 
 This cuts both ways. ATS's defaults are already at or above what `SecureConnection`'s own defaults require, so most requests need no Info.plist changes at all. Info.plist only comes into play when your `SecureConnection` configuration, or the server you're calling, needs something *outside* ATS's defaults, most commonly a minimum TLS version below 1.2, or a plain-HTTP endpoint.
 
