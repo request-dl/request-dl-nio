@@ -754,14 +754,27 @@ public struct DataCache: Sendable, Equatable {
         }
 
         if policy.contains(.disk) {
+            // The promotion begins before the disk is read, so a removal that runs between the
+            // read and the install finds it and marks it out of date. Begun after the read, it
+            // would put back an entry that was removed in that gap.
+            let isPromoting = policy.contains(.memory) && storage.beginPromotion(key: key)
+
             guard let cachedData = await storage.diskStorage[key] else {
+                if isPromoting {
+                    storage.cancelPromotion(key: key)
+                }
+
                 return nil
             }
 
             // The entry came from the disk because memory has not seen it since the process
             // started. Keep it where the next read is cheapest, as long as it was stored for
             // memory too.
-            guard policy.contains(.memory), cachedData.policy.contains(.memory) else {
+            guard isPromoting, cachedData.policy.contains(.memory) else {
+                if isPromoting {
+                    storage.cancelPromotion(key: key)
+                }
+
                 return cachedData
             }
 
@@ -789,7 +802,8 @@ public struct DataCache: Sendable, Equatable {
     private func promotingToMemory(_ cachedData: CachedData, forKey key: String) async -> CachedData? {
         let size = cachedData.buffer.readableBytes
 
-        guard Int64(size) <= storage.memoryCapacity / Self.promotionShare, storage.beginPromotion(key: key) else {
+        guard Int64(size) <= storage.memoryCapacity / Self.promotionShare else {
+            storage.cancelPromotion(key: key)
             return cachedData
         }
 

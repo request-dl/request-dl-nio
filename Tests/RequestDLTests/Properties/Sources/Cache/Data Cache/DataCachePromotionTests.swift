@@ -243,4 +243,38 @@ struct DataCachePromotionTests {
         #expect(finish(stored, in: dataCache))
         #expect(dataCache.storage.beginPromotion(key: stored) == false)
     }
+
+    /// A reader that took the entry from the disk, and a removal of that entry by its date, run
+    /// together. The removal may come after the read and before the install: the entry must not
+    /// come back in memory. Before the promotion began ahead of the read, most rounds failed.
+    @Test
+    func removingAnEntryByDate_whileItIsBeingPromoted_doesNotLeaveItInMemory() async throws {
+        var leftBehind = 0
+
+        for round in 0..<200 {
+            // Given
+            let (dataCache, key) = makeCache()
+            try await store(2_000, key: key, policy: [.memory, .disk], in: dataCache)
+
+            let date = try #require(await dataCache.getCachedData(forKey: key, policy: .disk)).cachedResponse.date
+
+            // When
+            async let read = dataCache.getCachedData(forKey: key, policy: [.memory, .disk])
+
+            for _ in 0..<(round % 7) {
+                await Task.yield()
+            }
+
+            async let removal: Void = dataCache.remove(forKey: key, ifDated: date)
+
+            _ = await (read, removal)
+
+            // Then
+            if await dataCache.getCachedData(forKey: key, policy: [.memory, .disk]) != nil {
+                leftBehind += 1
+            }
+        }
+
+        #expect(leftBehind == 0)
+    }
 }
