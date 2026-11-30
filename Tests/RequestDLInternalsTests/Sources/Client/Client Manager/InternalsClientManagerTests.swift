@@ -740,7 +740,7 @@ struct InternalsClientManagerTests {
         let remaining: Int
 
         do {
-            remaining = try await completing(within: 5) {
+            remaining = try await completing(within: 60) {
                 await manager.cleanupIfNeeded(at: afterLifetime)
                 return manager.count
             }

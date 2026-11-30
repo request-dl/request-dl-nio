@@ -6,6 +6,7 @@ import Foundation
 import Testing
 
 @testable import RequestDLInternals
+@testable import RequestDLTestSupport
 
 struct InternalsHostNameTests {
 
@@ -89,11 +90,13 @@ struct InternalsHostNameTests {
         let scalars = (0..<20_000).compactMap { Unicode.Scalar(0x4E00 + UInt32($0)) }
         let name = String(String.UnicodeScalarView(scalars)) + ".example"
 
+        RunnerStall.watch()
         let start = Date()
         let result = Internals.HostName.ascii(name)
         let elapsed = Date().timeIntervalSince(start)
 
         #expect(result == name.lowercased())
-        #expect(elapsed < 2)
+        // The quadratic encoder took 143 s here, so a bound of 30 s still tells it apart.
+        RunnerStall.expect(elapsed, isWithin: 30, "Encoding a label of many distinct characters")
     }
 }
