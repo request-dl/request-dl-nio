@@ -456,16 +456,18 @@ public struct Session: Property {
     ///   executors (``Session/requiredExecutor(_:)``), or a ``redirectStrategy(_:)`` that
     ///   answers `.doNotFollow` and follows the `Location` itself.
     ///
-    /// > Note: A `Location` that is not a URL at all (`http://[bad`, `http://exa mple.com/`) is not
-    /// followed by the `.nio` and `.nioTransportServices` executors, which return the `3xx`
-    /// response. The `URLSession` executor is handed the URL by the system with the bad character
-    /// already percent-escaped (`http://exa%20mple.com/`) and runs the redirect as any other: URL
-    /// overrides and a strategy see it, and the system then fails the request with its own
-    /// `NSURLErrorDomain` error, whose code depends on what is wrong with the URL (-1003 for a host
-    /// that does not resolve, -1002 for a URL with no usable scheme, -1000 for a malformed one, -1
-    /// for a scheme that is not HTTP). A `file:` `Location` fails with -1102 without being offered
-    /// to a strategy, and a `data:` one is followed, and then refused because the response is not
-    /// HTTP.
+    /// > Note: A `Location` that is not an HTTP(S) URL is not followed, on any executor, and the `3xx`
+    /// response is the result. That covers one that is not a URL at all (`http://[bad`,
+    /// `http://exa mple.com/`) and one with another scheme (`ftp:`, `mailto:`, `data:`). A
+    /// redirect strategy is not asked about it, so `.doNotFollow` cannot be needed to keep the
+    /// `3xx`. One exception on the `URLSession` executor: a `file:` `Location` is refused by the
+    /// system before this package is told of it, and the request fails with
+    /// `NSURLErrorDomain` code -1102.
+    ///
+    /// > Note: The user and password in a `Location` (`http://user:pw@host/path`) are followed as
+    /// the server wrote them, but they are never sent as credentials, and the URL of the response
+    /// leaves them out. A `401` that the redirected request meets is the response on every
+    /// executor. (`URLSession` used to answer it with them, and curl sends them up front.)
     ///
     /// > Note: A port must be a number from 0 to 65535. A `Location` with any other port
     /// (`http://127.0.0.1:99999/`, `:65536`, a number too long to be one, `:12ab`) fails the
