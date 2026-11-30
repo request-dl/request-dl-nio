@@ -273,7 +273,7 @@ struct DataCacheWriteInProgressTests {
         let cached = try #require(await dataCache.getCachedData(forKey: key, policy: .disk))
         #expect(await cached.data == Data(repeating: 0x61, count: 100))
         #expect(
-            try await dataCache.storage.diskStorage.directories(
+            await dataCache.storage.diskStorage.directories(
                 forKey: dataCache.storage.diskStorage.entryName(for: dataCache.base64EncodedKey(key))
             ).count == 1
         )

@@ -488,7 +488,7 @@ struct RawTaskExecutorDispatchTests {
                     ReadingMode(length: 4)
                 }
 
-                guard let result = try? await DownloadTask { content }.result() else {
+                guard let result = try? await DownloadTask(content: { content }).result() else {
                     return false
                 }
 
