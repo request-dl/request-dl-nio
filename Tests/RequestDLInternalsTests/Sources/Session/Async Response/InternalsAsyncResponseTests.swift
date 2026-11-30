@@ -2,6 +2,7 @@
 // See LICENSE for this package's licensing information.
 //
 
+import SwiftAsyncStream
 import Testing
 
 @testable import RequestDLInternals
@@ -214,6 +215,185 @@ struct InternalsAsyncResponseTests {
         #expect(secondError is AlreadyConsumedError)
         #expect(secondUploads.map(\.chunkSize) == Array(parts))
         #expect(secondHead == head)
+    }
+
+    // MARK: - One `304`, two readers
+
+    /// Opens once, for whoever waits at it.
+    private actor Gate {
+
+        private var isOpen = false
+        private var waiters: [CheckedContinuation<Void, Never>] = []
+
+        func open() {
+            isOpen = true
+            waiters.forEach { $0.resume() }
+            waiters = []
+        }
+
+        func wait() async {
+            guard !isOpen else {
+                return
+            }
+
+            await withCheckedContinuation { waiters.append($0) }
+        }
+    }
+
+    private final class Calls: @unchecked Sendable {
+
+        private let lock = Lock()
+        private var _started = 0
+        private var _wasCancelledAtTheEnd = false
+
+        var started: Int { lock.withLock { _started } }
+        var wasCancelledAtTheEnd: Bool { lock.withLock { _wasCancelledAtTheEnd } }
+
+        func start() { lock.withLock { _started += 1 } }
+        func end(cancelled: Bool) { lock.withLock { _wasCancelledAtTheEnd = cancelled } }
+    }
+
+    /// Whether `task` ended within `seconds`, whatever the way. Not a task group: a group waits for
+    /// its children, and one of them would be waiting for a task that has not ended.
+    private func returns(within seconds: Int, _ task: Task<[UInt], any Error>) async -> Bool {
+        let ended = Calls()
+
+        Task {
+            _ = await task.result
+            ended.end(cancelled: true)
+        }
+
+        for _ in 0..<(seconds * 100) where !ended.wasCancelledAtTheEnd {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+
+        return ended.wasCancelledAtTheEnd
+    }
+
+    private func notModifiedHead() -> Internals.ResponseHead {
+        .init(
+            url: "https://127.0.0.1",
+            status: .init(code: 304, reason: "Not Modified"),
+            version: .init(minor: .zero, major: 1),
+            headers: .init(),
+            isKeepAlive: false
+        )
+    }
+
+    private func steps(of response: Internals.AsyncResponse) async throws -> [UInt] {
+        var codes: [UInt] = []
+
+        for try await step in response {
+            if case .download(let step) = step {
+                codes.append(step.head.status.code)
+            }
+        }
+
+        return codes
+    }
+
+    /// Two tasks read one response and meet the same `304`. One of them is cancelled while what
+    /// stands in for the `304` is still being made: it returns at once, and the other one is still
+    /// given the response, which was not cancelled for it.
+    @Test
+    func notModified_whenOneOfTwoReadersIsCancelled_returnsAtOnceAndKeepsTheWorkForTheOther() async throws {
+        // Given
+        let gate = Gate()
+        let calls = Calls()
+
+        let replacement = response()
+        replacement.head.append(.success(.init(
+            url: "https://127.0.0.1",
+            status: .init(code: 200, reason: "OK"),
+            version: .init(minor: .zero, major: 1),
+            headers: .init(),
+            isKeepAlive: false
+        )))
+        replacement.upload.close()
+        replacement.head.close()
+        replacement.download.close()
+
+        let original = response()
+        original.head.append(.success(notModifiedHead()))
+        original.upload.close()
+        original.head.close()
+        original.download.close()
+
+        let shared = original.response.replacingNotModified { _ in
+            calls.start()
+            await gate.wait()
+            calls.end(cancelled: _Concurrency.Task.isCancelled)
+            return replacement.response
+        }
+
+        let first = Task { try await steps(of: shared) }
+        let second = Task { try await steps(of: shared) }
+
+        // Both are waiting for the one run that started.
+        for _ in 0..<200 where calls.started == 0 {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+
+        try await Task.sleep(nanoseconds: 200_000_000)
+        #expect(calls.started == 1)
+
+        // When
+        second.cancel()
+
+        let returned = await returns(within: 5, second)
+
+        // Then: it returned with the gate still closed.
+        #expect(returned)
+
+        await gate.open()
+
+        let codes = try await first.value
+        #expect(codes == [200])
+        #expect(calls.started == 1)
+        #expect(calls.wasCancelledAtTheEnd == false)
+    }
+
+    /// The only reader that is left is the one that cancels: the work goes with it.
+    @Test
+    func notModified_whenTheLastReaderIsCancelled_cancelsTheWork() async throws {
+        // Given
+        let gate = Gate()
+        let calls = Calls()
+
+        let original = response()
+        original.head.append(.success(notModifiedHead()))
+        original.upload.close()
+        original.head.close()
+        original.download.close()
+
+        let shared = original.response.replacingNotModified { _ in
+            calls.start()
+            await gate.wait()
+            calls.end(cancelled: _Concurrency.Task.isCancelled)
+            throw CancellationError()
+        }
+
+        let reader = Task { try await steps(of: shared) }
+
+        for _ in 0..<200 where calls.started == 0 {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+
+        // When
+        reader.cancel()
+        let returned = await returns(within: 5, reader)
+
+        await gate.open()
+
+        // Then
+        #expect(returned)
+        await #expect(throws: CancellationError.self) { try await reader.value }
+
+        for _ in 0..<200 where !calls.wasCancelledAtTheEnd {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+
+        #expect(calls.wasCancelledAtTheEnd)
     }
 }
 

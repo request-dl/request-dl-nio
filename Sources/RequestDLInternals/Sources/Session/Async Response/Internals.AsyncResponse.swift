@@ -126,12 +126,52 @@ extension Internals {
         /// to every asker after it.
         ///
         /// What is run is cancelled when no asker is left that still waits for it: one reader that
-        /// is cancelled leaves it to the others.
+        /// is cancelled leaves it to the others. That reader does not wait for it either: it
+        /// returns as soon as it is cancelled, with a `CancellationError`, while the others go on.
         private final class Once: @unchecked Sendable {
 
-            /// One asker, who has left once it was cancelled or given the outcome.
+            /// One asker. It leaves once it was cancelled or given the outcome, and the wait is
+            /// settled once, by whichever of those comes first.
             private final class Asker: @unchecked Sendable {
+
+                private let lock = Lock()
+                private var continuation: CheckedContinuation<AsyncResponse, any Error>?
+                private var settled: Result<AsyncResponse, any Error>?
+                private var isSettled = false
                 var hasLeft = false
+
+                /// Starts the wait, or ends it at once if it was already settled.
+                func install(_ continuation: CheckedContinuation<AsyncResponse, any Error>) {
+                    let ready = lock.withLock { () -> Result<AsyncResponse, any Error>? in
+                        if let settled {
+                            return settled
+                        }
+
+                        self.continuation = continuation
+                        return nil
+                    }
+
+                    if let ready {
+                        continuation.resume(with: ready)
+                    }
+                }
+
+                /// Settles the wait with `result`, unless it is settled already.
+                func settle(_ result: Result<AsyncResponse, any Error>) {
+                    let continuation = lock.withLock { () -> CheckedContinuation<AsyncResponse, any Error>? in
+                        guard !isSettled else {
+                            return nil
+                        }
+
+                        isSettled = true
+                        settled = result
+
+                        defer { self.continuation = nil }
+                        return self.continuation
+                    }
+
+                    continuation?.resume(with: result)
+                }
             }
 
             private let lock = Lock()
@@ -160,11 +200,22 @@ extension Internals {
 
                 // What was asked for is cancelled with the ones who asked: a reader that is cancelled
                 // while the request made again waits for a connection does not wait for it, unless
-                // another reader still does.
+                // another reader still does. Awaiting the task's value would not return when this
+                // reader is cancelled, only when the task ends, so the wait is one that the
+                // cancellation settles itself.
                 return try await withTaskCancellationHandler {
                     defer { leave(asker) }
-                    return try await task.value
+
+                    return try await withCheckedThrowingContinuation { continuation in
+                        asker.install(continuation)
+
+                        Task {
+                            asker.settle(await task.result)
+                        }
+                    }
                 } onCancel: {
+                    asker.settle(.failure(CancellationError()))
+
                     if leave(asker) {
                         task.cancel()
                     }
