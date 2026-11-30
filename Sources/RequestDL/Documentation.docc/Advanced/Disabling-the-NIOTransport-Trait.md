@@ -6,7 +6,7 @@ Build RequestDL without SwiftNIO, AsyncHTTPClient, or NIOSSL, running entirely o
 
 RequestDL depends on AsyncHTTPClient, SwiftNIO, and NIOSSL by default, through a Swift Package Manager trait named `NIOTransport`. That trait is what backs the ``Session/Executor/nioTransportServices``/`.nio` executors, plus NIOFileSystem-based disk I/O and the built-in gzip/deflate compression for the request body.
 
-Disabling `NIOTransport` drops that whole dependency subgraph from the build. RequestDL keeps working, over ``Session/Executor/urlSession`` only: every part of the package that would otherwise reach for NIO falls back to a portable mirror that doesn't need it to compile or run.
+Disabling `NIOTransport` drops that whole dependency subgraph from the build. Swift Package Manager still resolves and checks out those dependencies (the manifest lists them unconditionally), so the download does not get smaller; only what is compiled does. RequestDL keeps working, over ``Session/Executor/urlSession`` only: every part of the package that would otherwise reach for NIO falls back to a portable mirror that doesn't need it to compile or run.
 
 ### Why you'd want this
 

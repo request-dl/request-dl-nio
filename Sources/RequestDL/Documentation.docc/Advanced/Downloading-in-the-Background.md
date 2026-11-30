@@ -190,7 +190,7 @@ try await BackgroundDownloadTask(
 .result()
 ```
 
-Only the file path is persisted alongside `id`/`destination` — never the key material itself. The identity is rebuilt in memory from that file on every challenge, live or after a relaunch alike, the same way it would be for a foreground request; nothing is stored in the Keychain. This is exactly why the path has to be stable: a certificate/key backed by in-memory bytes has nothing left to rebuild from once the process that held them is gone. See ``BackgroundDownloadUnsupportedConfigurationError`` for the specific cases that still aren't supported (in-memory bytes, a pre-built certificate, or a password-protected private key).
+Only the file path is persisted alongside `id`/`destination` — never the key material itself. The identity is rebuilt in memory from that file the first time a challenge for that descriptor arrives in a process, and reused after that (a relaunch rebuilds it), the same way it would be for a foreground request; nothing is stored in the Keychain. This is exactly why the path has to be stable: a certificate/key backed by in-memory bytes has nothing left to rebuild from once the process that held them is gone. See ``BackgroundDownloadUnsupportedConfigurationError`` for the specific cases that still aren't supported (in-memory bytes, a pre-built certificate, or a password-protected private key).
 
 ## What's not supported yet
 

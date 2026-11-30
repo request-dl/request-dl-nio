@@ -11,8 +11,9 @@
 /// Decoding a background download is done by RequestDL when it has finished, for a
 /// ``Decompressor`` of your own, and writes to the disk of the user. A ``DecompressionLimit`` that
 /// was set bounds it as it bounds the native decoding of `.nio`; with ``DecompressionLimit/none``,
-/// the default, the algorithm is its own to bound. What had been written is removed, and what was
-/// at `destination` is left untouched.
+/// the default, it is bounded at a ratio of 100 times the downloaded size (a foreground request
+/// leaves that to the algorithm); ``DecompressionLimit/size(_:)`` with `Int.max` asks for no
+/// bound. What had been written is removed, and what was at `destination` is left untouched.
 public struct BackgroundDownloadDecompressionLimitError: Error, Sendable {
 
     /// The limit that was passed.

@@ -143,7 +143,7 @@ Restoring is not inserting. Each cookie is checked as an inserted one is, agains
 - `HttpOnly` is saved. It tells a browser's scripts to keep out; at rest it protects nothing.
 - Cookie values are kept in memory like any header, and are not erased.
 
-A ``CookieJar/Cookie`` and a ``CookieJar/Snapshot`` print without their values (`<redacted>`), and so does every ``CookieJarError``, so a stray `print` does not leak a session. Encoding writes them, because that is what it is for. RequestDL does not log a `Cookie` header either.
+A ``CookieJar/Cookie`` prints without its value (`<redacted>`), a ``CookieJar/Snapshot`` prints only how many cookies it holds, and a ``CookieJarError`` carries nothing of a cookie, so a stray `print` does not leak a session. Encoding writes them, because that is what it is for. RequestDL does not log a `Cookie` header either.
 
 ### What it does not do
 
