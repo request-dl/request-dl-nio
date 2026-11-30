@@ -13,7 +13,7 @@ import NIOCore
 /// Conforms to Hashable and Sendable protocols.
 ///
 /// > Note: The maximum representable time interval is limited by the range of Int64. An amount
-/// or an operation that goes past it saturates at ``Int64/max`` (or ``Int64/min``) instead of
+/// or an operation that goes past it saturates at `Int64.max` (or `Int64.min`) instead of
 /// trapping, so a value read from the environment can't crash the process.
 ///
 /// - Remark: Time intervals can be created using various factory methods, such as `nanoseconds(_:)`,
