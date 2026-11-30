@@ -850,7 +850,12 @@ struct DiskStorage: Sendable {
         }
     }
 
-    /// Removes the directories of `key` that are dated `date` or before, and only those.
+    /// Removes the finished directories of `key` that are dated `date` or before, and only those.
+    ///
+    /// A directory whose write is not closed is never taken, whatever its date: it is not what
+    /// was found and not what it replaced, and removing it in the middle of its write loses the
+    /// entry the write was making. A write with a date at or before the one found can start
+    /// after the caller looked, if the clock stepped back or the date came from the caller.
     ///
     /// For whoever found the entry of that date unusable or out of date, some time ago: the entry
     /// and what it replaced go, as when a write is finished (see ``finishRecord(at:)``), and
@@ -861,6 +866,12 @@ struct DiskStorage: Sendable {
         let name = entryName(for: key)
 
         for directory in await directories(forKey: name) where directory.date <= date {
+            // Whole, with both files and no marker. A directory that is still being made does
+            // not pass the first check, and one that is being written does not pass the second.
+            guard let record = await Record(directory.url, retryOnMiss: false), await record.isFinished else {
+                continue
+            }
+
             await Self.removeItem(at: directory.url.filePath)
             index.remove(name, ifLocation: directory.url)
         }
