@@ -238,6 +238,80 @@ struct InternalsServerTrustPolicyTests {
         #expect(try rebuilt.descriptor() == original.descriptor())
     }
 
+    /// A descriptor damaged on disk can name exclusive roots that no longer parse. Dropping all
+    /// of them must not leave the system roots in charge, the opposite of what `TrustRoots`
+    /// asked for.
+    @Test
+    func rebuiltPolicy_whenEveryExclusiveRootIsUnreadable_refusesASystemTrustedChain() async throws {
+        // Given
+        let server = Certificates().server()
+        var secureConnection = Internals.SecureConnection()
+        secureConnection.trustRoots = .file(server.certificateURL.absolutePath(percentEncoded: false))
+
+        let descriptor = try Internals.ServerTrustPolicy.resolve(from: secureConnection).descriptor()
+        let damaged = try Self.replacingTrustedRoots(of: descriptor, with: [Data([0x30, 0x03, 0x02, 0x01, 0x00])])
+        let policy = Internals.ServerTrustPolicy(descriptor: damaged)
+
+        // When
+        let isTrusted = policy.isTrusted(try Self.systemTrustedChain())
+
+        // Then
+        #expect(!isTrusted)
+    }
+
+    /// The control: a descriptor that never named any root keeps the system's.
+    @Test
+    func rebuiltPolicy_whenNoRootWasConfigured_trustsASystemTrustedChain() async throws {
+        // Given
+        let descriptor = try Internals.ServerTrustPolicy.resolve(from: Internals.SecureConnection()).descriptor()
+        let policy = Internals.ServerTrustPolicy(descriptor: descriptor)
+
+        // When
+        let isTrusted = policy.isTrusted(try Self.systemTrustedChain())
+
+        // Then
+        #expect(isTrusted)
+    }
+
+    /// `descriptor` as it would decode from a `taskDescription` whose roots were replaced by
+    /// `roots`.
+    private static func replacingTrustedRoots(
+        of descriptor: Internals.ServerTrustPolicy.Descriptor,
+        with roots: [Data]
+    ) throws -> Internals.ServerTrustPolicy.Descriptor {
+        let encoded = try JSONEncoder().encode(descriptor)
+        var object = try #require(try JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        object["trustedRootCertificatesDER"] = roots.map { $0.base64EncodedString() }
+        let damaged = try JSONSerialization.data(withJSONObject: object)
+        return try JSONDecoder().decode(Internals.ServerTrustPolicy.Descriptor.self, from: damaged)
+    }
+
+    /// A self-signed system root, alone, under a basic X.509 policy: trusted offline by the
+    /// system roots and by nothing else.
+    private static func systemTrustedChain() throws -> SecTrust {
+        var anchors: CFArray?
+        try #require(SecTrustCopyAnchorCertificates(&anchors) == errSecSuccess)
+
+        for root in try #require(anchors as? [SecCertificate]) {
+            var probe: SecTrust?
+            guard SecTrustCreateWithCertificates(root, SecPolicyCreateBasicX509(), &probe) == errSecSuccess,
+                let probe
+            else { continue }
+            SecTrustSetNetworkFetchAllowed(probe, false)
+
+            guard SecTrustEvaluateWithError(probe, nil) else { continue }
+
+            var fresh: SecTrust?
+            _ = SecTrustCreateWithCertificates(root, SecPolicyCreateBasicX509(), &fresh)
+            let trust = try #require(fresh)
+            SecTrustSetNetworkFetchAllowed(trust, false)
+            return trust
+        }
+
+        Issue.record("No system root evaluates as trusted offline")
+        throw CancellationError()
+    }
+
     // MARK: - Trust decision observer
 
     /// A live (never `descriptor()`-rebuilt) policy, since `Descriptor` is `Codable`-only and

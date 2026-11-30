@@ -160,6 +160,10 @@ extension Internals {
         private let certificateVerification: Internals.CertificateVerification
         private let spkiPinningDescriptor: Descriptor.SPKIPinning?
 
+        /// Set when a descriptor asked for exclusive trust roots and none of them could be read
+        /// back. See ``init(descriptor:)``.
+        private let refusesEveryServer: Bool
+
         // MARK: - Inits
 
         private init(
@@ -170,8 +174,10 @@ extension Internals {
             spkiPinningDescriptor: Descriptor.SPKIPinning?,
             revocationPolicy: Internals.RevocationPolicy?,
             observer: (any TrustDecisionObserver)?,
-            trustedRootsAreExclusive: Bool
+            trustedRootsAreExclusive: Bool,
+            refusesEveryServer: Bool = false
         ) {
+            self.refusesEveryServer = refusesEveryServer
             self.evaluation = Internals.DarwinTrustEvaluation(
                 trustRootCertificates: trustedRootCertificates,
                 pins: spkiPins,
@@ -185,19 +191,25 @@ extension Internals {
         }
 
         /// Rebuilds a policy from a previously captured ``descriptor``. A certificate that fails
-        /// to parse back out of its own DER bytes is dropped silently rather than thrown; it
-        /// was already valid DER when captured (`SecCertificateCopyData` never produces anything
-        /// else), so this is not expected to happen in practice, and failing the whole challenge
-        /// over one bad anchor would be a worse outcome than trusting one fewer root than
-        /// intended.
+        /// to parse back out of its own DER bytes is dropped rather than thrown; it was already
+        /// valid DER when captured (`SecCertificateCopyData` never produces anything else), so
+        /// this only happens to a descriptor that was damaged on disk. Trusting one fewer root
+        /// than intended fails closed.
+        ///
+        /// Dropping all of them would not: an exclusive set with no anchor left leaves the system
+        /// roots in charge, the opposite of what `TrustRoots` asked for. A policy rebuilt from
+        /// such a descriptor refuses every server instead.
         ///
         /// - Note: Never carries a ``TrustDecisionObserver``. `Descriptor` is `Codable`-only, and
         /// an observer is a live object reference with nothing left to reference after a relaunch.
         package convenience init(descriptor: Descriptor) {
+            let trustedRootCertificates = descriptor.trustedRootCertificatesDER.compactMap {
+                SecCertificateCreateWithData(nil, $0 as CFData)
+            }
+            let trustedRootsAreExclusive = descriptor.trustedRootsAreExclusive ?? true
+
             self.init(
-                trustedRootCertificates: descriptor.trustedRootCertificatesDER.compactMap {
-                    SecCertificateCreateWithData(nil, $0 as CFData)
-                },
+                trustedRootCertificates: trustedRootCertificates,
                 certificateVerification: descriptor.verification.internalValue,
                 spkiPins: (descriptor.spkiPinning?.pins ?? []).map { pin in
                     Internals.ResolvedSPKIPin { spkiDERBytes in
@@ -208,7 +220,9 @@ extension Internals {
                 spkiPinningDescriptor: descriptor.spkiPinning,
                 revocationPolicy: descriptor.revocationPolicy?.value,
                 observer: nil,
-                trustedRootsAreExclusive: descriptor.trustedRootsAreExclusive ?? true
+                trustedRootsAreExclusive: trustedRootsAreExclusive,
+                refusesEveryServer: trustedRootsAreExclusive && trustedRootCertificates.isEmpty
+                    && !descriptor.trustedRootCertificatesDER.isEmpty
             )
         }
 
@@ -336,22 +350,33 @@ extension Internals {
                 return
             }
 
+            if isTrusted(serverTrust) {
+                completionHandler(.useCredential, URLCredential(trust: serverTrust))
+            } else {
+                completionHandler(.cancelAuthenticationChallenge, nil)
+            }
+        }
+
+        /// The accept/reject decision for `serverTrust`, under every setting but
+        /// `.none`, which `handle` answers before evaluating anything.
+        package func isTrusted(_ serverTrust: SecTrust) -> Bool {
+            guard !refusesEveryServer else {
+                evaluation.observer?(TrustDecision(isTrusted: false, pinsMatched: nil))
+                return false
+            }
+
             evaluation.prepare(
                 serverTrust,
                 skipsHostnameVerification: certificateVerification == .noHostnameVerification
             )
 
             var evaluationError: CFError?
-            let isTrusted = SecTrustEvaluateWithError(serverTrust, &evaluationError)
+            let chainIsTrusted = SecTrustEvaluateWithError(serverTrust, &evaluationError)
 
             // `.audit` accepts a mismatch (or a leaf the SPKI bytes couldn't even be extracted
             // from) anyway, on the assumption this is a deliberate debugging/migration window
             // rather than production traffic.
-            if evaluation.evaluate(chain: serverTrust, chainIsTrusted: isTrusted) {
-                completionHandler(.useCredential, URLCredential(trust: serverTrust))
-            } else {
-                completionHandler(.cancelAuthenticationChallenge, nil)
-            }
+            return evaluation.evaluate(chain: serverTrust, chainIsTrusted: chainIsTrusted)
         }
 
         // MARK: - Private methods
