@@ -258,13 +258,16 @@ extension Internals {
         ///
         /// Only un-pools, for both backends: a client retires itself once the last reference to it
         /// goes (`Internals.Client.deinit`, `Internals.URLSessionClient.deinit`), including one a
-        /// caller was handed just before this sweep ran and has not started using yet. `isRunning`
-        /// flips as soon as `execute()` registers an operation, which both executors do *before*
-        /// they wait on `throttledExecutor.acquire()`, so a client with callers queued behind its
-        /// limit reads as busy here. One that has been handed out but not asked anything yet still
-        /// reads as idle. Shutting it down explicitly from here
-        /// would close it out from under that caller instead of merely un-pooling it, which is the
-        /// same hazard `_evictIfNeeded(protecting:)`'s doc comment describes for the ceiling path.
+        /// caller was handed just before this sweep ran and has not started using yet.
+        ///
+        /// `isRunning` flips as soon as `execute()` registers an operation, which both executors do
+        /// *before* they wait on `throttledExecutor.acquire()`, so a client with callers queued
+        /// behind its limit reads as busy here. One that has been handed out but not asked anything
+        /// yet still reads as idle.
+        ///
+        /// Shutting it down explicitly from here would close it out from under that caller instead
+        /// of merely un-pooling it, which is the same hazard `_evictIfNeeded(protecting:)`'s doc
+        /// comment describes for the ceiling path.
         ///
         /// Does not take ``lock``, only ``tableLock``. The whole sweep is one synchronous pass over
         /// the table, atomic under ``tableLock`` like every other read and write of it, so it has

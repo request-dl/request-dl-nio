@@ -556,12 +556,15 @@ extension Internals {
         ///
         /// Back pressure. The `didReceive data:` delegate the other overloads use has no way to say
         /// "not yet": CFNetwork keeps reading the socket and delivering whatever it read, so a
-        /// large or slowly-read body piles up in memory without bound. `URLSessionTask.suspend()`
-        /// is not the answer: under ordinary CPU load (measured with the session's delegate queue
-        /// held up for 200 ms), CFNetwork went on delivering the *entire* body to a task reporting
-        /// `.suspended`. `URLSession.AsyncBytes` is the one public mechanism that holds: a reader
-        /// that stops pulling stalls the connection itself, a few MiB past what it read, under the
-        /// same load. See `pumpResponseBody` for how that is wired into `downloadBuffer`'s
+        /// large or slowly-read body piles up in memory without bound.
+        ///
+        /// `URLSessionTask.suspend()` is not the answer: under ordinary CPU load (measured with the
+        /// session's delegate queue held up for 200 ms), CFNetwork went on delivering the *entire*
+        /// body to a task reporting `.suspended`. `URLSession.AsyncBytes` is the one public
+        /// mechanism that holds: a reader that stops pulling stalls the connection itself, a few
+        /// MiB past what it read, under the same load.
+        ///
+        /// See `pumpResponseBody` for how that is wired into `downloadBuffer`'s
         /// `Internals.FlowControlWindow`, and `InternalsURLSessionClientBackPressureTests` for the
         /// measurements.
         ///
@@ -902,10 +905,12 @@ extension Internals {
         /// quiet (`nil`), or at least one is custom and the header announces only the custom ones:
         /// this package decodes those itself, and never asks the server for `gzip`/`deflate`/`br`,
         /// so there is nothing for CFNetwork to decode (or to leave encoded) behind this package's
-        /// back. How CFNetwork treats an `Accept-Encoding` set by the caller is not something this
-        /// relies on; it has been seen to decode a response whatever the header says, so a native
-        /// encoding in a mixed list is not dispatched to its placeholder: it is a response nobody
-        /// asked for, and fails as one (`Internals.UnsupportedContentEncodingError`), see
+        /// back.
+        ///
+        /// How CFNetwork treats an `Accept-Encoding` set by the caller is not something this relies
+        /// on; it has been seen to decode a response whatever the header says, so a native encoding
+        /// in a mixed list is not dispatched to its placeholder: it is a response nobody asked for,
+        /// and fails as one (`Internals.UnsupportedContentEncodingError`), see
         /// `Internals.Decompression.urlSessionManualAlgorithms`. `.disabled` says `identity`; see
         /// `Internals.Decompression.requiresManualURLSessionHandling`.
         ///

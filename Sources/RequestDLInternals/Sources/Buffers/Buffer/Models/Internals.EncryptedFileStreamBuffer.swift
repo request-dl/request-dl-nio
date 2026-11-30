@@ -63,14 +63,15 @@ extension Internals {
     ///
     /// ## Where "is this the last chunk" comes from on read
     ///
-    /// Position in the file, not a stored flag, and only for a file whose shape allows it. A
-    /// closed writer always leaves `n` full on-disk chunks followed by a final block of
-    /// `tagSize ..< chunkOnDiskSize` bytes (the empty final chunk of a chunk-aligned body is
-    /// just its tag), so `finalChunkIndex(rawSize:)` can name the final chunk from the size
-    /// alone. A file whose tail is a full-size block, or fewer than a tag's bytes, cannot come
-    /// from a closed writer: it is what a writer killed after flushing whole `isLast=false`
-    /// chunks leaves behind (the rest only ever lived in memory). It has no final chunk to
-    /// authenticate, so it is unreadable, not readable minus its last chunk.
+    /// Position in the file, not a stored flag, and only for a file whose shape allows it. A closed
+    /// writer always leaves `n` full on-disk chunks followed by a final block of `tagSize ..<
+    /// chunkOnDiskSize` bytes (the empty final chunk of a chunk-aligned body is just its tag), so
+    /// `finalChunkIndex(rawSize:)` can name the final chunk from the size alone.
+    ///
+    /// A file whose tail is a full-size block, or fewer than a tag's bytes, cannot come from a
+    /// closed writer: it is what a writer killed after flushing whole `isLast=false` chunks leaves
+    /// behind (the rest only ever lived in memory). It has no final chunk to authenticate, so it is
+    /// unreadable, not readable minus its last chunk.
     ///
     /// The first read verifies the final chunk before returning anything. Without that, a file
     /// cut at a chunk boundary would serve every chunk up to the cut as a valid, shorter body,

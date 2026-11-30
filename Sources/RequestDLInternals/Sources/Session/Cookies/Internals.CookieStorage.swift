@@ -563,12 +563,13 @@ extension Internals {
         ///
         /// What is left out is chosen from the end of the priority, not of the send order: the
         /// shortest paths first and, among equal paths, the oldest. RFC 6265 sends equal paths
-        /// oldest first, so cutting the tail of that order dropped the newest cookie, which is
-        /// the one a login has just set: two big cookies from a sibling subdomain were enough to
-        /// leave `sid` out. Stops at the first cookie that does not fit, instead of skipping it: a
-        /// smaller one after it could be a less specific cookie of the same name, which the
-        /// server would then read in place of the one that was left out. Expects the lock to be
-        /// held.
+        /// oldest first, so cutting the tail of that order dropped the newest cookie, which is the
+        /// one a login has just set: two big cookies from a sibling subdomain were enough to leave
+        /// `sid` out.
+        ///
+        /// Stops at the first cookie that does not fit, instead of skipping it: a smaller one after
+        /// it could be a less specific cookie of the same name, which the server would then read in
+        /// place of the one that was left out. Expects the lock to be held.
         private func withinHeaderLimit(_ ordered: [Int]) -> [Int] {
             var length = 0
             var kept: Set<Int> = []
