@@ -15,6 +15,11 @@ public enum RevocationPolicy: Sendable, Hashable {
     /// Requires a definitive, verified positive response from OCSP or CRL before trusting the
     /// certificate, failing the handshake outright if that can't be obtained, including when the
     /// revocation responder is simply unreachable.
+    ///
+    /// - Warning: A certificate from a private authority usually has no revocation source the
+    /// system will query, and is then refused at once, without any attempt to reach the responder
+    /// its certificate names. Reserve `.strict` for chains whose revocation status you know the
+    /// system can obtain.
     case strict
 
     /// Skips network-based revocation checking (OCSP/CRL fetches) entirely, consulting only

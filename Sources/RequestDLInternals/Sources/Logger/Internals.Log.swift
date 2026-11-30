@@ -92,8 +92,9 @@ extension Internals.Log {
             The SwiftNIO (.nio) and URLSession (.urlSession) executors never \
             run the pin check when verification is off, so the pins are NOT \
             enforced there. Network.framework (.nioTransportServices) still \
-            enforces them, so the same request can be accepted or rejected \
-            depending on the executor.
+            runs the whole evaluation (the chain, the host name and the pins), \
+            so the same request can be accepted or rejected depending on the \
+            executor.
 
             Remove .verification(.none) to have the pins enforced \
             everywhere, or remove SPKIPinning if you really want no \

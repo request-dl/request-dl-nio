@@ -174,8 +174,9 @@ extension Internals.SecureConnection {
     }
 
     /// `.verification(.none)` opts out of trust evaluation altogether. NIOSSL and URLSession never
-    /// run the pin check then (BoringSSL doesn't invoke the custom verification callback, and
-    /// `ServerTrustPolicy` returns before evaluating), while Network.framework still does.
+    /// run the pin check then (`build()` installs no NIOSSL verification callback under `.none`,
+    /// and `ServerTrustPolicy` returns before evaluating), while Network.framework still runs the
+    /// whole evaluation: chain, host name and pins.
     var pinsAreIgnoredWithoutCertificateVerification: Bool {
         // Spelled out: a bare `.none` here would match the optional's own `nil` (no verification
         // configured at all) instead of `CertificateVerification.none`.
