@@ -136,9 +136,11 @@ Because it is a `HEAD`, a server that does not implement it (`405`, `404`, `501`
 
 A response with `Cache-Control: no-store` is never stored. One with `no-cache` is, when it has an `ETag` or a `Last-Modified` to confirm it with, and it is never served without the server's confirmation: ``RequestDL/CacheStrategy/reloadAndValidateCachedData`` serves it after a `304`, and ``RequestDL/CacheStrategy/returnCachedDataElseLoad`` asks with a conditional `GET` and serves it after a `304`. One that says `no-cache` and has neither validator is not stored, since nothing could confirm it.
 
-### Writes do not invalidate
+### Writes that succeed invalidate
 
-A `POST`, `PUT`, `PATCH` or `DELETE` is never cached and does not remove what is stored for its URL, the same as URLSession's cache. After `PUT /me`, a `GET /me` that is still fresh is served the old body. Remove it yourself with ``RequestDL/DataCache/remove(forKey:)`` when the write succeeds.
+A `POST`, `PUT`, `PATCH` or `DELETE` is never cached. When one succeeds (a `2xx` or `3xx` response), it removes what is stored for its URL, as RFC 9111 section 4.4 asks of a cache. After `PUT /me`, the next `GET /me` goes to the origin, whatever freshness the stored response had. An error response leaves the entry in place.
+
+The write has to be made with a cache configured, for example with ``Property/cachePolicy(_:)``, since that is what tells it which cache to look after. A write sent without one does not touch the cache, and neither does a `Location` or `Content-Location` of the response; remove those yourself with ``RequestDL/DataCache/remove(forKey:)`` if you need to.
 
 ### Large responses and a slow cache
 

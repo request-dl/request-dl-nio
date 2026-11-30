@@ -726,6 +726,24 @@ struct RawTask<Content: Property>: RequestTask {
                 transferControl: transferControl
             )
 
+            // A write that succeeded makes what is stored for its URL out of date. It is removed
+            // before the caller has the head, so a request made after this one returned never
+            // finds it. An error leaves the resource as it was.
+            if configuration.invalidatesStoredResponse {
+                let dataCache = resolved.dataCache
+                let url = configuration.url
+
+                task = SessionTask(
+                    seed: task.seed,
+                    response: task.response.observingHead { head in
+                        if (200..<400).contains(head.status.code) {
+                            await dataCache.remove(forKey: url)
+                        }
+                    },
+                    metrics: task.metrics
+                )
+            }
+
             if let conditional {
                 let metrics = task.metrics
                 let replays = ReplaySeeds()

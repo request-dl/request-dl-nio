@@ -23,6 +23,7 @@ extension Internals {
                     bytes: Internals.AsyncStream<Internals.Chunk>
                 )?
             package let notModified: NotModified?
+            package let headReceived: HeadReceived?
 
             // MARK: - Internal methods
 
@@ -35,7 +36,8 @@ extension Internals {
                         decompressionDispatch: decompressionDispatch,
                         readingMode: readingMode,
                         download: download,
-                        notModified: notModified
+                        notModified: notModified,
+                        headReceived: headReceived
                     )
 
                     return .upload(
@@ -58,6 +60,10 @@ extension Internals {
 
                 var bytes = data
                 var dispatch = decompressionDispatch
+
+                if let headReceived, let head = lastHead {
+                    await headReceived(head)
+                }
 
                 // The answer to a conditional request that says the response the caller already
                 // has is the one to use: the caller is given that one, which is whole, and not an
@@ -82,7 +88,8 @@ extension Internals {
                     decompressionDispatch: decompressionDispatch,
                     readingMode: readingMode,
                     download: nil,
-                    notModified: nil
+                    notModified: nil,
+                    headReceived: nil
                 )
 
                 return try lastHead.map { head in
@@ -188,6 +195,11 @@ extension Internals {
         /// instead of a response.
         package typealias NotModified = @Sendable (Internals.ResponseHead) async throws -> AsyncResponse
 
+        /// Called with the head, before the caller is given it. For what has to be settled by then
+        /// and not after: the response of an unsafe method that removes the stored response of its
+        /// URL, so a request made once this one returned does not find it.
+        package typealias HeadReceived = @Sendable (Internals.ResponseHead) async -> Void
+
         // MARK: - Internal properties
 
         package let logger: Internals.TaskLogger?
@@ -201,6 +213,7 @@ extension Internals {
         private let head: Internals.AsyncStream<Internals.ResponseHead>
         private let download: Internals.AsyncStream<Internals.Chunk>
         private let notModified: NotModified?
+        private let headReceived: HeadReceived?
 
         // MARK: - Inits
 
@@ -212,9 +225,11 @@ extension Internals {
             readingMode: Internals.DownloadStep.ReadingMode,
             head: Internals.AsyncStream<Internals.ResponseHead>,
             download: Internals.AsyncStream<Internals.Chunk>,
-            notModified: NotModified? = nil
+            notModified: NotModified? = nil,
+            headReceived: HeadReceived? = nil
         ) {
             self.notModified = notModified
+            self.headReceived = headReceived
             self.logger = logger
             self.uploadingBytes = uploadingBytes
             self.upload = upload
@@ -243,7 +258,24 @@ extension Internals {
                 readingMode: readingMode,
                 head: head,
                 download: download,
-                notModified: notModified
+                notModified: notModified,
+                headReceived: headReceived
+            )
+        }
+
+        /// This response, with `headReceived` run when its head arrives, before the head is given
+        /// to the reader. It runs once for each reader.
+        package func observingHead(_ headReceived: @escaping HeadReceived) -> AsyncResponse {
+            AsyncResponse(
+                logger: logger,
+                uploadingBytes: uploadingBytes,
+                upload: upload,
+                decompressionDispatch: decompressionDispatch,
+                readingMode: readingMode,
+                head: head,
+                download: download,
+                notModified: notModified,
+                headReceived: headReceived
             )
         }
 
@@ -255,7 +287,8 @@ extension Internals {
                 decompressionDispatch: decompressionDispatch,
                 readingMode: readingMode,
                 download: (head, download),
-                notModified: notModified
+                notModified: notModified,
+                headReceived: headReceived
             )
         }
     }
