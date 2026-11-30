@@ -21,7 +21,11 @@ struct MyAppConfiguration: Property {
 
 The jar is yours: keep it for as long as the cookies should live, share it between sessions that should share a login, and call ``CookieJar/removeAll()`` to sign out. To look at what it holds, change it, watch it, or keep it across launches, see <doc:Using-Cookies#Managing-the-cookies> and <doc:Using-Cookies#Keeping-a-jar-across-launches>. Two sessions with different jars never see each other's cookies, even when they share a connection.
 
-A response fetched with cookies is given back from a ``DataCache`` only to a request that sends all of the cookies it was fetched with, so a cookie the jar gains later (an analytics id, say) does not make the stored response unreachable, which would break `.useCachedDataOnly`. A request that sends a different value for one of them, or none, still does not get it, so a session cookie that the server renews with a new value on every response keeps missing the cache, unless the request declares the account with ``RequestDL/CacheIdentity``: the cache then compares that instead of the cookies, and a response is served to the same identity whatever session cookie it sends (see <doc:Cache-support>).
+A response fetched with cookies is given back from a ``DataCache`` only to a request that sends all of the cookies it was fetched with. So a cookie the jar gains later (an analytics id, say) does not make the stored response unreachable, which would break `.useCachedDataOnly`.
+
+A request that sends a different value for one of them, or none, still does not get it. So a session cookie that the server renews with a new value on every response keeps missing the cache.
+
+The exception is a request that declares the account with ``RequestDL/CacheIdentity``: the cache then compares that instead of the cookies, and a response is served to the same identity whatever session cookie it sends (see <doc:Cache-support>).
 
 The jar does not make a ``DataCache`` private to it. A response kept in a cache shared by several sessions is still kept with the `Set-Cookie` it came with, and a later request served from it does not feed that header into its own jar. A response fetched through a redirect that was sent cookies the first request did not carry is never stored in the cache, because the cache could not tell whose it is.
 
@@ -37,7 +41,11 @@ A request that sets a `Cookie` header itself keeps it on every hop to the same o
 
 Without help, a server could set a cookie for `Domain=co.uk` and have it sent to every site below it. The jar always refuses a `Domain` that is a single label, with a list or without one. To refuse multi-label suffixes too, give it a Public Suffix List, which RequestDL does not bundle because it keeps changing.
 
-The jar has **no list by default**, and that matters beyond country suffixes. Platforms that host many unrelated sites under one name are public suffixes too, and without a list one tenant can plant a cookie on all the others. `attacker.github.io` can answer with `Set-Cookie: sid=attacker; Domain=github.io`, and the jar then sends that cookie to every other `*.github.io` site it visits (session fixation, or a cookie bomb that breaks the others). The same holds for `*.herokuapp.com`, `*.vercel.app`, `*.netlify.app`, `*.pages.dev`, `*.azurewebsites.net`, S3 buckets under `*.s3.amazonaws.com`, and every other name in the private section of the list. If the jar talks to hosts you do not control, give it a list:
+The jar has **no list by default**, and that matters beyond country suffixes. Platforms that host many unrelated sites under one name are public suffixes too, and without a list one tenant can plant a cookie on all the others.
+
+`attacker.github.io` can answer with `Set-Cookie: sid=attacker; Domain=github.io`, and the jar then sends that cookie to every other `*.github.io` site it visits (session fixation, or a cookie bomb that breaks the others).
+
+The same holds for `*.herokuapp.com`, `*.vercel.app`, `*.netlify.app`, `*.pages.dev`, `*.azurewebsites.net`, S3 buckets under `*.s3.amazonaws.com`, and every other name in the private section of the list. If the jar talks to hosts you do not control, give it a list:
 
 ```swift
 let list = try PublicSuffixList(contentsOf: bundledListURL)
@@ -48,9 +56,17 @@ Parse the list once and reuse it. A file that is not a list, such as the HTML or
 
 ### Limits
 
-A domain holds at most 50 cookies and a jar at most 3000, and when one of those limits is reached the expired cookies go first, then the ones without `Secure`, then the rest, the least recently used first in each group. A plaintext response therefore cannot push a `Secure` cookie out of its domain by filling it, and a cookie without `Secure` that you insert into a domain full of `Secure` ones is dropped at once, without an error. A site that fills the jar over HTTPS with `Secure` cookies of its own can still push out another site's oldest `Secure` cookie, as in any client that follows RFC 6265bis. A single response may set at most 50: the first 50 `Set-Cookie` headers are read and the rest are ignored. The limit is per response, and every hop of a redirect is a response of its own.
+A domain holds at most 50 cookies and a jar at most 3000. When one of those limits is reached, the cookies go in this order: the expired ones first, then the ones without `Secure`, then the rest. Inside each group, the least recently used goes first.
 
-Those limits count cookies, not bytes, and a cookie may have up to 4096, so a server could still set 50 large cookies that make every later request to its domain too big for any server to accept. The `Cookie` header a request is sent therefore has at most 8000 bytes (under the 8 KB a header line may have by default in common servers, such as nginx, Apache and Tomcat). When the cookies that match do not fit, the ones with the shortest paths are left out and, among equal paths, the oldest, so a cookie that was just set (a login) is not the one that goes; and none that is less specific than the first that does not fit is sent. A cookie that is left out stays in the jar and is not counted as used. The request's logger (`environment(\.logger, ...)`) gets a `.warning` the first time a host has cookies left out, and again only when the set of cookies left out changes, with how many were left out, the limit and the host, never a cookie's name or value. Redirect hops and resumed downloads are not reported. ``CookieJar/cookies(for:)`` lists what would be sent, so it leaves them out too.
+A plaintext response therefore cannot push a `Secure` cookie out of its domain by filling it. A cookie without `Secure` that you insert into a domain full of `Secure` ones is dropped at once, without an error. A site that fills the jar over HTTPS with `Secure` cookies of its own can still push out another site's oldest `Secure` cookie, as in any client that follows RFC 6265bis.
+
+A single response may set at most 50: the first 50 `Set-Cookie` headers are read and the rest are ignored. The limit is per response, and every hop of a redirect is a response of its own.
+
+Those limits count cookies, not bytes, and a cookie may have up to 4096. So a server could still set 50 large cookies that make every later request to its domain too big for any server to accept.
+
+The `Cookie` header a request is sent therefore has at most 8000 bytes (under the 8 KB a header line may have by default in common servers, such as nginx, Apache and Tomcat). When the cookies that match do not fit, the ones with the shortest paths are left out and, among equal paths, the oldest, so a cookie that was just set (a login) is not the one that goes. None that is less specific than the first that does not fit is sent either. A cookie that is left out stays in the jar and is not counted as used.
+
+The request's logger (`environment(\.logger, ...)`) gets a `.warning` the first time a host has cookies left out, and again only when the set of cookies left out changes. It says how many were left out, the limit and the host, never a cookie's name or value. Redirect hops and resumed downloads are not reported. ``CookieJar/cookies(for:)`` lists what would be sent, so it leaves them out too.
 
 ### Managing the cookies
 
@@ -78,7 +94,21 @@ try jar.insert(
 )
 ```
 
-Insertion refuses what a received cookie would be refused for, and throws a ``CookieJarError`` that says which part: control characters, a non-ASCII character in the name or value (RFC 6265 allows only ASCII, and `URLSession` cuts the whole `Cookie` header at the first character it cannot encode, so one such cookie would cost the others after it; a received cookie with one is dropped the same way), a name and value over 4096 bytes, the `__Secure-` and `__Host-` prefix rules, and, for a cookie that is not host-only, a single-label domain or a public suffix of the jar's list. Because the cookie has no response to come from, three checks are not made: that its domain covers the host that sent it (the domain you give is its origin), that a `Secure` cookie arrived over HTTPS (it is accepted, and still only sent over HTTPS), and the limit of 50 per response. It is stricter than a response in one way: a `;` in a name or value, and a path that does not start with `/`, are refused, since a value like `x; admin=1` would otherwise add a second cookie to the `Cookie` header.
+Insertion refuses what a received cookie would be refused for, and throws a ``CookieJarError`` that says which part:
+
+- control characters;
+- a non-ASCII character in the name or value. RFC 6265 allows only ASCII, and `URLSession` cuts the whole `Cookie` header at the first character it cannot encode, so one such cookie would cost the others after it. A received cookie with one is dropped the same way;
+- a name and value over 4096 bytes;
+- the `__Secure-` and `__Host-` prefix rules;
+- for a cookie that is not host-only, a single-label domain or a public suffix of the jar's list.
+
+Because the cookie has no response to come from, three checks are not made:
+
+- that its domain covers the host that sent it (the domain you give is its origin);
+- that a `Secure` cookie arrived over HTTPS (it is accepted, and still only sent over HTTPS);
+- the limit of 50 per response.
+
+It is stricter than a response in one way: a `;` in a name or value, and a path that does not start with `/`, are refused, since a value like `x; admin=1` would otherwise add a second cookie to the `Cookie` header.
 
 To remove cookies:
 

@@ -63,7 +63,22 @@ An error response (`404`, `405`, `410`, `414`, `501`) is stored, and reused, onl
 
 A stale response is not removed for its age. It stays until a newer response for the URL replaces it, or the disk tier needs the room, so that ``RequestDL/CacheStrategy/useCachedDataOnly`` can still give it to a caller that is offline. The exception is one that must be validated before it is used (`must-revalidate`, or `no-cache`, which a `304` can add): it is not given while stale, and it is kept for a request that revalidates.
 
-A `304 Not Modified` (and a `HEAD` answered `200` with the stored validators) updates the stored response the way RFC 9111 describes: each header it carries replaces the stored one of the same name, as a whole. `Cache-Control` is not merged directive by directive, so a `304` that only says `public` leaves the entry with `public` and no `max-age`, and one that sends a new `Expires` without a `max-age` is not outranked by the `max-age` the stored response had. A requirement the server stopped sending (`no-cache`, `must-revalidate`, `proxy-revalidate`) does not outlive it either. `ETag` (when it is the same entity, `W/` aside), `Last-Modified` and `Date` are replaced as well, so the next conditional request carries the validator the server has now. A `304` to the `HEAD` that names another `ETag` than the stored one is not about the stored response: it updates nothing and the response is loaded (the conditional `GET` of ``RequestDL/CacheStrategy/returnCachedDataElseLoad`` is described below). Not updated are the headers that describe the stored body (`Content-Type`, `Content-Encoding`, `Content-Length`...), `Vary` (what was recorded for the request is recorded under the fields the stored response named), the hop-by-hop headers and the fields a `Connection` header names, and what belongs to the exchange that carried the `304`: `Set-Cookie`, `WWW-Authenticate`, `Authentication-Info`. A `304` to the `HEAD` that says `no-store` removes the entry and the request goes to the network; one that says `no-cache` is used for the request that validated it and must be validated again before every later use.
+A `304 Not Modified` (and a `HEAD` answered `200` with the stored validators) updates the stored response the way RFC 9111 describes: each header it carries replaces the stored one of the same name, as a whole.
+
+- `Cache-Control` is not merged directive by directive. A `304` that only says `public` leaves the entry with `public` and no `max-age`, and one that sends a new `Expires` without a `max-age` is not outranked by the `max-age` the stored response had.
+- A requirement the server stopped sending (`no-cache`, `must-revalidate`, `proxy-revalidate`) does not outlive it either.
+- `ETag` (when it is the same entity, `W/` aside), `Last-Modified` and `Date` are replaced as well, so the next conditional request carries the validator the server has now.
+
+Not updated are:
+
+- the headers that describe the stored body (`Content-Type`, `Content-Encoding`, `Content-Length`...);
+- `Vary` (what was recorded for the request is recorded under the fields the stored response named);
+- the hop-by-hop headers and the fields a `Connection` header names;
+- what belongs to the exchange that carried the `304`: `Set-Cookie`, `WWW-Authenticate`, `Authentication-Info`.
+
+A `304` to the `HEAD` that names another `ETag` than the stored one is not about the stored response: it updates nothing and the response is loaded (the conditional `GET` of ``RequestDL/CacheStrategy/returnCachedDataElseLoad`` is described below).
+
+A `304` to the `HEAD` that says `no-store` removes the entry and the request goes to the network. One that says `no-cache` is used for the request that validated it and must be validated again before every later use.
 
 ### Strategies, and URLSession's cache policies
 
@@ -96,7 +111,15 @@ This is not what URLSession's `.returnCacheDataElseLoad` does, which serves a st
 
 > Important: A response that has an `ETag` and no `max-age`, `Expires` or `Last-Modified` has no freshness, so every ``RequestDL/CacheStrategy/returnCachedDataElseLoad`` request for it asks the server, and costs a `304` and no body when it has not changed. Releases before 4.6 treated such a response as fresh for ever and never asked; 4.6 asks, and the body is no longer downloaded again.
 
-A `304` that says `no-store` is used for the request that asked and the stored response is removed. A `304` that is not about the stored response (it came from the target of a redirect, which got the conditions too, or it names another `ETag`) is not given the stored response: the request is made again without conditions, and what it answers is the response. That request is the same execution going on: its read timeout, the states a monitor is told, its progress and its transactions are those of the request, and it goes out with the headers the first one had, `Cookie` included as it was before the `304` arrived. A `304` from the target of a redirect, or one that names another `ETag`, also removes the stored response, which that URL no longer answers with or which the origin says is outdated, so the next request is a plain one. The end of a `304` that asked about a stored response is held until the response is read or let go, and the time it waits for that is not idle time: a response read late is not cut by the read timeout, and one that is cancelled ends as cancelled.
+A `304` that says `no-store` is used for the request that asked and the stored response is removed.
+
+A `304` that is not about the stored response (it came from the target of a redirect, which got the conditions too, or it names another `ETag`) is not given the stored response. The request is made again without conditions, and what it answers is the response.
+
+That request is the same execution going on. Its read timeout, the states a monitor is told, its progress and its transactions are those of the request. It goes out with the headers the first one had, `Cookie` included as it was before the `304` arrived.
+
+A `304` from the target of a redirect, or one that names another `ETag`, also removes the stored response, which that URL no longer answers with or which the origin says is outdated, so the next request is a plain one.
+
+The end of a `304` that asked about a stored response is held until the response is read or let go. The time it waits for that is not idle time: a response read late is not cut by the read timeout, and one that is cancelled ends as cancelled.
 
 ### How a response is revalidated
 
@@ -135,7 +158,11 @@ A cache entry that is cut short is worse than no entry: it is served for as long
 
 On the `.nio` executors that holds for the two kinds of body that say where they end. A body with a `Content-Length` is checked against it, and a chunked body (`Transfer-Encoding: chunked`, no `Content-Length`) ends with a terminating zero-length chunk: a connection that closes before it fails the request, and a failed response is never stored. Chunked responses are cached as usual.
 
-The exception is a body that is delimited by the connection closing: an HTTP/1.0 server, or a proxy, that answers with neither a `Content-Length` nor a `Transfer-Encoding`. The end of such a body is the end of the connection, and a connection that drops half way ends it just the same, so there is nothing that says it was cut. RequestDL treats it as complete and stores it: `.nio` has no way to tell, and `.urlSession` only holds back a response that shows a `Transfer-Encoding`. This is a limit of HTTP/1.x itself, not something the cache can detect. If a server you depend on behaves like this, the completeness probe does not help (it only runs for chunked responses): keep such responses out of the cache with ``RequestDL/Property/cachePolicy(_:)``, or have the server send a `Content-Length`.
+The exception is a body that is delimited by the connection closing: an HTTP/1.0 server, or a proxy, that answers with neither a `Content-Length` nor a `Transfer-Encoding`. The end of such a body is the end of the connection, and a connection that drops half way ends it just the same, so there is nothing that says it was cut.
+
+RequestDL treats it as complete and stores it: `.nio` has no way to tell, and `.urlSession` only holds back a response that shows a `Transfer-Encoding`. This is a limit of HTTP/1.x itself, not something the cache can detect.
+
+If a server you depend on behaves like this, the completeness probe does not help (it only runs for chunked responses). Keep such responses out of the cache with ``RequestDL/Property/cachePolicy(_:)``, or have the server send a `Content-Length`.
 
 If you need these responses cached, you have two ways:
 
@@ -153,7 +180,11 @@ DataTask {
 }
 ```
 
-Off by default. When it is on, and only for a `.urlSession` response that would otherwise be left out (no `Content-Length`, with a `Transfer-Encoding`, which is all CFNetwork shows of a chunked body; an HTTP/2 response without `Content-Length` has neither and is stored without it), the cache writer sends **one extra request** once the body has been received and before it stores it: the same `GET`, with `Range: bytes=<n>-<n>` (`n` being the number of bytes received) and, when the response carried a strong `ETag` or a `Last-Modified`, `If-Range` with it. The caller already has its response by then, so this does not delay it. The extra request is part of the cost of every write, goes out through the same session (credentials, proxies and certificates included), and gives up after 30 seconds.
+Off by default. When it is on, it runs only for a `.urlSession` response that would otherwise be left out: one with no `Content-Length` and with a `Transfer-Encoding`, which is all CFNetwork shows of a chunked body. An HTTP/2 response without `Content-Length` has neither and is stored without it.
+
+The cache writer then sends **one extra request** once the body has been received and before it stores it. It is the same `GET`, with `Range: bytes=<n>-<n>` (`n` being the number of bytes received) and, when the response carried a strong `ETag` or a `Last-Modified`, `If-Range` with it.
+
+The caller already has its response by then, so this does not delay it. The extra request is part of the cost of every write, goes out through the same session (credentials, proxies and certificates included), and gives up after 30 seconds.
 
 What the answer says:
 
@@ -183,7 +214,9 @@ An entry that an earlier release stored under the URL that redirected (it kept t
 
 ### Responses to requests with credentials
 
-A cache is keyed by URL, and a ``RequestDL/DataCache`` is often one store for the whole process, so a response fetched with one account's credentials must not be given to another. A request that sends `Authorization`, `Cookie` or `Proxy-Authorization` (a `Cookie` the session's cookie jar adds counts) has its response stored with a SHA-256 digest of each of the three, never their values, and the response is only served to a request that sends the same: not to another account, and not to a request with none. A response stored for a request with none of them is public and is served to every request.
+A cache is keyed by URL, and a ``RequestDL/DataCache`` is often one store for the whole process, so a response fetched with one account's credentials must not be given to another.
+
+A request that sends `Authorization`, `Cookie` or `Proxy-Authorization` (a `Cookie` the session's cookie jar adds counts) has its response stored with a SHA-256 digest of each of the three, never their values. The response is only served to a request that sends the same: not to another account, and not to a request with none. A response stored for a request with none of them is public and is served to every request.
 
 The other side of that: a request that sends credentials is served that public entry, since nothing says the response depends on them. An endpoint that answers differently when signed in (a feed, prices for members) and that something fetched without a token first (a screen before login, a widget, a background refresh) leaves an entry that the signed-in user then gets until it expires. Have the server send `Vary: Authorization`, or declare a ``RequestDL/CacheIdentity``, for endpoints that personalise.
 
@@ -204,12 +237,18 @@ DataTask {
 
 With an identity:
 
-- The response is stored with a digest of the identity and none of the credentials, and is served to a request that declares the same identity, whatever `Authorization` or `Cookie` it sends. The identity itself is not written to the disk, but its digest is. With an ``RequestDL/DataCache/EncryptionKey`` the whole record is sealed with AES-GCM, the digest included, so it is unreadable without the key (the digest is also an HMAC-SHA256 under a key derived from it, which only adds a layer). Without one the digest is a plain SHA-256, and so is the rest of the record: the body and the headers of the response are in plain text in the same directory, which tells whoever can read it (a backup, another process of the same user) far more than a digest of an ID they can already test candidates against. Declare an opaque identifier, one that means nothing outside the app, or set an encryption key.
+- The response is stored with a digest of the identity and none of the credentials, and is served to a request that declares the same identity, whatever `Authorization` or `Cookie` it sends.
+
+  The identity itself is not written to the disk, but its digest is. With an ``RequestDL/DataCache/EncryptionKey`` the whole record is sealed with AES-GCM, the digest included, so it is unreadable without the key (the digest is also an HMAC-SHA256 under a key derived from it, which only adds a layer).
+
+  Without one the digest is a plain SHA-256, and so is the rest of the record: the body and the headers of the response are in plain text in the same directory. That tells whoever can read it (a backup, another process of the same user) far more than a digest of an ID they can already test candidates against. Declare an opaque identifier, one that means nothing outside the app, or set an encryption key.
 - It is not served to another identity, nor to a request that declares none; a response stored with no identity (for credentials, or a public one) is not an identity's own, so only the public one is served to it.
 - A `Vary` of `Authorization`, `Cookie` or `Proxy-Authorization` is satisfied by the identity. Any other field in `Vary` is compared as usual.
 - An empty identity, or one that is only whitespace, is ignored: the request is cached by its credentials.
 
-The identity is a claim by the app: the cache does not check that the credentials belong to it, and two accounts given the same identity share what they cache. It is not part of the cache key, which stays the URL, and nothing is sent to the server. Records written before ``RequestDL/CacheIdentity`` existed keep matching as they did. A record whose identity was stored with the other kind of digest, or under another key, is not matched (the next request is a miss, and its response replaces the record), so setting or rotating the encryption key starts the identities over.
+The identity is a claim by the app: the cache does not check that the credentials belong to it, and two accounts given the same identity share what they cache. It is not part of the cache key, which stays the URL, and nothing is sent to the server.
+
+Records written before ``RequestDL/CacheIdentity`` existed keep matching as they did. A record whose identity was stored with the other kind of digest, or under another key, is not matched (the next request is a miss, and its response replaces the record), so setting or rotating the encryption key starts the identities over.
 
 ### Encrypting the disk tier
 
@@ -218,9 +257,17 @@ By default, cached responses are written to disk as plaintext. If the cached con
 A few things to know before turning it on:
 
 1. **Only the disk tier is encrypted.** The in-memory tier (``RequestDL/DataCache/Policy/memory``) is never encrypted — it only ever exists as bytes in your process' own memory, out of scope for this feature. If that matters for your threat model, restrict the policy to ``RequestDL/DataCache/Policy/disk`` for the data you're encrypting.
-2. **RequestDL does not manage the key itself.** Generating, rotating, and securely storing the key bytes (Keychain, a KMS, whatever fits your app) is your responsibility. RequestDL only carries the key across the boundary and uses it to seal/open cache files. The key has to be at least 16 bytes long, and 32 is recommended (AES-256-GCM): a key of 16, 24 or 32 bytes is used as it is, and a longer one of any other length is run through HKDF-SHA256. A shorter key, an empty one included (what a Keychain read that found nothing gives), would be as good as public once stretched to a key, so ``RequestDL/DataCache/EncryptionKey`` does not make a usable one of it: a cache that has it writes nothing to the disk tier and finds nothing in it, instead of looking encrypted while anyone could read it. The memory tier keeps working, and a warning is logged when such a key is set, since nothing else says that the cache stopped persisting. The disk tier is left as it is for that launch: it writes, evicts and sweeps nothing, so what the real key wrote before is there when the key comes back. Calling ``RequestDL/DataCache/removeAll()`` still clears it.
+2. **RequestDL does not manage the key itself.** Generating, rotating, and securely storing the key bytes (Keychain, a KMS, whatever fits your app) is your responsibility. RequestDL only carries the key across the boundary and uses it to seal/open cache files.
+
+   The key has to be at least 16 bytes long, and 32 is recommended (AES-256-GCM): a key of 16, 24 or 32 bytes is used as it is, and a longer one of any other length is run through HKDF-SHA256.
+
+   A shorter key, an empty one included (what a Keychain read that found nothing gives), would be as good as public once stretched to a key, so ``RequestDL/DataCache/EncryptionKey`` does not make a usable one of it. A cache that has it writes nothing to the disk tier and finds nothing in it, instead of looking encrypted while anyone could read it. The memory tier keeps working, and a warning is logged when such a key is set, since nothing else says that the cache stopped persisting.
+
+   The disk tier is left as it is for that launch: it writes, evicts and sweeps nothing, so what the real key wrote before is there when the key comes back. Calling ``RequestDL/DataCache/removeAll()`` still clears it.
 3. **The key stays set until you change it.** `.cache(...)`'s `encryptionKey` parameter and ``RequestDL/DataCache/encryptionKey`` write to the same shared storage for a given directory/suite/URL. Passing a key sets it; passing `nil` to `.cache(...)` leaves whatever key that storage already has, so it does not turn encryption off. To stop encrypting, set ``RequestDL/DataCache/encryptionKey`` to `nil` on the cache itself. A storage that has no key reads ciphertext it cannot open, which — same as a wrong key — is treated as a plain cache miss, so set the key before the first request that reads or writes the directory.
-4. **The names of the entries do not say what was fetched, but they say when.** What is encrypted is the body and the response record (status, headers). Each entry lives in a directory named after the date of the response and an HMAC-SHA256 of the URL, made with a key derived from yours (not your key itself), so the URL, its query string included, cannot be read from the cache directory or from a backup of it. The same URL gets the same part of the name under the same key, and another key gives other names. What stays visible is the date of each response, how many entries there are, how big their files are, and that two of them are for the same URL (not which). A cache with no key keeps naming its entries after the URL, in base64 (or a SHA-256 of it when it is long).
+4. **The names of the entries do not say what was fetched, but they say when.** What is encrypted is the body and the response record (status, headers). Each entry lives in a directory named after the date of the response and an HMAC-SHA256 of the URL, made with a key derived from yours (not your key itself), so the URL, its query string included, cannot be read from the cache directory or from a backup of it. The same URL gets the same part of the name under the same key, and another key gives other names.
+
+   What stays visible is the date of each response, how many entries there are, how big their files are, and that two of them are for the same URL (not which). A cache with no key keeps naming its entries after the URL, in base64 (or a SHA-256 of it when it is long).
 
    Changing the key, or turning it off, makes the entries of the earlier one a miss, as a wrong key always did: they are evicted with the rest as the disk tier needs room. Entries written before names were hidden (under a key or without one) are no longer found by a cache that has a key, and are removed the next time it makes room (the same pass that evicts), so that the URLs in their names do not stay readable on disk. A cache with no key never removes an entry for how it is named.
 
@@ -238,7 +285,9 @@ let keyData = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
 let encryptionKey = DataCache.EncryptionKey(keyData)
 ```
 
-**Derived from a secret issued elsewhere** — your backend, a KMS, anything that hands you bytes (or a UUID, a hex/base64 string — whatever encoding it arrives in, decode it to raw bytes first) that already carry real entropy. Don't hand that value to ``RequestDL/DataCache/EncryptionKey`` as-is: run it through HKDF (RFC 5869) instead. HKDF normalizes whatever length it arrives in to the 256 bits AES-256-GCM wants, and — via the `info` parameter — domain-separates the derived key from any other use of that same secret elsewhere in your system, so the two derived keys stay cryptographically independent even though they share a source:
+**Derived from a secret issued elsewhere** — your backend, a KMS, anything that hands you bytes (or a UUID, a hex/base64 string — whatever encoding it arrives in, decode it to raw bytes first) that already carry real entropy.
+
+Don't hand that value to ``RequestDL/DataCache/EncryptionKey`` as-is: run it through HKDF (RFC 5869) instead. HKDF normalizes whatever length it arrives in to the 256 bits AES-256-GCM wants. Via the `info` parameter it also domain-separates the derived key from any other use of that same secret elsewhere in your system, so the two derived keys stay cryptographically independent even though they share a source:
 
 ```swift
 import Crypto

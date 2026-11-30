@@ -24,8 +24,8 @@ import RequestDLInternals
 /// ```
 ///
 /// Pass ``SecureConnectionMode/override`` to start from a blank configuration instead, discarding
-/// whatever was declared before it. That is what `SecureConnection` did before ``merging`` became
-/// the default.
+/// whatever was declared before it. That is what `SecureConnection` did before
+/// ``SecureConnectionMode/merging`` became the default.
 ///
 /// > Important: Behavior change. A `SecureConnection` used to replace everything declared before
 /// it, silently dropping, for example, an ``SPKIPinning`` or a ``TrustRoots``. If you relied on

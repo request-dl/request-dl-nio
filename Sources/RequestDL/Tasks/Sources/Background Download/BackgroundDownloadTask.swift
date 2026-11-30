@@ -105,11 +105,11 @@ import struct Foundation.URL
 /// them already), and a corrupt or truncated body with whatever your
 /// decompressor throws. The `limit` of that method bounds this decoding too: a file that expands
 /// past it fails with ``BackgroundDownloadDecompressionLimitError``, and what had been written is
-/// removed. With ``DecompressionLimit/none``, the default, the bound is a ratio of 100: a file
+/// removed. With ``Session/DecompressionLimit/none``, the default, the bound is a ratio of 100: a file
 /// that expands to more than a hundred times what was downloaded fails. The decoding runs in a
 /// callback of the system's own queue and writes to the user's disk, which is why nothing
 /// unbounded is the default here as it is for a foreground request. A response that really is
-/// that compressible is a reason to set a limit of your own, and ``DecompressionLimit/size(_:)``
+/// that compressible is a reason to set a limit of your own, and ``Session/DecompressionLimit/size(_:)``
 /// with `Int.max` asks for no bound at all.
 ///
 /// A request that has an `Accept-Encoding` of its own, from `AcceptEncodingHeader` say, has it

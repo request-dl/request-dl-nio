@@ -191,9 +191,10 @@ package final class EarlyResponseServer: @unchecked Sendable {
             }
 
             let keepAlive = keepAlive
+            let loopBoundContext = NIOLoopBound(context, eventLoop: context.eventLoop)
             context.writeAndFlush(wrapOutboundOut(.end(nil))).whenComplete { _ in
                 if !keepAlive {
-                    context.close(promise: nil)
+                    loopBoundContext.value.close(promise: nil)
                 }
             }
         }

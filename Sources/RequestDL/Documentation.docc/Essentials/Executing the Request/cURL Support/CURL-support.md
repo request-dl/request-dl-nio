@@ -22,7 +22,14 @@ let result = try await CURLTask("""
 
 `CURLTask` parses the command straight into a ``RequestDL/RequestConfiguration`` — there's no `@PropertyBuilder` tree to declare from a string only known at runtime — but resolution and execution still go through the same pipeline ``RequestDL/DataTask`` uses, so caching, tracing, and executor requirements all apply exactly the same way.
 
-> Important: Run only curl commands you wrote or trust. A command is a program for the request engine, not just data: `-F name=@path` uploads the local file it names, `--cert`, `--key` and `--cacert` read files from disk, `-k` / `--insecure` turns certificate verification off, and `-x` / `--proxy` and `--resolve` change where the request goes. A command assembled from user input, a pasted snippet or a network response can leak local files to a host of its choosing or remove TLS protection. Say what the command may do, as below, reject or inspect it first, or declare the request with ``RequestDL/DataTask`` instead.
+> Important: Run only curl commands you wrote or trust. A command is a program for the request engine, not just data:
+>
+> - `-F name=@path` uploads the local file it names.
+> - `--cert`, `--key` and `--cacert` read files from disk.
+> - `-k` / `--insecure` turns certificate verification off.
+> - `-x` / `--proxy` and `--resolve` change where the request goes.
+>
+> A command assembled from user input, a pasted snippet or a network response can leak local files to a host of its choosing or remove TLS protection. Say what the command may do, as below, reject or inspect it first, or declare the request with ``RequestDL/DataTask`` instead.
 
 ### A command you do not control
 
@@ -105,7 +112,15 @@ Session-level — these configure the same `Session`-level settings a declared `
 
 `-L` and `--compressed` don't just add an opt-in: whenever *any* session-level flag is present, the produced description also **explicitly disables** redirects and decompression unless `-L`/`--compressed` say otherwise — this package normally follows redirects by default, the opposite of curl's own default, so matching curl faithfully means actively turning that off, not just leaving this package's defaults in place. Decompression is off by default on every platform now, matching curl's own default already, so `--compressed`'s absence needs no equivalent override there. A command using none of these session-level flags is unaffected by this and behaves exactly as before they existed.
 
-**SOCKS5 credentials.** The user name and the password of a `socks*` proxy (`-x socks5://user:password@host`, or `-U`) are the ones SOCKS5 sends in clear text, 1 to 255 bytes for the user name and 0 to 255 for the password in UTF-8; outside of that, or with a NUL (`%00`) in either, or with a percent sequence that is not valid UTF-8 (`%FF`), the command is rejected with ``RequestDL/CURLParsingError`` (naming the flag that was typed, `-x`/`--proxy`, `--socks5`, `-U`/`--proxy-user`, and never the credentials, in this and in every other proxy error), and an empty password (`user:` or `user@host`) is allowed. Credentials inside a proxy URL, `socks*` or HTTP, are percent-decoded, as curl does (`us%40er` is `us@er`), and a user without a password (`http://user@host`) has an empty one; a percent sequence that does not decode rejects the command. `-U` values are used as written. The proxy URL's host is an IPv6 address written in brackets, which are not part of the host (`socks5://u:p@[::1]:1080` has the host `::1`), and the `%25` that starts a zone inside them is decoded (`[fe80::1%25en0]` is `fe80::1%en0`). Every `socks*` scheme, `socks4` and `socks4a` included, is spoken as SOCKS5, which is the only version that has a user name and a password to send. See ``RequestDL/Proxy`` for what a failed authentication does.
+**SOCKS5 credentials.** The user name and the password of a `socks*` proxy (`-x socks5://user:password@host`, or `-U`) are the ones SOCKS5 sends in clear text. The user name is 1 to 255 bytes and the password 0 to 255, in UTF-8, and an empty password (`user:` or `user@host`) is allowed.
+
+The command is rejected with ``RequestDL/CURLParsingError`` when a value is outside those sizes, has a NUL (`%00`), or has a percent sequence that is not valid UTF-8 (`%FF`). The error names the flag that was typed (`-x`/`--proxy`, `--socks5`, `-U`/`--proxy-user`) and never the credentials, in this and in every other proxy error.
+
+Credentials inside a proxy URL, `socks*` or HTTP, are percent-decoded, as curl does (`us%40er` is `us@er`), and a user without a password (`http://user@host`) has an empty one. A percent sequence that does not decode rejects the command. `-U` values are used as written.
+
+The proxy URL's host is an IPv6 address written in brackets, which are not part of the host (`socks5://u:p@[::1]:1080` has the host `::1`). The `%25` that starts a zone inside them is decoded (`[fe80::1%25en0]` is `fe80::1%en0`).
+
+Every `socks*` scheme, `socks4` and `socks4a` included, is spoken as SOCKS5, which is the only version that has a user name and a password to send. See ``RequestDL/Proxy`` for what a failed authentication does.
 
 `--resolve` (`dnsOverride`) is incompatible with the `.urlSession` executor — a command using it only runs under `.nio`/`.nioTransportServices`.
 

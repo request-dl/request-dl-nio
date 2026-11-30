@@ -164,8 +164,9 @@ final class ScriptedServer: Sendable {
                     context.write(wrapOutboundOut(.body(.byteBuffer(buffer))), promise: nil)
                 }
 
+                let loopBoundContext = NIOLoopBound(context, eventLoop: context.eventLoop)
                 context.writeAndFlush(wrapOutboundOut(.end(nil))).whenComplete { _ in
-                    context.close(promise: nil)
+                    loopBoundContext.value.close(promise: nil)
                 }
             }
         }

@@ -61,7 +61,13 @@ This is required, not optional — without it, a download that finishes while yo
 
 ## Decoding the response
 
-``Session/decompressionAlgorithms(_:limit:)`` works for a background download, including a ``Decompressor`` of your own. The system decodes gzip, deflate and brotli by itself, and a list with only those leaves that to it. Once the list holds an algorithm of your own, the request names yours in `Accept-Encoding`, and the file is decoded when it has finished downloading. Naming something else does not stop the system from decoding gzip, deflate and brotli when the server sends them: it did so on macOS 27.2 for each of them, and left `Content-Encoding` as it was. A ``Decompressor`` of your own that declares one of those three names (or `x-gzip`, `identity` or `*`) would therefore never run in a background download, because the file arrives decoded already, and a download that is continued from resume data could not tell such a file from one that is still encoded. ``BackgroundDownloadTask/result()`` refuses it with ``BackgroundDownloadUnsupportedConfigurationError`` (``BackgroundDownloadUnsupportedConfigurationError/Reason/customAlgorithmNamedLikeSystemEncoding``). Give a codec of your own a name of its own:
+``Session/decompressionAlgorithms(_:limit:)`` works for a background download, including a ``Decompressor`` of your own. The system decodes gzip, deflate and brotli by itself, and a list with only those leaves that to it. Once the list holds an algorithm of your own, the request names yours in `Accept-Encoding`, and the file is decoded when it has finished downloading.
+
+Naming something else does not stop the system from decoding gzip, deflate and brotli when the server sends them: it did so on macOS 27.2 for each of them, and left `Content-Encoding` as it was.
+
+A ``Decompressor`` of your own that declares one of those three names (or `x-gzip`, `identity` or `*`) would therefore never run in a background download, because the file arrives decoded already. A download that is continued from resume data could not tell such a file from one that is still encoded.
+
+``BackgroundDownloadTask/result()`` refuses it with ``BackgroundDownloadUnsupportedConfigurationError`` (``BackgroundDownloadUnsupportedConfigurationError/Reason/customAlgorithmNamedLikeSystemEncoding``). Give a codec of your own a name of its own:
 
 ```swift
 try await BackgroundDownloadTask(
@@ -76,13 +82,23 @@ try await BackgroundDownloadTask(
 .result()
 ```
 
-The file is read in pieces, decoded, and written beside `destination`, so it is never held whole in memory; it takes the place of what was there only once it is complete. ``BackgroundDownloads/Event/completed(id:destination:)`` follows that, and ``BackgroundDownloads/Event/progress(id:destination:bytesWritten:totalBytesExpected:)`` counts the bytes that travel, the encoded ones. A response encoded in something that was not asked for fails the download with ``UnsupportedContentEncodingError``, even when it is gzip, deflate or brotli, which the system has decoded already, and a body that is cut short or corrupt fails with what your decompressor throws, leaving what was at `destination` untouched.
+The file is read in pieces, decoded, and written beside `destination`, so it is never held whole in memory; it takes the place of what was there only once it is complete. ``BackgroundDownloads/Event/completed(id:destination:)`` follows that, and ``BackgroundDownloads/Event/progress(id:destination:bytesWritten:totalBytesExpected:)`` counts the bytes that travel, the encoded ones.
 
-The decoding runs in a callback of the system's own queue and writes to the user's disk, so a body that expands far beyond what was downloaded is worth bounding. Unlike a foreground request, where the `limit` of ``Session/decompressionAlgorithms(_:limit:)`` leaves an algorithm of your own to bound itself, it does that here as well, even for an algorithm of your own, when it is ``DecompressionLimit/size(_:)`` or ``DecompressionLimit/ratio(_:)``: once the decoded file passes it, the download fails with ``BackgroundDownloadDecompressionLimitError`` and what had been written is removed. With ``DecompressionLimit/none``, the default, the bound is a ratio of 100: a file that expands to more than a hundred times what was downloaded fails, because nothing else would stop a small body from filling the disk while every other download's callbacks wait. A response that really is that compressible is a reason to set a limit of your own, and ``DecompressionLimit/size(_:)`` with `Int.max` asks for no bound at all. A decoder that expands a single piece of the file past the limit still holds that piece whole in memory until it returns.
+A response encoded in something that was not asked for fails the download with ``UnsupportedContentEncodingError``, even when it is gzip, deflate or brotli, which the system has decoded already. A body that is cut short or corrupt fails with what your decompressor throws, leaving what was at `destination` untouched.
+
+The decoding runs in a callback of the system's own queue and writes to the user's disk, so a body that expands far beyond what was downloaded is worth bounding.
+
+Unlike a foreground request, where the `limit` of ``Session/decompressionAlgorithms(_:limit:)`` leaves an algorithm of your own to bound itself, it does that here as well, even for an algorithm of your own, when it is ``Session/DecompressionLimit/size(_:)`` or ``Session/DecompressionLimit/ratio(_:)``. Once the decoded file passes it, the download fails with ``BackgroundDownloadDecompressionLimitError`` and what had been written is removed.
+
+With ``Session/DecompressionLimit/none``, the default, the bound is a ratio of 100: a file that expands to more than a hundred times what was downloaded fails, because nothing else would stop a small body from filling the disk while every other download's callbacks wait. A response that really is that compressible is a reason to set a limit of your own, and ``Session/DecompressionLimit/size(_:)`` with `Int.max` asks for no bound at all.
+
+A decoder that expands a single piece of the file past the limit still holds that piece whole in memory until it returns.
 
 A request that already has an `Accept-Encoding`, set with ``AcceptEncodingHeader`` say, has it replaced by the one naming your algorithms, unlike a foreground `.urlSession` request, which keeps it. A download continued from resume data finds out from that header that the file is still encoded, which is why it has to be the one RequestDL wrote.
 
-An `Accept-Encoding` you set yourself for a coding the system does not decode, such as `zstd`, without listing a decompressor for it, leaves the file as the server sent it when the download finishes in one go. Continued from resume data, the header decides: the file is decoded if a decompressor for that name is registered, and the download fails with ``BackgroundDownloadMissingDecompressorError`` if not. The same download can therefore end differently interrupted or not, and listing the decompressor in ``Session/decompressionAlgorithms(_:limit:)`` has it decoded either way.
+An `Accept-Encoding` you set yourself for a coding the system does not decode, such as `zstd`, without listing a decompressor for it, leaves the file as the server sent it when the download finishes in one go.
+
+Continued from resume data, the header decides: the file is decoded if a decompressor for that name is registered, and the download fails with ``BackgroundDownloadMissingDecompressorError`` if not. The same download can therefore end differently interrupted or not, and listing the decompressor in ``Session/decompressionAlgorithms(_:limit:)`` has it decoded either way.
 
 ### Registering your decompressors
 
@@ -95,7 +111,13 @@ BackgroundDownloads.onEvent = { event in /* ... */ }
 
 A download that needs one that is not registered fails with ``BackgroundDownloadMissingDecompressorError``. Its file is not kept, as it is encoded and the system removes it when the callback returns: schedule the download again once the decompressor is registered.
 
-Only what the request asked for is decoded. ``GzipAlgorithm``, ``DeflateAlgorithm`` and ``BrotliURLSessionOnlyAlgorithm`` can't be listed next to an algorithm of your own: they only stand for the system's decoding, and the request does not ask for them, so a response encoded with one of them is not one this download asked for. The system would decode it all the same; the list is refused anyway, because which encodings the system decodes next to a header it did not write is not something this package builds on, and that is the one place where a background download is stricter than a foreground `.urlSession` request, which accepts such a list. ``BackgroundDownloadTask/result()`` refuses such a list with ``BackgroundDownloadUnsupportedConfigurationError`` (``BackgroundDownloadUnsupportedConfigurationError/Reason/nativeAlgorithmNextToCustomAlgorithm``), instead of letting the download fail once it has finished. Leave them out and the server is asked for yours alone. A download continued from resume data is decoded, or not, by what the request that stopped asked for, so the content you pass when continuing has to list the same algorithms.
+Only what the request asked for is decoded. ``GzipAlgorithm``, ``DeflateAlgorithm`` and ``BrotliURLSessionOnlyAlgorithm`` can't be listed next to an algorithm of your own: they only stand for the system's decoding, and the request does not ask for them, so a response encoded with one of them is not one this download asked for.
+
+The system would decode it all the same; the list is refused anyway, because which encodings the system decodes next to a header it did not write is not something this package builds on. That is the one place where a background download is stricter than a foreground `.urlSession` request, which accepts such a list.
+
+``BackgroundDownloadTask/result()`` refuses such a list with ``BackgroundDownloadUnsupportedConfigurationError`` (``BackgroundDownloadUnsupportedConfigurationError/Reason/nativeAlgorithmNextToCustomAlgorithm``), instead of letting the download fail once it has finished. Leave them out and the server is asked for yours alone.
+
+A download continued from resume data is decoded, or not, by what the request that stopped asked for, so the content you pass when continuing has to list the same algorithms.
 
 > Note: Decoding runs inside the system's callback, so it counts against the time the system gives the app to handle the event, and a very slow codec on a very large file can run out of it. A list with only gzip, deflate and brotli never pays that, because the system decodes them as the bytes arrive.
 
@@ -190,7 +212,9 @@ try await BackgroundDownloadTask(
 .result()
 ```
 
-Only the file path is persisted alongside `id`/`destination` — never the key material itself. The identity is rebuilt in memory from that file the first time a challenge for that descriptor arrives in a process, and reused after that (a relaunch rebuilds it), the same way it would be for a foreground request; nothing is stored in the Keychain. This is exactly why the path has to be stable: a certificate/key backed by in-memory bytes has nothing left to rebuild from once the process that held them is gone. See ``BackgroundDownloadUnsupportedConfigurationError`` for the specific cases that still aren't supported (in-memory bytes, a pre-built certificate, or a password-protected private key).
+Only the file path is persisted alongside `id`/`destination` — never the key material itself. The identity is rebuilt in memory from that file the first time a challenge for that descriptor arrives in a process, and reused after that (a relaunch rebuilds it), the same way it would be for a foreground request; nothing is stored in the Keychain.
+
+This is exactly why the path has to be stable: a certificate/key backed by in-memory bytes has nothing left to rebuild from once the process that held them is gone. See ``BackgroundDownloadUnsupportedConfigurationError`` for the specific cases that still aren't supported (in-memory bytes, a pre-built certificate, or a password-protected private key).
 
 ## What's not supported yet
 
