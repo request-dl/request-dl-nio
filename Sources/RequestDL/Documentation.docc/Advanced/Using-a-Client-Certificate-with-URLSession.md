@@ -10,7 +10,11 @@ Your RequestDL code does not change at all. `SecureConnection { Certificates { C
 
 ### How the identity is built
 
-RequestDL turns your certificate and private key into the identity `URLSession` presents during the handshake **in memory**, pairing the two with `SecIdentityCreate`. RequestDL writes nothing to any Keychain and takes no identity from one. The only thing it does there is to clean up what an earlier version left behind (see "Items left by earlier versions"). The private key is held by the identity, so it stays in memory for as long as `URLSession` or Network.framework still use it (a short while after the session ends) and is released after that. RequestDL does not wipe the memory the key was parsed from. The Keychain's "accessible only while unlocked" protection no longer applies either: the key is as protected as the certificate and key files you configured, so a background download with a client certificate can also run while the device is locked.
+RequestDL turns your certificate and private key into the identity `URLSession` presents during the handshake **in memory**, pairing the two with `SecIdentityCreate`. RequestDL writes nothing to any Keychain and takes no identity from one. The only thing it does there is to clean up what an earlier version left behind (see "Items left by earlier versions").
+
+The private key is held by the identity, so it stays in memory for as long as `URLSession` or Network.framework still use it (a short while after the session ends) and is released after that. RequestDL does not wipe the memory the key was parsed from.
+
+The Keychain's "accessible only while unlocked" protection no longer applies either: the key is as protected as the certificate and key files you configured, so a background download with a client certificate can also run while the device is locked.
 
 This has consequences worth knowing:
 
@@ -51,9 +55,13 @@ A signed app that could use the data-protection keychain (on macOS, one with Key
 - its label is exactly `RequestDL.mtls.key.` followed by 40 lowercase hex digits that are the hash of the key's own public key, or by 64 lowercase hex digits on a key that has a 20-byte application label (the first versions' label);
 - it was created more than 24 hours ago, so it is very unlikely to be one that an older copy of your app, or another app of your team sharing the keychain group, is using right now (an older version that is still running can still be using a key made more than a day ago: it reuses an existing key instead of making a new one, so the key's age says when it was first made, not when it was last used). An item with no creation date is kept.
 
-An older version that is still running when this cleanup removes a key it is using can fail more than one request. That version builds the identity once and keeps it for as long as its client or session lives, so if the system needs the keychain item to sign with the key, every new handshake from that client can fail until the client is created again (for example when the app or extension that runs it is restarted). Whether the system needs the item was seen in the legacy macOS keychain; for the data-protection keychain it has not been checked on a device, so treat the single failed request as the best case, not as a guarantee. To avoid it, update every app and extension that shares the keychain group.
+An older version that is still running when this cleanup removes a key it is using can fail more than one request. That version builds the identity once and keeps it for as long as its client or session lives. If the system needs the keychain item to sign with the key, every new handshake from that client can fail until the client is created again (for example when the app or extension that runs it is restarted).
 
-It never touches certificates (they are public data, and an equal certificate may be yours), items that this process cannot see, or any key whose label does not match exactly. Keys of another app of your team in a keychain group shared with this one are visible to this process: only the ones that match all of the above are removed. If Security answers that it would need the user (a prompt, a locked device), it stops. It is best effort: when the process lacks the entitlement, or anything fails, nothing is removed and nothing is reported, and the next process tries again. A leftover certificate stays in the keychain: RequestDL does not remove it.
+Whether the system needs the item was seen in the legacy macOS keychain. For the data-protection keychain it has not been checked on a device, so treat the single failed request as the best case, not as a guarantee. To avoid it, update every app and extension that shares the keychain group.
+
+It never touches certificates (they are public data, and an equal certificate may be yours), items that this process cannot see, or any key whose label does not match exactly. Keys of another app of your team in a keychain group shared with this one are visible to this process: only the ones that match all of the above are removed.
+
+If Security answers that it would need the user (a prompt, a locked device), it stops. It is best effort: when the process lacks the entitlement, or anything fails, nothing is removed and nothing is reported, and the next process tries again. A leftover certificate stays in the keychain: RequestDL does not remove it.
 
 ### In the macOS login keychain: not removed
 
