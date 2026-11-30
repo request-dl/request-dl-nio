@@ -59,12 +59,15 @@ import struct Foundation.Data
 ///
 /// An image the `loader` already has in memory and that has not expired (see
 /// ``RDLImageLoader/memoryCacheTimeToLive``) is the first phase of the view, in the same frame it
-/// is created, instead of ``RDLImagePhase/empty``. What happens next depends on how the image is
-/// asked for: with a `url` that is the whole answer and no request is made, and with a `task` the
-/// request still runs and its result replaces the copy (the caller controls the cache policy,
-/// headers and credentials, and the key is their own `id`). If that request fails, the view goes
-/// to ``RDLImagePhase/failure(_:)``: a copy the request did not confirm, which may have been made
-/// for another account, is not left on screen.
+/// is created, instead of ``RDLImagePhase/empty``.
+///
+/// What happens next depends on how the image is asked for: with a `url` that is the whole answer
+/// and no request is made, and with a `task` the request still runs and its result replaces the
+/// copy (the caller controls the cache policy, headers and credentials, and the key is their own
+/// `id`).
+///
+/// If that request fails, the view goes to ``RDLImagePhase/failure(_:)``: a copy the request did
+/// not confirm, which may have been made for another account, is not left on screen.
 ///
 /// Only an image that was loaded by a `url` is the answer for a `url`. One loaded with an `id`
 /// and a `task` is not, even when its `id` is that URL's `absoluteString`: the task may have sent

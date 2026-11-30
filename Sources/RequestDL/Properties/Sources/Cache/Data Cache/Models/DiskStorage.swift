@@ -273,13 +273,14 @@ struct DiskStorage: Sendable {
     /// them is cached yet) rather than each starting their own, and always merges forward
     /// rather than caching a negative result for a key.
     ///
-    /// What a miss does not do is scan again while the last scan is still recent. Every scan
-    /// reads the names of the whole directory, so a miss per scan makes `M` lookups of keys that
-    /// are not cached over `N` entries cost `N * M`, which a screenful of new images over a
-    /// full cache turns into thousands of directory reads. A miss inside
-    /// `minimumRescanInterval` of the last scan answers `nil` straight away. This is safe for
-    /// what this instance wrote, since a write publishes its location into the index and never
-    /// depends on a scan. The one thing it can miss is an entry another instance or process
+    /// What a miss does not do is scan again while the last scan is still recent. Every scan reads
+    /// the names of the whole directory, so a miss per scan makes `M` lookups of keys that are not
+    /// cached over `N` entries cost `N * M`, which a screenful of new images over a full cache
+    /// turns into thousands of directory reads.
+    ///
+    /// A miss inside `minimumRescanInterval` of the last scan answers `nil` straight away. This is
+    /// safe for what this instance wrote, since a write publishes its location into the index and
+    /// never depends on a scan. The one thing it can miss is an entry another instance or process
     /// wrote after that scan, which becomes visible within the interval, and a cache miss on a
     /// shared directory is a cost, not a wrong answer.
     ///
@@ -1438,13 +1439,15 @@ struct DiskStorage: Sendable {
     ///
     /// Only the entry of `targetKey`, the one the caller is about to read, is looked into. The
     /// newest directory of that key that is whole wins, checked without the retry budget. An
-    /// incomplete one next to it is looked at too: when it has sat untouched for `orphanAge` it
-    /// is what a write cut short by the process being killed leaves, and it is removed. When
-    /// none is whole, the newest of the incomplete ones that remain is given the full budget,
-    /// which covers a file another process wrote a moment ago that a stat has not seen yet. A
-    /// key whose directories are all orphans costs no retry at all. Every other key is recorded
-    /// as found, unchecked: it is checked when it is looked up, and an entry that turns out to
-    /// be gone is dropped from the index then.
+    /// incomplete one next to it is looked at too: when it has sat untouched for `orphanAge` it is
+    /// what a write cut short by the process being killed leaves, and it is removed.
+    ///
+    /// When none is whole, the newest of the incomplete ones that remain is given the full budget,
+    /// which covers a file another process wrote a moment ago that a stat has not seen yet. A key
+    /// whose directories are all orphans costs no retry at all.
+    ///
+    /// Every other key is recorded as found, unchecked: it is checked when it is looked up, and an
+    /// entry that turns out to be gone is dropped from the index then.
     ///
     /// Several directories for one key (a write that lost a race, a revalidation) are not
     /// ambiguous: the newest wins.

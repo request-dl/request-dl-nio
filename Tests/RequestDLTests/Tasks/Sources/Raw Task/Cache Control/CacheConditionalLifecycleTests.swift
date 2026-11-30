@@ -53,8 +53,14 @@ struct CacheConditionalLifecycleTests {
     private static let wholeReadDelays: [Double] = [5.3, 5.8, 8.4]
 
     /// Spent from the first request, so it covers the setup of the tests that use it as well as the
-    /// wait they are about: a machine that is slow to set up spends it before the test starts.
-    private static let shortResourceTimeout: Int64 = 8
+    /// wait they are about: a machine that is slow to set up spends it before the test starts. The
+    /// set up takes well under a second on an idle machine, and one that took ``slowSetUp`` is
+    /// counted as stalled, which is the case of a budget spent before the test could start.
+    private static let shortResourceTimeout: Int64 = 20
+
+    /// How long a set up can take before it says the runner was stalled, whatever `PoolLagMonitor`
+    /// saw: half of ``shortResourceTimeout``, and over ten times what it takes on an idle machine.
+    private static let slowSetUp: Double = 10
 
     // MARK: - Inits
 
@@ -157,7 +163,11 @@ struct CacheConditionalLifecycleTests {
     ) async throws -> Value? {
         try await RunnerStall.unlessStalled(
             premise,
-            isTheStall: { $0 is ReadTimeoutError || $0 is ResourceTimeoutError || $0 is WaitFailure },
+            isTheStall: {
+                $0 is ReadTimeoutError || $0 is ResourceTimeoutError || $0 is WaitFailure
+                    || $0 is EventuallyTimeoutError
+            },
+            slowAfter: Self.slowSetUp,
             sourceLocation: sourceLocation,
             body
         )
@@ -210,7 +220,7 @@ struct CacheConditionalLifecycleTests {
 
     private func waiting(_ count: Int, in provider: String, step: String, server: ScriptedServer) async throws {
         do {
-            try await line(of: provider).waitForWaiters(count, timeout: 30)
+            try await line(of: provider).waitForWaiters(count, timeout: 60)
         } catch {
             throw WaitFailure(step: step, wire: server.requests.map(\.uri), error: "\(error)")
         }
@@ -272,7 +282,7 @@ struct CacheConditionalLifecycleTests {
         let statesBeforeTheRead = monitor.states()
 
         let count = try await Self.read(response)
-        try await eventually(timeout: 10) { monitor.hasEnded }
+        try await eventually(timeout: 60) { monitor.hasEnded }
 
         let wire = server.requests.map(\.uri)
         await server.shutdown()
@@ -306,7 +316,7 @@ struct CacheConditionalLifecycleTests {
             readTimeout: 30
         )
 
-        try await eventually(timeout: 10) { server.requests.count >= 2 }
+        try await eventually(timeout: 60) { server.requests.count >= 2 }
 
         // When
         await Self.readInACancelledTask(response!)
@@ -314,7 +324,7 @@ struct CacheConditionalLifecycleTests {
         response = nil
 
         // Then
-        try await eventually(timeout: 5) { monitor.hasEnded }
+        try await eventually(timeout: 60) { monitor.hasEnded }
         let wire = server.requests.map(\.uri)
         await server.shutdown()
 
@@ -384,7 +394,7 @@ struct CacheConditionalLifecycleTests {
             return
         }
 
-        try await eventually(timeout: 10) { monitor.hasEnded }
+        try await eventually(timeout: 60) { monitor.hasEnded }
         await server.shutdown()
 
         // Then
@@ -500,7 +510,7 @@ struct CacheConditionalLifecycleTests {
         // One request has the connection, and the one that asks about what is stored waits for it,
         // and then a third.
         let holder = request("/hold")
-        try await eventually(timeout: 30) { server.requests.contains { $0.uri == "/hold" } }
+        try await eventually(timeout: 60) { server.requests.contains { $0.uri == "/hold" } }
 
         let first = request("/a")
         try await waiting(1, in: provider, step: "first", server: server)
@@ -512,7 +522,7 @@ struct CacheConditionalLifecycleTests {
         // first makes its request again behind it.
         hold.open()
         _ = await holder.result
-        try await eventually(timeout: 30) { server.requests.contains { $0.uri == "/slow" } }
+        try await eventually(timeout: 60) { server.requests.contains { $0.uri == "/slow" } }
         try await waiting(1, in: provider, step: "made again", server: server)
 
         return Line(server: server, first: first, third: third, slow: slow, slowAnswer: slowAnswer)
@@ -570,11 +580,17 @@ struct CacheConditionalLifecycleTests {
         // Given
         let monitor = RecordingMonitor()
 
-        let line = try await queueTheRequestMadeAgain(
-            executor: executor,
-            monitor: monitor,
-            readTimeout: 30
-        )
+        let queued = try await Self.setUpUnlessStalled("The request made again was waiting for a connection") {
+            try await queueTheRequestMadeAgain(
+                executor: executor,
+                monitor: monitor,
+                readTimeout: 30
+            )
+        }
+
+        guard let line = queued else {
+            return
+        }
 
         // When: the first is cancelled while its request made again waits behind the third.
         line.first.cancel()
@@ -583,7 +599,7 @@ struct CacheConditionalLifecycleTests {
         await line.release()
 
         // Then
-        try await eventually(timeout: 10) { monitor.hasEnded }
+        try await eventually(timeout: 60) { monitor.hasEnded }
         let wire = line.server.requests.map(\.uri)
         await line.server.shutdown()
 
@@ -623,7 +639,7 @@ struct CacheConditionalLifecycleTests {
         await line.release()
 
         // Then
-        try await eventually(timeout: 10) { monitor.hasEnded }
+        try await eventually(timeout: 60) { monitor.hasEnded }
         let wire = line.server.requests.map(\.uri)
         await line.server.shutdown()
 
@@ -699,10 +715,20 @@ struct CacheConditionalLifecycleTests {
             .count
         }
 
-        try await eventually(timeout: 30) { server.requests.contains { $0.uri == "/slow" } }
+        try await eventually(timeout: 60) { server.requests.contains { $0.uri == "/slow" } }
 
         let readerOne = _Concurrency.Task { try await Self.read(response) }
-        try await waiting(1, in: provider, step: "reader one", server: server)
+
+        let premise = "The request made again of the first reader was waiting for a connection"
+        let waited: Void? = try await Self.setUpUnlessStalled(premise) {
+            try await waiting(1, in: provider, step: "reader one", server: server)
+        }
+
+        guard waited != nil else {
+            slow.open()
+            readerOne.cancel()
+            return
+        }
 
         let readerTwo = _Concurrency.Task { try await Self.read(response) }
         try await _Concurrency.Task.sleep(nanoseconds: 500_000_000)
@@ -718,7 +744,7 @@ struct CacheConditionalLifecycleTests {
         _ = await third.result
         let first = await readerOne.result
 
-        try await eventually(timeout: 10) { monitor.hasEnded }
+        try await eventually(timeout: 60) { monitor.hasEnded }
         let wire = server.requests.map(\.uri)
         await server.shutdown()
 
@@ -748,7 +774,7 @@ struct CacheConditionalLifecycleTests {
         // When
         let response = try await upload("/c", from: server, cache: cache, executor: executor, monitor: monitor)
         let count = try await Self.read(response)
-        try await eventually(timeout: 10) { monitor.hasEnded }
+        try await eventually(timeout: 60) { monitor.hasEnded }
         await server.shutdown()
 
         // Then

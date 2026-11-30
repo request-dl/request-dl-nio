@@ -50,12 +50,15 @@ public struct IETFResumableUpload: ResumableUploadProtocol {
 ///
 /// The upload is created by a `POST` to the URL of the request that was written, whatever its
 /// method, with the length of the body, and the body is sent to the upload the server answers with.
+///
 /// What the request that was written means is only where the endpoint is and what to authenticate
 /// with: a `Content-Type` is carried as the `filetype` of the upload's metadata, and the response
 /// to the request that completes the upload is tus's, which has no body, and not a response of the
-/// application. The length of the body has to be known up front, so a body that is compressed as
-/// it is sent (see ``Property/compression(_:onDuplicateHeader:shouldCompressBodyData:)``) is
-/// compressed first, once, and what is sent is what that produced.
+/// application.
+///
+/// The length of the body has to be known up front, so a body that is compressed as it is sent (see
+/// ``Property/compression(_:onDuplicateHeader:shouldCompressBodyData:)``) is compressed first,
+/// once, and what is sent is what that produced.
 public struct TUSResumableUpload: ResumableUploadProtocol {
 
     @_spi(Private)

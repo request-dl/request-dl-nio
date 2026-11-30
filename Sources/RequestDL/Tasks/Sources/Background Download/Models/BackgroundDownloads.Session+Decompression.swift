@@ -319,14 +319,17 @@ extension BackgroundDownloads.Session {
     /// `br`) is the app's own, and decides nothing here: a request that took over `Accept-Encoding`
     /// never lists them (a list that does, or a `Decompressor` of your own named like one, is
     /// refused when the download is scheduled, see `takingOverAcceptEncoding(of:for:)`), so they
-    /// only show up when the app set the header, or the system added it. Such a download is decoded by the system and what it did not decode is
-    /// delivered as it came, the same answer a new download with that header gets. Without this, a
-    /// header like `gzip, deflate, br, zstd` written by the app, that was delivered raw the first
-    /// time, would download all of the file again and fail with
-    /// ``BackgroundDownloadMissingDecompressorError`` for `zstd`, with no resume data. What is
-    /// left after the others are removed cannot be told from a takeover by the header alone, so a
-    /// header with custom names only (`zstd`) still decides, and fails without a decompressor, as
-    /// a takeover does.
+    /// only show up when the app set the header, or the system added it.
+    ///
+    /// Such a download is decoded by the system and what it did not decode is delivered as it came,
+    /// the same answer a new download with that header gets. Without this, a header like `gzip,
+    /// deflate, br, zstd` written by the app, that was delivered raw the first time, would download
+    /// all of the file again and fail with ``BackgroundDownloadMissingDecompressorError`` for
+    /// `zstd`, with no resume data.
+    ///
+    /// What is left after the others are removed cannot be told from a takeover by the header
+    /// alone, so a header with custom names only (`zstd`) still decides, and fails without a
+    /// decompressor, as a takeover does.
     static func acceptedEncodings(
         _ decompression: [any Internals.DecompressionAlgorithm]?,
         resumedFrom request: URLRequest?

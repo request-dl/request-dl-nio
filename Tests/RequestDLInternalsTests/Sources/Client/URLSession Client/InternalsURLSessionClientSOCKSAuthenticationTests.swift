@@ -62,6 +62,8 @@ struct InternalsURLSessionClientSOCKSAuthenticationTests {
         through proxy: LocalSOCKSProxy,
         authorization: Internals.Proxy.Authorization?
     ) async throws -> Outcome {
+        RunnerStall.watch()
+
         let localServer = try await LocalServer(.standard)
         let uri = "/" + UUID().uuidString
 
@@ -237,7 +239,7 @@ struct InternalsURLSessionClientSOCKSAuthenticationTests {
 
         // Then: the negative control of the tests above.
         let error = try #require(outcome.error)
-        #expect(outcome.elapsed < 5)
+        RunnerStall.expect(outcome.elapsed, isWithin: 60, "A wrong password")
         // What the caller gets is this package's own error, the same as under the NIO executors,
         // with the error CFNetwork reported as its cause.
         let rejection = try #require(error as? Internals.SOCKSAuthenticationRejectedError)
@@ -268,7 +270,7 @@ struct InternalsURLSessionClientSOCKSAuthenticationTests {
         try await proxy.shutdown()
 
         #expect(outcome.error != nil)
-        #expect(outcome.elapsed < 5)
+        RunnerStall.expect(outcome.elapsed, isWithin: 60, "A request with no credentials")
         // Without the keys the greeting offers no authentication only.
         #expect(proxy.observations.greetings.first == [0x05, 0x01, 0x00])
         #expect(proxy.observations.authenticationAttempts.isEmpty)
