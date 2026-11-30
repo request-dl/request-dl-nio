@@ -58,6 +58,23 @@ struct CacheBodyEncodingTests {
         .result()
     }
 
+    /// Until the first response is in the cache: the write finishes after the body was read, and
+    /// a request made before it would go to the network whatever the cache decides.
+    private func waitUntilStored(at server: Server, suite: String) async throws {
+        let cache = DataCache(suiteName: suite)
+        let key = "http://127.0.0.1:\(server.port)/resource"
+
+        for _ in 0..<200 {
+            if await cache.getCachedData(forKey: key, policy: .all) != nil {
+                return
+            }
+
+            try await Task.sleep(for: .milliseconds(25))
+        }
+
+        Issue.record("The first response was never stored")
+    }
+
     /// A session with decompression off stored the compressed bytes. A session that decodes would
     /// be given them, labelled gzip, where the network gives it the decoded body.
     @Test(arguments: [false, true])
@@ -72,6 +89,7 @@ struct CacheBodyEncodingTests {
 
         // When
         let stored = try await fetch(from: server, suite: suite, algorithms: [])
+        try await waitUntilStored(at: server, suite: suite)
         let decoded = try await fetch(from: server, suite: suite, algorithms: [.gzip, .deflate])
 
         // Then
@@ -93,6 +111,7 @@ struct CacheBodyEncodingTests {
 
         // When
         let stored = try await fetch(from: server, suite: suite, algorithms: [.gzip, .deflate])
+        try await waitUntilStored(at: server, suite: suite)
         let raw = try await fetch(from: server, suite: suite, algorithms: [])
 
         // Then
@@ -113,6 +132,7 @@ struct CacheBodyEncodingTests {
 
         // When
         let first = try await fetch(from: server, suite: suite, algorithms: [.gzip, .deflate])
+        try await waitUntilStored(at: server, suite: suite)
         let second = try await fetch(from: server, suite: suite, algorithms: [.gzip, .deflate])
 
         // Then
