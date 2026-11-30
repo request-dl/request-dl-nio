@@ -140,7 +140,7 @@ A response with `Cache-Control: no-store` is never stored. One with `no-cache` i
 
 A `POST`, `PUT`, `PATCH` or `DELETE` is never cached. When one succeeds (a `2xx` or `3xx` response), it removes what is stored for its URL, as RFC 9111 section 4.4 asks of a cache. After `PUT /me`, the next `GET /me` goes to the origin, whatever freshness the stored response had. An error response leaves the entry in place.
 
-The write has to be made with a cache configured, for example with ``Property/cachePolicy(_:)``, since that is what tells it which cache to look after. A write sent without one does not touch the cache, and neither does a `Location` or `Content-Location` of the response; remove those yourself with ``RequestDL/DataCache/remove(forKey:)`` if you need to.
+The write has to be made with a cache configured, for example with ``RequestDL/Property/cachePolicy(_:)``, since that is what tells it which cache to look after. A write sent without one does not touch the cache, and neither does a `Location` or `Content-Location` of the response; remove those yourself with ``RequestDL/DataCache/remove(forKey:)`` if you need to.
 
 ### Large responses and a slow cache
 
