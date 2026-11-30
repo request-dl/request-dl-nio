@@ -19,14 +19,15 @@ public enum CacheStrategy: Sendable, Hashable {
 
     /// Reloads and revalidates cached data.
     ///
-    /// The stored response is confirmed with the origin first, with a `HEAD` request that carries its
-    /// `ETag` and `Last-Modified` as `If-None-Match` and `If-Modified-Since`, and used if the origin
-    /// says it did not change (`304`, or the same validators and `Content-Length`), whatever its
-    /// freshness. One with no validator is loaded again, without the `HEAD`. A server that does not
-    /// answer `HEAD`, or a URL signed for `GET` only, costs a `HEAD` and then the full load, and so
-    /// does one whose `HEAD` states another `Content-Length` than its `GET` (some send none, or
-    /// `0`, for `HEAD`): the stored response is not confirmed by a `HEAD` that disagrees on its
-    /// size.
+    /// The stored response is confirmed with the origin first, with a `HEAD` request that carries
+    /// its `ETag` and `Last-Modified` as `If-None-Match` and `If-Modified-Since`, and used if the
+    /// origin says it did not change (`304`, or the same validators and `Content-Length`), whatever
+    /// its freshness. One with no validator is loaded again, without the `HEAD`.
+    ///
+    /// A server that does not answer `HEAD`, or a URL signed for `GET` only, costs a `HEAD` and
+    /// then the full load, and so does one whose `HEAD` states another `Content-Length` than its
+    /// `GET` (some send none, or `0`, for `HEAD`): the stored response is not confirmed by a `HEAD`
+    /// that disagrees on its size.
     case reloadAndValidateCachedData
 
     /// Returns cached data if it is fresh, otherwise performs a load from the source.

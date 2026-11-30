@@ -69,6 +69,7 @@ import struct Foundation.URL
 /// ``BackgroundDownloadUnsupportedConfigurationError``
 /// (``BackgroundDownloadUnsupportedConfigurationError/Reason/cookieJar`` and
 /// ``BackgroundDownloadUnsupportedConfigurationError/Reason/proxy``) instead of ignoring them.
+///
 /// Without them the system's own storage and settings apply, so a background download is not the
 /// "no cookies" a foreground request is. A ``SystemProxy`` is not refused, whatever network the
 /// device is on: it asks for the system's proxy settings, which are the ones a background download
@@ -136,12 +137,16 @@ import struct Foundation.URL
 /// or such a download fails with ``BackgroundDownloadMissingDecompressorError``. The progress is
 /// in the encoded bytes, as that is what travels.
 ///
-/// ``GzipAlgorithm``, ``DeflateAlgorithm`` and ``BrotliURLSessionOnlyAlgorithm`` can't be listed next
-/// to an algorithm of your own: they only stand for the system's decoding, and the request does not
-/// ask for them, so a response encoded with one of them is not one this download asked for. The
-/// system would decode it all the same, but which encodings it decodes next to a header it did not
-/// write is not something this package builds on, so a background download is stricter here than a
-/// foreground `.urlSession` request, which accepts such a list. ``result()`` refuses such a list with ``BackgroundDownloadUnsupportedConfigurationError``, and
+/// ``GzipAlgorithm``, ``DeflateAlgorithm`` and ``BrotliURLSessionOnlyAlgorithm`` can't be listed
+/// next to an algorithm of your own: they only stand for the system's decoding, and the request
+/// does not ask for them, so a response encoded with one of them is not one this download asked
+/// for.
+///
+/// The system would decode it all the same, but which encodings it decodes next to a header it did
+/// not write is not something this package builds on, so a background download is stricter here
+/// than a foreground `.urlSession` request, which accepts such a list.
+///
+/// ``result()`` refuses such a list with ``BackgroundDownloadUnsupportedConfigurationError``, and
 /// not later, when the download is done. Leave them out and the server is asked for yours alone.
 ///
 /// ## Client certificates
