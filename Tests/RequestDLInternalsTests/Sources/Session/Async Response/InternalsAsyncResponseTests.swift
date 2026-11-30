@@ -227,7 +227,10 @@ struct InternalsAsyncResponseTests {
 
         func open() {
             isOpen = true
-            waiters.forEach { $0.resume() }
+            for waiter in waiters {
+                waiter.resume()
+            }
+
             waiters = []
         }
 
@@ -302,13 +305,17 @@ struct InternalsAsyncResponseTests {
         let calls = Calls()
 
         let replacement = response()
-        replacement.head.append(.success(.init(
-            url: "https://127.0.0.1",
-            status: .init(code: 200, reason: "OK"),
-            version: .init(minor: .zero, major: 1),
-            headers: .init(),
-            isKeepAlive: false
-        )))
+        replacement.head.append(
+            .success(
+                .init(
+                    url: "https://127.0.0.1",
+                    status: .init(code: 200, reason: "OK"),
+                    version: .init(minor: .zero, major: 1),
+                    headers: .init(),
+                    isKeepAlive: false
+                )
+            )
+        )
         replacement.upload.close()
         replacement.head.close()
         replacement.download.close()
