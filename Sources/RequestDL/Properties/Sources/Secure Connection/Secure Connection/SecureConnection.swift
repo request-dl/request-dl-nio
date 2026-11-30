@@ -31,6 +31,12 @@ import RequestDLInternals
 /// it, silently dropping, for example, an ``SPKIPinning`` or a ``TrustRoots``. If you relied on
 /// that reset, write `SecureConnection(.override)`.
 ///
+/// > Warning: What is kept includes a weaker setting. A `.verification(.none)` declared before the
+/// `SecureConnection`, in a shared base property or a debugging helper for instance, stays in
+/// effect after a later `SecureConnection { TrustRoots(...) }`, which used to turn full
+/// verification back on by replacing it. Check what is declared before a `SecureConnection`, or
+/// start from a blank configuration with `SecureConnection(.override)`.
+///
 /// > Note: ``TrustRoots``, ``Certificates``, ``AdditionalTrustRoots``, ``PrivateKey``,
 /// ``PSKIdentity``, and ``DefaultTrustRoots`` don't require nesting inside a `SecureConnection`:
 /// each creates the underlying secure connection configuration on its own the first time it's
@@ -351,6 +357,13 @@ public struct SecureConnection<Content: Property>: Property {
     #endif
 
     /// Sets the certificate verification setting for the secure connection.
+    ///
+    /// - Warning: ``CertificateVerification/none`` also turns off ``SPKIPinning`` under
+    /// ``Session/Executor/nio`` and ``Session/Executor/urlSession``: a connection to a server with
+    /// any certificate, whatever its key, is accepted there, while Network.framework still
+    /// enforces the pins. To pin a key and skip the certificate authorities, there is no
+    /// combination that every executor honors; keep verification on and trust your own authority
+    /// with ``TrustRoots``.
     ///
     /// - Parameter verification: The certificate verification setting.
     /// - Returns: A modified `SecureConnection` with the certificate verification setting set.

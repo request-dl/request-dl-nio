@@ -23,6 +23,8 @@ As supported by SwiftNIO, we have the following definitions:
 > Note: ``RequestDL/TrustRoots``, ``RequestDL/DefaultTrustRoots``, ``RequestDL/AdditionalTrustRoots``, ``RequestDL/Certificates``, ``RequestDL/PrivateKey``, ``RequestDL/PSKIdentity``, and ``RequestDL/SPKIPinning`` can each be declared on their own — RequestDL creates the underlying secure connection configuration automatically the first time one of them is resolved. Wrap them in ``RequestDL/SecureConnection`` only when you also need to configure a setting that lives directly on it, such as the TLS version range or cipher suites (see "TLS settings" below).
 
 > Important: **Behavior change.** A ``RequestDL/SecureConnection`` used to replace everything declared before it, silently dropping, for example, an ``RequestDL/SPKIPinning`` or a ``RequestDL/TrustRoots``. It now builds on top of what was declared before it (``RequestDL/SecureConnectionMode/merging``, the default): pins, trust roots, client certificates and the rest are kept, and only what the ``RequestDL/SecureConnection`` itself configures is applied over them, winning over the same setting declared before. To get the previous behavior, write ``RequestDL/SecureConnection/init(_:)`` with ``RequestDL/SecureConnectionMode/override``.
+>
+> What is kept includes a weaker setting: a `.verification(.none)` declared before a ``RequestDL/SecureConnection`` stays in effect after it, where the old behavior turned full verification back on by replacing it. Check what a shared base property declares before a ``RequestDL/SecureConnection``.
 > ```swift
 > SPKIPinning {
 >     SPKIHash("base64-active-pin")
@@ -67,6 +69,8 @@ SecureConnection {
     }
 }
 ```
+
+> Warning: Pins are not enforced when certificate verification is off. With `.verification(.none)` (see ``RequestDL/CertificateVerification``), the `.nio` and `.urlSession` executors accept any certificate, whatever its key, because the pin check is part of the trust evaluation that `.none` opts out of. Network.framework still enforces the pins, so the same request can be accepted by one executor and refused by another. RequestDL logs a warning when it sees the combination, but only if you configured a logger. Keep verification on when you pin.
 
 > Warning: Always deploy non-empty backup pins in production. Omitting backup pins risks catastrophic service disruption during certificate rotation. Deploy backup pins ≥30 days before certificate expiration.
 

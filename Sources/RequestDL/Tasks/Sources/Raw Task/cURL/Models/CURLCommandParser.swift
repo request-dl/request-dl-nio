@@ -100,7 +100,7 @@ enum CURLCommandParser {
                 explicitMethod = try value(for: token)
 
             case "-H", "--header":
-                let (name, headerValue) = try splitOnce(try value(for: token), separator: ":")
+                let (name, headerValue) = try splitOnce(try value(for: token), separator: ":", token: token)
 
                 // curl removes the header when the value is empty (`-H 'Accept:'`).
                 if headerValue.isEmpty {
@@ -138,17 +138,17 @@ enum CURLCommandParser {
                     throw CURLParsingError(.unsupportedFlag, token: token)
                 }
 
-                formItems.append(try makeFormItem(field))
+                formItems.append(try makeFormItem(field, flag: token))
 
             // Text only: curl reads no `@file`, no `<file` and no `;type=` here, so the value is
             // what it says. It is what the descriptor writes for a text field, and what keeps one
             // that starts with `@` or `<` from being read as a file.
             case "--form-string":
                 let field = try value(for: token)
-                formItems.append(try makeFormString(field))
+                formItems.append(try makeFormString(field, flag: token))
 
             case "-u", "--user":
-                let (username, password) = try splitOnce(try value(for: token), separator: ":")
+                let (username, password) = try splitOnce(try value(for: token), separator: ":", token: token)
                 let credentialToken = Data("\(username):\(password)".utf8).base64EncodedString()
                 configuration.headers.set(name: "Authorization", value: "Basic \(credentialToken)")
 
@@ -158,7 +158,7 @@ enum CURLCommandParser {
                 // Same rule as a second bare trailing URL below: only one URL total, from whichever
                 // form names it. A repeated `--url` is rejected, just like a bare argument.
                 guard url == nil else {
-                    throw CURLParsingError(.unsupportedFlag, token: urlValue)
+                    throw CURLParsingError(.unsupportedFlag, token: "second URL")
                 }
 
                 url = urlValue
@@ -174,7 +174,7 @@ enum CURLCommandParser {
 
                 // `-1` is curl's "no limit". Any other negative number is not a count.
                 guard let count = Int(rawValue), count >= -1 else {
-                    throw CURLParsingError(.malformedArgument, token: rawValue)
+                    throw CURLParsingError(.malformedArgument, token: token)
                 }
 
                 maxRedirects = count < 0 ? .max : count
@@ -221,7 +221,7 @@ enum CURLCommandParser {
 
             case "--resolve":
                 try require(.dnsOverrides, for: token)
-                let (host, address) = try makeDNSOverride(try value(for: token))
+                let (host, address) = try makeDNSOverride(try value(for: token), flag: token)
                 dnsOverrides[host] = address
 
             case "--compressed":
@@ -257,11 +257,12 @@ enum CURLCommandParser {
 
             default:
                 guard !token.hasPrefix("-") else {
-                    throw CURLParsingError(.unsupportedFlag, token: token)
+                    throw CURLParsingError(.unsupportedFlag, token: flagPart(of: token))
                 }
 
+                // A second URL: the error names no token, since a URL can carry credentials.
                 guard url == nil else {
-                    throw CURLParsingError(.unsupportedFlag, token: token)
+                    throw CURLParsingError(.unsupportedFlag, token: "second URL")
                 }
 
                 url = token
@@ -438,11 +439,18 @@ enum CURLCommandParser {
         return authorization
     }
 
-    /// Parses `[scheme://][user[:password]@]host[:port]` (curl's `-x`/`--proxy` argument) into
-    /// an `Internals.Proxy`. `socks`/`socks4`/`socks4a`/`socks5`/`socks5h` schemes all map to
-    /// `.socks`, since `Internals.Proxy.ConnectionProtocol` doesn't distinguish SOCKS versions.
-    /// Defaults to `.http` when no scheme is given, and to port 1080 when no port is given,
-    /// matching curl's own defaults.
+    /// Parses `[scheme://][user[:password]@]host[:port][/path]` (curl's `-x`/`--proxy` argument)
+    /// into an `Internals.Proxy`, through ``Internals/Proxy/Locator``, the same reader the
+    /// environment variables go through. `socks`/`socks4`/`socks4a`/`socks5`/`socks5h` schemes all
+    /// map to `.socks`, since `Internals.Proxy.ConnectionProtocol` doesn't distinguish SOCKS
+    /// versions. Defaults to `.http` when no scheme is given, and to port 1080 when no port is
+    /// given, matching curl's own defaults.
+    ///
+    /// Any other scheme is refused, `https://` included: curl opens TLS to such a proxy, and this
+    /// package would send `CONNECT` and the credentials to it in plaintext.
+    ///
+    /// A path after the host is dropped, as curl does (`http://proxy:8080/`), and an IPv6 host is
+    /// written in brackets (`http://[::1]:8080`).
     ///
     /// The user name and the password of a proxy are percent-decoded, as curl does for the
     /// credentials in a proxy URL (`socks5://us%40er:p%3Ass@host`, `http://us%40er:p%3Ass@host`),
@@ -450,48 +458,29 @@ enum CURLCommandParser {
     /// Credentials that do not decode (`%zz`, bytes that are not UTF-8) are an error.
     ///
     /// Every error names `flag` (the one the user typed) and never `value`, which can hold the
-    /// credentials.
+    /// credentials. The one exception is the scheme of a refused proxy, which is no secret.
     private static func makeProxy(_ value: String, flag: String) throws -> Internals.Proxy {
-        var remainder = Substring(value)
-        var connectionProtocol: Internals.Proxy.ConnectionProtocol = .http
-
-        // Neither `range(of:)` (Foundation, unavailable under `FoundationEssentials`/Linux) nor
-        // `firstRange(of:)` (stdlib, but gated to macOS 13/iOS 16, newer than this package's
-        // macOS 12/iOS 15 minimum; see `URLOverrideEndpoint.init?(baseURL:)` for the same
-        // constraint) is used here. A scheme, when present, is always at the very start, so the
-        // first `:` followed by `//` is unambiguous: an earlier `:` inside `user:pass@host:port`
-        // (no scheme) is never followed by `//`, so `hasPrefix("//")` alone tells the two apart.
-        if let colonIndex = remainder.firstIndex(of: ":"),
-            remainder[remainder.index(after: colonIndex)...].hasPrefix("//")
+        // The scheme is judged before the rest is read, so that `https://` with nothing after it
+        // is refused for its scheme and not reported as malformed.
+        if let scheme = Internals.Proxy.Locator.scheme(of: value),
+            Internals.Proxy.Locator.connection(forScheme: scheme) == nil
         {
-            connectionProtocol =
-                remainder[remainder.startIndex..<colonIndex]
-                    .lowercased()
-                    .hasPrefix("socks") ? .socks : .http
+            throw CURLParsingError(.unsupportedFlag, token: "\(flag) \(scheme)://")
+        }
 
-            remainder = remainder[remainder.index(colonIndex, offsetBy: 3)...]
+        guard
+            let locator = Internals.Proxy.Locator(value),
+            let connectionProtocol = locator.connection
+        else {
+            throw CURLParsingError(.malformedArgument, token: flag)
         }
 
         var authorization: Internals.Proxy.Authorization?
 
-        if let atIndex = remainder.lastIndex(of: "@") {
-            let credentials = remainder[remainder.startIndex..<atIndex]
-            remainder = remainder[remainder.index(after: atIndex)...]
-
-            let username: String
-            let password: String
-
-            if let colonIndex = credentials.firstIndex(of: ":") {
-                username = String(credentials[credentials.startIndex..<colonIndex])
-                password = String(credentials[credentials.index(after: colonIndex)...])
-            } else {
-                username = String(credentials)
-                password = ""
-            }
-
+        if let username = locator.encodedUsername {
             guard
                 let decodedUsername = username.removingPercentEscapes,
-                let decodedPassword = password.removingPercentEscapes
+                let decodedPassword = (locator.encodedPassword ?? "").removingPercentEscapes
             else {
                 throw CURLParsingError(.malformedArgument, token: flag)
             }
@@ -504,29 +493,9 @@ enum CURLCommandParser {
             )
         }
 
-        guard !remainder.isEmpty else {
-            throw CURLParsingError(.malformedArgument, token: flag)
-        }
-
-        guard
-            let colonIndex = remainder.lastIndex(of: ":"),
-            let port = Int(remainder[remainder.index(after: colonIndex)...])
-        else {
-            return Internals.Proxy(
-                host: String(remainder),
-                port: 1080,
-                connection: connectionProtocol,
-                authorization: authorization
-            )
-        }
-
-        guard (0...65_535).contains(port) else {
-            throw CURLParsingError(.malformedArgument, token: flag)
-        }
-
         return Internals.Proxy(
-            host: String(remainder[remainder.startIndex..<colonIndex]),
-            port: port,
+            host: locator.host,
+            port: locator.port ?? 1080,
             connection: connectionProtocol,
             authorization: authorization
         )
@@ -536,7 +505,7 @@ enum CURLCommandParser {
     /// validated) but then dropped: `Internals.Session.Configuration.dnsOverride` is a plain
     /// `[hostname: address]` dictionary with no port dimension to carry it in, so a `--resolve`
     /// override applies to every port on that host, not only the one named.
-    private static func makeDNSOverride(_ value: String) throws -> (host: String, address: String) {
+    private static func makeDNSOverride(_ value: String, flag: String) throws -> (host: String, address: String) {
         let components = value.split(separator: ":", maxSplits: 2, omittingEmptySubsequences: false)
 
         guard
@@ -546,7 +515,7 @@ enum CURLCommandParser {
             (0...65_535).contains(port),
             !components[2].isEmpty
         else {
-            throw CURLParsingError(.malformedArgument, token: value)
+            throw CURLParsingError(.malformedArgument, token: flag)
         }
 
         return (String(components[0]), String(components[2]))
@@ -673,11 +642,43 @@ enum CURLCommandParser {
         }
     }
 
+    /// The short flags of the subset that take no value, which curl lets be written together
+    /// (`-sSL`).
+    private static let flagsWithoutAValue: Set<Character> = ["s", "S", "v", "i", "L", "G", "k", "#"]
+
+    /// The part of an unrecognized token that is the flag, for an error. The tokenizer does not
+    /// split a value that is written attached to its flag, and curl allows `-uadmin:secret`,
+    /// `-HAuthorization:...` and `--user=admin:secret`, so the whole token can hold a credential.
+    ///
+    /// A long flag is cut at its `=` (or `:`, which no flag name has). A short one is cut after the
+    /// first letter that is not a flag that takes no value, since curl lets those be written
+    /// together (`-sSuadmin:secret` is `-s`, `-S` and `-u` with a value): that letter is the flag
+    /// that was refused. A token made only of flags that take no value (`-sSL`) holds no secret and
+    /// is kept. A token that was cut says so, so that `-u` is not taken for a flag that is not
+    /// supported at all.
+    private static func flagPart(of token: String) -> String {
+        let attached = " with a value attached"
+
+        if token.hasPrefix("--") {
+            return token.firstIndex(where: { $0 == "=" || $0 == ":" }).map { String(token[..<$0]) + attached } ?? token
+        }
+
+        let letters = token.dropFirst()
+
+        guard let index = letters.firstIndex(where: { !flagsWithoutAValue.contains($0) }) else {
+            return token
+        }
+
+        let flag = "-" + String(letters[index])
+
+        return letters.index(after: index) < letters.endIndex ? flag + attached : flag
+    }
+
     /// Parses one `--form-string` field: `name=value`, the value as it is.
-    private static func makeFormString(_ field: String) throws -> FormItem {
+    private static func makeFormString(_ field: String, flag: String) throws -> FormItem {
         // Not `splitOnce`: it trims the value, and this one is taken literally.
         guard let separator = field.firstIndex(of: "=") else {
-            throw CURLParsingError(.malformedArgument, token: field)
+            throw CURLParsingError(.malformedArgument, token: flag)
         }
 
         return FormItem(
@@ -694,8 +695,8 @@ enum CURLCommandParser {
     }
 
     /// Parses one `-F`/`--form` field: `name=value`, or `name=@path;type=mime` for a file.
-    private static func makeFormItem(_ field: String) throws -> FormItem {
-        let (name, rawValue) = try splitOnce(field, separator: "=", context: field)
+    private static func makeFormItem(_ field: String, flag: String) throws -> FormItem {
+        let (name, rawValue) = try splitOnce(field, separator: "=", token: flag)
 
         guard rawValue.hasPrefix("@") else {
             let (verbatim, contentType) = splittingParameter(rawValue, prefix: "type=")
@@ -752,10 +753,10 @@ enum CURLCommandParser {
     private static func splitOnce(
         _ string: String,
         separator: Character,
-        context: String? = nil
+        token: String
     ) throws -> (String, String) {
         guard let separatorIndex = string.firstIndex(of: separator) else {
-            throw CURLParsingError(.malformedArgument, token: context ?? string)
+            throw CURLParsingError(.malformedArgument, token: token)
         }
 
         let head = String(string[string.startIndex..<separatorIndex])

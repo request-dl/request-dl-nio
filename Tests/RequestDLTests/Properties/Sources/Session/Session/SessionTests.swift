@@ -62,6 +62,48 @@ struct SessionTests {
         #expect(sut is Internals.IdentifiedSessionProvider)
     }
 
+    /// The client table is shared by every executor, and the event loop group table by the two NIO
+    /// ones, and the prefix of an executor's entry is part of the key. An identifier that starts
+    /// like a prefix (`Session("NTW.api")`) must not name the entry of another session on another
+    /// executor (`Session("api")` on `.nioTransportServices`).
+    @Test
+    func session_whenTheIdentifierStartsLikeAnExecutorPrefix_neverNamesAnotherEntry() throws {
+        let identifiers = [
+            "api", "NTW.api", "URLSession.api", "id:api", "id:NTW.api", "id:URLSession.api", "id:id:api",
+            "NTW.NTW.api", "URLSession.NTW.api", "NTW.URLSession.api",
+        ]
+
+        var owners: [String: String] = [:]
+
+        for identifier in identifiers {
+            let provider = Session(identifier, numberOfThreads: 1).provider
+
+            var keys = [
+                ("nio", provider.uniqueIdentifier(with: .init(isCompatibleWithNetworkFramework: false)))
+            ]
+
+            #if canImport(Darwin)
+            let transport = provider.uniqueIdentifier(with: .init(isCompatibleWithNetworkFramework: true))
+            keys.append(("nioTransportServices", transport))
+            keys.append(("urlSession", "URLSession." + keys[0].1))
+            #endif
+
+            for (executor, key) in keys {
+                let owner = "\(identifier) on \(executor)"
+
+                #expect(owners[key] == nil, "\(owner) and \(owners[key] ?? "") share the key \(key)")
+                owners[key] = owner
+            }
+        }
+    }
+
+    @Test
+    func session_whenTheIdentifierStartsNormally_keepsItsIdentifier() throws {
+        let provider = Session("api", numberOfThreads: 3).provider
+
+        #expect(provider.uniqueIdentifier(with: .init(isCompatibleWithNetworkFramework: false)) == "api.3")
+    }
+
     // `Session.init(_ eventLoopGroup:)` only exists under `canImport(NIOCore)`: there is no
     // caller-supplied-`EventLoopGroup` notion at all without NIOCore.
     #if canImport(NIOCore)

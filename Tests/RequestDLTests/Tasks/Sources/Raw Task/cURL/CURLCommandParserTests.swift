@@ -346,6 +346,97 @@ struct CURLCommandParserTests {
         #expect(error?.token?.contains("s3cret") != true)
     }
 
+    /// A command is pasted from somewhere that holds secrets, and an error is what callers log: it
+    /// names the flag that was wrong and never the value that was typed after it.
+    @Test(arguments: [
+        ("curl -H 'Authorization Bearer s3cr3t' https://example.com", "-H", CURLParsingError.Context.malformedArgument),
+        ("curl --header 'Authorization Bearer s3cr3t' https://example.com", "--header", .malformedArgument),
+        ("curl -u s3cr3t https://example.com", "-u", .malformedArgument),
+        ("curl -F s3cr3t https://example.com", "-F", .malformedArgument),
+        ("curl --form-string s3cr3t https://example.com", "--form-string", .malformedArgument),
+        ("curl --max-redirs s3cr3t https://example.com", "--max-redirs", .malformedArgument),
+        ("curl --url https://a.example --url https://user:s3cr3t@b.example", "second URL", .unsupportedFlag),
+        ("curl https://a.example https://user:s3cr3t@b.example", "second URL", .unsupportedFlag),
+    ])
+    func errorsNameTheFlagAndNeverTheValue(
+        _ command: String,
+        _ token: String,
+        _ context: CURLParsingError.Context
+    ) async {
+        let error = await #expect(throws: CURLParsingError.self) {
+            try await CURLCommandParser.parseCommand(command)
+        }
+
+        #expect(error?.context == context)
+        #expect(error?.token == token)
+        #expect(error?.description.contains("s3cr3t") == false)
+    }
+
+    /// curl lets a value be written attached to its flag, and the tokenizer does not split it: the
+    /// whole token would be reported as the flag, credential included.
+    @Test(arguments: [
+        ("curl -uadmin:s3cr3t https://example.com", "-u with a value attached"),
+        ("curl -uadmins3cr3t https://example.com", "-u with a value attached"),
+        ("curl -HAuthorization:Bearer_s3cr3t https://example.com", "-H with a value attached"),
+        ("curl -xhttp://u:s3cr3t@proxy.example.com:3128 https://example.com", "-x with a value attached"),
+        ("curl -xhttp://u:s3cr3t＠proxy.example.com:3128 https://example.com", "-x with a value attached"),
+        ("curl --user=admin:s3cr3t https://example.com", "--user with a value attached"),
+        ("curl --user:admin:s3cr3t https://example.com", "--user with a value attached"),
+        ("curl --header=Authorization:Bearer_s3cr3t https://example.com", "--header with a value attached"),
+        ("curl -sSuadmin:s3cr3t https://example.com", "-u with a value attached"),
+        ("curl -vLHAuthorization:s3cr3t https://example.com", "-H with a value attached"),
+        ("curl --not-a-flag https://example.com", "--not-a-flag"),
+        ("curl -sSL https://example.com", "-sSL"),
+        ("curl -Z https://example.com", "-Z"),
+    ])
+    func aValueAttachedToItsFlag_isNeverReported(_ command: String, _ token: String) async {
+        let error = await #expect(throws: CURLParsingError.self) {
+            try await CURLCommandParser.parseCommand(command)
+        }
+
+        #expect(error?.context == .unsupportedFlag)
+        #expect(error?.token == token)
+        #expect(error?.description.contains("s3cr3t") == false)
+    }
+
+    @Test
+    func theDescriptionCallsAFlagAFlagAndAnythingElseAnArgument() async {
+        let flag = await #expect(throws: CURLParsingError.self) {
+            try await CURLCommandParser.parseCommand("curl -x https://proxy.example.com https://example.com")
+        }
+
+        let second = await #expect(throws: CURLParsingError.self) {
+            try await CURLCommandParser.parseCommand("curl https://a.example https://b.example")
+        }
+
+        #expect(flag?.description == "Unsupported curl flag: -x https://")
+        #expect(second?.description == "Unsupported curl argument: second URL")
+    }
+
+    @Test
+    func resolveErrorNamesTheFlagAndNeverTheValue() async {
+        let error = await #expect(throws: CURLParsingError.self) {
+            try await CURLCommandParser.parseCommand("curl --resolve s3cr3t https://example.com")
+        }
+
+        #expect(error?.token == "--resolve")
+    }
+
+    @Test(arguments: [
+        "curl -H 'Authorization: Bearer s3cr3t https://example.com",
+        "curl -H \"Authorization: Bearer s3cr3t https://example.com",
+        "curl -H $'Authorization: Bearer s3cr3t https://example.com",
+    ])
+    func unterminatedQuoteDoesNotKeepTheTextAfterIt(_ command: String) async {
+        let error = await #expect(throws: CURLParsingError.self) {
+            try await CURLCommandParser.parseCommand(command)
+        }
+
+        #expect(error?.context == .unterminatedQuote)
+        #expect(error?.token == nil)
+        #expect(error?.description.contains("s3cr3t") == false)
+    }
+
     @Test(arguments: [
         "http://example.com/a",
         "https://example.com:8443/a?b=1",
@@ -644,6 +735,91 @@ struct CURLCommandParserTests {
         return try #require(sessionConfiguration.proxy)
     }
 
+    // MARK: - The proxy URL
+
+    @Test(arguments: [
+        ("http://proxy.example.com:8080/", "proxy.example.com", 8_080),
+        ("http://proxy.example.com:8080/path?x=1#y", "proxy.example.com", 8_080),
+        ("http://proxy.example.com/", "proxy.example.com", 1_080),
+        ("proxy.example.com:8080/", "proxy.example.com", 8_080),
+        ("http://proxy.example.com:", "proxy.example.com", 1_080),
+        ("http://[::1]:8080", "::1", 8_080),
+        ("http://[::1]", "::1", 1_080),
+        ("http://[2001:db8::1]:3128/", "2001:db8::1", 3_128),
+        ("socks5://[::1]:1081", "::1", 1_081),
+        ("[::1]:8080", "::1", 8_080),
+        ("http://[fe80::1%25en0]:3128", "fe80::1%en0", 3_128),
+    ])
+    func proxyURL_dropsThePathAndTheBracketsOfAnIPv6Host(_ value: String, _ host: String, _ port: Int) async throws {
+        let proxy = try await proxy("curl -x '\(value)' https://example.com")
+
+        #expect(proxy.host == host)
+        #expect(proxy.port == port)
+    }
+
+    @Test(arguments: [
+        "http://",
+        "http://:8080",
+        "http://[::1",
+        "http://[::1]x",
+        "http://::1",
+        "http://proxy.example.com:99999",
+        "http://proxy.example.com:80a",
+        "http://proxy.example.com:-1",
+        "http://proxy.example.com:+80",
+        "://proxy.example.com",
+        "https:/proxy.example.com",
+        "user@s3cr3t://proxy.example.com:3128",
+        "1http://proxy.example.com",
+        "",
+    ])
+    func proxyURL_thatIsNotAHostAndAPort_isMalformed(_ value: String) async {
+        let error = await #expect(throws: CURLParsingError.self) {
+            try await CURLCommandParser.parseCommand("curl -x '\(value)' https://example.com")
+        }
+
+        #expect(error?.context == .malformedArgument)
+        #expect(error?.token == "-x")
+    }
+
+    /// curl opens TLS to an `https://` proxy. Here the proxy is spoken to in plaintext, so
+    /// `CONNECT` and the credentials would go to a port that expects a handshake.
+    @Test(arguments: [
+        ("curl -x https://proxy.example.com:443 https://example.com", "-x https://"),
+        ("curl --proxy HTTPS://john:s3cr3t@proxy.example.com https://example.com", "--proxy https://"),
+        ("curl -x ftp://proxy.example.com:21 https://example.com", "-x ftp://"),
+        ("curl -x quic://u:s3cr3t@proxy.example.com https://example.com", "-x quic://"),
+        ("curl -x https:// https://example.com", "-x https://"),
+        ("curl -x https://proxy.example.com:99999 https://example.com", "-x https://"),
+    ])
+    func proxyURL_withAnUnsupportedScheme_isRefusedWithoutTheCredentials(_ command: String, _ token: String) async {
+        let error = await #expect(throws: CURLParsingError.self) {
+            try await CURLCommandParser.parseCommand(command)
+        }
+
+        #expect(error?.context == .unsupportedFlag)
+        #expect(error?.token == token)
+        #expect(error?.description.contains("s3cr3t") == false)
+    }
+
+    /// The same text is read the same way as by the environment resolver, which shares the reader.
+    @Test(arguments: [
+        ("http://user:a:b%41@proxy.example.com:3128", "user", "a:bA"),
+        ("http://us%40er:p%40ss:w@proxy.example.com:3128", "us@er", "p@ss:w"),
+        ("http://user:p@ss@proxy.example.com:3128", "user", "p@ss"),
+        ("http://user:50%25 off@proxy.example.com:3128", "user", "50% off"),
+    ])
+    func proxyURL_decodesThePasswordOnceWhateverItContains(
+        _ value: String,
+        _ user: String,
+        _ password: String
+    ) async throws {
+        let proxy = try await proxy("curl -x '\(value)' https://example.com")
+
+        #expect(proxy.host == "proxy.example.com")
+        #expect(proxy.authorization == .basic(username: user, password: password))
+    }
+
     @Test
     func socksProxyURLCredentialsAreSOCKSCredentials() async throws {
         let proxy = try await proxy("curl -x socks5://john:secret@proxy.example.com:1081 https://example.com")
@@ -846,13 +1022,13 @@ struct CURLCommandParserTests {
         #expect(proxy.authorization == .socks(username: "user", password: "pass"))
     }
 
-    /// Brackets are not handled by the proxy parser, for HTTP and SOCKS alike (this was so before
-    /// credentials existed): the host keeps them, and the port is still found after the last `:`.
+    /// The brackets of an IPv6 literal write the address and are not part of the host that is
+    /// resolved and connected to.
     @Test
-    func socksProxyURLWithAnIPv6HostKeepsTheBracketsAsItAlwaysDid() async throws {
+    func socksProxyURLWithAnIPv6HostDropsTheBrackets() async throws {
         let proxy = try await proxy("curl -x socks5://u:p@[::1]:1080 https://example.com")
 
-        #expect(proxy.host == "[::1]")
+        #expect(proxy.host == "::1")
         #expect(proxy.port == 1080)
         #expect(proxy.authorization == .socks(username: "u", password: "p"))
     }

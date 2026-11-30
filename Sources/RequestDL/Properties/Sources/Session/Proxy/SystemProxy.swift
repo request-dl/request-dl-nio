@@ -24,6 +24,29 @@ import RequestDLInternals
 /// TLS stack used here does not read the system keychain, so trusting the authority on the device
 /// is not enough on its own: point ``TrustRoots`` at the proxy's certificate as well.
 ///
+/// > Important: On the platforms that read the `http_proxy` family of environment variables
+/// (everything but Apple's), the proxy URL's scheme must be `http` or a SOCKS one (`socks`,
+/// `socks4`, `socks4a`, `socks5`, `socks5h`); the user name and the password in it are
+/// percent-decoded once, as curl does. An `https://` proxy, or any other scheme, fails the
+/// request with an ``UnsupportedProxySchemeError`` instead of being spoken to in plaintext, with
+/// its `CONNECT` request and credentials unencrypted, or being skipped. There is no TLS
+/// connection to a proxy here, and a declared ``Proxy`` has none either, so the remedy is a
+/// proxy that listens for plain HTTP, named with `http://` (`https_proxy=http://proxy.corp:3128`).
+/// A value with no scheme (`proxy.corp:3128`) is an HTTP proxy, as in curl. A proxy with no port
+/// (`http://proxy.corp`) is on port 8080 for HTTP and 1080 for SOCKS, where curl uses 1080 for
+/// both and ``CURLTask`` follows curl: write the port.
+///
+/// > Note: Which environment variables are read is close to curl's, with these differences, for
+/// the platforms that read them: `https` URLs read `https_proxy` (or `HTTPS_PROXY`) and every
+/// other URL reads `http_proxy` (or `HTTP_PROXY`, which curl never reads; it is ignored when the
+/// `REQUEST_METHOD` variable is set, which is Python's rule, to keep a CGI server's request
+/// header from choosing the proxy). `ALL_PROXY` is not read, and a variable that is set but
+/// empty hides the other spelling of it (`https_proxy=` with `HTTPS_PROXY=http://proxy:3128`
+/// goes direct), where curl uses `ALL_PROXY` and skips an empty variable. `no_proxy` follows the
+/// same "first one present wins" rule. A `socks4` or `socks4a` proxy is spoken to as SOCKS5, so
+/// one that only speaks SOCKS4 fails the handshake, and every SOCKS proxy is given the
+/// destination as a name to resolve itself, which is curl's `socks5h`.
+///
 /// > Note: An explicit ``Proxy`` takes precedence. Declaring both leaves the explicit one in
 /// effect.
 ///

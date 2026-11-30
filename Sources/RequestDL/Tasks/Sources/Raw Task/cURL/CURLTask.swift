@@ -36,6 +36,14 @@ import struct Foundation.Data
 /// silently accepting one of them would change what the request actually does compared to what the
 /// pasted command says.
 ///
+/// The proxy of `-x`/`--proxy` is `http`, or `socks`, `socks4`, `socks4a`, `socks5` or `socks5h`,
+/// with the user name and the password percent-decoded once, as curl does, and a trailing path
+/// ignored. An `https://` proxy is refused, with ``CURLParsingError/Context/unsupportedFlag``:
+/// curl opens TLS to it, and this package would send `CONNECT` and the credentials to it in
+/// plaintext. Every error names the flag and not the value that followed it, which can be a
+/// credential: ``CURLParsingError/token`` is the flag, and for a value written attached to its
+/// flag (`-uadmin:secret`, `--user=admin:secret`) only the flag part of it.
+///
 /// `-L` in particular restores curl's own default rather than only adding an opt-in: this
 /// package normally follows redirects by default on both transports, which curl does not unless
 /// `-L` is given, so a curl command *without* `-L` executed through `CURLTask` explicitly

@@ -79,6 +79,25 @@ import RequestDLInternals
 ///   CFNetwork cuts it. Such a session does not run on `.urlSession`; see
 ///   ``Session/requiredExecutor(_:)`` and ``ExecutorRequirementError``.
 ///
+/// ## What an HTTP proxy is asked to do with an `http://` URL
+///
+/// - Under `.nio` and `.nioTransportServices` every request through an HTTP proxy is tunnelled,
+///   an `http://` one too: the proxy receives `CONNECT host:80` (with the `Proxy-Authorization`
+///   header, sent at once), and the request travels inside the tunnel. A proxy that only allows
+///   `CONNECT` to port 443, which is Squid's recommended configuration, refuses it. The request
+///   is then tried again a few times and fails after about ten seconds with an
+///   `invalidProxyResponse` error from the HTTP client, and the status and the page the proxy
+///   answered with are not reported. curl, Python and `URLSession` send such a request to the
+///   proxy as it is, with an absolute URL, so the same proxy accepts it from them. `https://` URLs
+///   are not affected: they use `CONNECT` everywhere. Until this is changed, allow `CONNECT` to
+///   the port of the origin on the proxy, or use `https://`.
+/// - Under `.urlSession` the credentials of an HTTP proxy are sent when the proxy asks for them
+///   in answer to a `CONNECT`, which is what an `https://` URL causes. CFNetwork does not ask for
+///   them for a request to an `http://` URL, which it sends to the proxy as it is: the proxy
+///   answers `407 Proxy Authentication Required`, and that is the response of the request, not an
+///   error. The same request works under `.nio`. Only an `http://` URL through a proxy that
+///   requires credentials is affected.
+///
 /// A HTTP proxy can also carry extra headers on its `CONNECT` request (sent only while
 /// establishing the tunnel, never on the request the tunnel then carries) by composing them
 /// the same way ``RequestDL/Form`` composes per-part headers, with any `Property` that resolves
@@ -159,7 +178,7 @@ public struct Proxy<Headers: Property>: Property {
     /// - Parameters:
     ///    - host: The hostname or IP address of the proxy server.
     ///    - port: The port number on which the proxy server is listening.
-    ///    - connectionProtocol: The protocol used by the proxy (e.g., HTTP, HTTPS, SOCKS).
+    ///    - connectionProtocol: The protocol used by the proxy (HTTP or SOCKS). The connection to an HTTP proxy is plaintext: there is no TLS to the proxy itself.
     ///
     /// - Returns: A new instance of `Proxy`.
     ///

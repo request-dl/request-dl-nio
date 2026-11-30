@@ -8,7 +8,6 @@ import Logging
 import FoundationEssentials
 #else
 import struct Foundation.URL
-import struct Foundation.URLComponents
 #endif
 
 extension Internals.SystemProxyResolver {
@@ -19,17 +18,36 @@ extension Internals.SystemProxyResolver {
     /// Not tied to a platform so it can be tested everywhere; only the platforms without CFNetwork
     /// call it, since Apple platforms read the system settings instead.
     ///
-    /// Follows what curl does:
+    /// Follows what curl does, except where said:
     /// - `https` looks only at `https_proxy`. `http_proxy` is for `http`.
-    /// - An upper-case `HTTP_PROXY` is ignored when `REQUEST_METHOD` is set. A CGI server turns a
-    ///   request's `Proxy:` header into that variable (httpoxy), and the request would then pick
-    ///   the proxy for the server's own outgoing connections.
+    /// - An upper-case `HTTP_PROXY` is read, unlike in curl, which never reads it, and ignored when
+    ///   `REQUEST_METHOD` is set (Python's rule, not curl's). A CGI server turns a request's
+    ///   `Proxy:` header into that variable (httpoxy), and the request would then pick the proxy
+    ///   for the server's own outgoing connections.
+    /// - `ALL_PROXY` is not read, and a variable that is set but empty hides the other spelling of
+    ///   it (`https_proxy=` with `HTTPS_PROXY=http://proxy:3128` is no proxy). curl reads
+    ///   `ALL_PROXY` and skips an empty variable.
+    /// - `socks4`, `socks4a` and `socks5` are all spoken as SOCKS5, and the destination is sent as a
+    ///   name (the proxy resolves it), as curl does for `socks5h` only.
     /// - `no_proxy` entries are names, suffixes, `host:port`, `*`, and address ranges in CIDR
-    ///   notation.
+    ///   notation. A host that is an IP address is only matched as an address, by a range or by
+    ///   the same address written either way, never as the end of a name; a trailing dot on a
+    ///   name is ignored.
+    /// - A value with no scheme (`proxy.corp:3128`) is an HTTP proxy. One that is not a proxy at all
+    ///   (`not a url`) goes direct, with a warning in the log that names the variable and not the
+    ///   value. An empty value goes direct without one.
+    /// - The proxy's scheme is `http`, or one of `socks`, `socks4`, `socks4a`, `socks5` and
+    ///   `socks5h`. Any other, `https` included, throws ``Internals/UnsupportedProxySchemeError``:
+    ///   the connection to the proxy is plaintext here, so an `https` proxy would get its
+    ///   `CONNECT` request and its credentials unencrypted.
     ///
     /// SOCKS credentials that RFC 1929 cannot carry are dropped and reported through `logger`, see
     /// ``Internals/Proxy/droppingUnusableSOCKSCredentials(logger:)``.
-    static func proxy(forURL url: URL, environment: [String: String], logger: Logger? = nil) -> Internals.Proxy? {
+    static func proxy(
+        forURL url: URL,
+        environment: [String: String],
+        logger: Logger? = nil
+    ) throws -> Internals.Proxy? {
         guard let host = url.host else {
             return nil
         }
@@ -53,17 +71,37 @@ extension Internals.SystemProxyResolver {
         }
 
         guard
-            let value = names.lazy.compactMap({ environment[$0] }).first,
-            let proxy = URL(string: value),
-            let proxyHost = proxy.host
+            let (variable, value) = names.lazy.compactMap({ name in environment[name].map { (name, $0) } }).first
         else {
             return nil
         }
 
-        let connection: Internals.Proxy.ConnectionProtocol =
-            proxy.scheme?.lowercased().hasPrefix("socks") == true ? .socks : .http
+        // An empty variable is how a proxy is switched off for one process, not a mistake.
+        guard !value.isEmpty else {
+            return nil
+        }
 
-        let authorization = credentials(of: proxy, connection: connection, logger: logger).map {
+        // The scheme is judged before the rest is read, so that `https://` with nothing, or a port
+        // that is not one, after it is refused for its scheme and not skipped as an unusable value.
+        if let scheme = Internals.Proxy.Locator.scheme(of: value),
+            Internals.Proxy.Locator.connection(forScheme: scheme) == nil
+        {
+            throw Internals.UnsupportedProxySchemeError(variable: variable, scheme: scheme)
+        }
+
+        // A value with no scheme (`proxy.corp:3128`, `user:pw@10.0.0.1:3128`) is an HTTP proxy, as
+        // curl, Go and Python read it. Dropping it would send the request around the proxy the
+        // environment asks for, and say nothing.
+        guard
+            let locator = Internals.Proxy.Locator(value),
+            let connection = locator.connection
+        else {
+            Internals.Log.systemProxyValueUnusable(variable: variable).log(level: .warning, logger: logger)
+
+            return nil
+        }
+
+        let authorization = credentials(of: locator, connection: connection, logger: logger).map {
             switch connection {
             case .http:
                 return Internals.Proxy.Authorization.basic(username: $0.username, password: $0.password)
@@ -73,8 +111,8 @@ extension Internals.SystemProxyResolver {
         }
 
         return .init(
-            host: proxyHost,
-            port: proxy.port ?? (connection == .socks ? 1080 : 8080),
+            host: locator.host,
+            port: locator.port ?? (connection == .socks ? 1080 : 8080),
             connection: connection,
             authorization: authorization
         )
@@ -92,22 +130,20 @@ extension Internals.SystemProxyResolver {
     /// the user never configured. The credentials are dropped as a whole and reported through
     /// `logger`, like the ones RFC 1929 cannot carry.
     ///
-    /// Read from the percent-encoded components and decoded here: `URL.password` is not decoded
-    /// the same way on every platform, and a `@` or `:` in a credential can only be written
-    /// encoded.
+    /// Read from the text as it was written (see ``Internals/Proxy/Locator``) and decoded here,
+    /// once: `URL(string:)` re-encodes a whole component when it holds a character it does not
+    /// accept, a raw `:` in the password for one, and that would leave the `%XX` escapes of the
+    /// same password undecoded.
     private static func credentials(
-        of proxy: URL,
+        of locator: Internals.Proxy.Locator,
         connection: Internals.Proxy.ConnectionProtocol,
         logger: Logger?
     ) -> (username: String, password: String)? {
-        guard
-            let components = URLComponents(url: proxy, resolvingAgainstBaseURL: false),
-            let encodedUsername = components.percentEncodedUser
-        else {
+        guard let encodedUsername = locator.encodedUsername else {
             return nil
         }
 
-        let encodedPassword = components.percentEncodedPassword ?? ""
+        let encodedPassword = locator.encodedPassword ?? ""
 
         guard
             let username = encodedUsername.removingPercentEscapes,
@@ -140,7 +176,8 @@ extension Internals.SystemProxyResolver {
             return false
         }
 
-        let host = unbracketed(host.lowercased())
+        // `example.com.` is `example.com`: a trailing dot makes a name absolute, and nothing else.
+        let host = withoutTrailingDot(unbracketed(host.lowercased()))
         let address = IPAddress(host)
 
         return
@@ -175,7 +212,18 @@ extension Internals.SystemProxyResolver {
             return false
         }
 
-        var bare = name
+        // An address is matched as an address, whichever way either side is written: `::1` is
+        // `[0:0:0:0:0:0:0:1]`, and the entry `1.2.3` is not the end of `10.1.2.3`, which a suffix
+        // of names would make it. curl does the same.
+        if let address {
+            guard let entryAddress = IPAddress(unbracketed(name)) else {
+                return false
+            }
+
+            return entryAddress.bytes == address.bytes
+        }
+
+        var bare = withoutTrailingDot(name)
 
         if bare.hasPrefix("*.") {
             bare = String(bare.dropFirst())
@@ -206,6 +254,10 @@ extension Internals.SystemProxyResolver {
         }
 
         return (String(entry[..<colon]), port)
+    }
+
+    private static func withoutTrailingDot(_ name: String) -> String {
+        name.hasSuffix(".") ? String(name.dropLast()) : name
     }
 
     private static func unbracketed(_ host: String) -> String {

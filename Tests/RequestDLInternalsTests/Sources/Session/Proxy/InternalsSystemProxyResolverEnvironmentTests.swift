@@ -23,7 +23,7 @@ struct InternalsSystemProxyResolverEnvironmentTests {
         _ url: String,
         _ environment: [String: String]
     ) throws -> Internals.Proxy? {
-        Internals.SystemProxyResolver.proxy(forURL: try #require(URL(string: url)), environment: environment)
+        try Internals.SystemProxyResolver.proxy(forURL: try #require(URL(string: url)), environment: environment)
     }
 
     // MARK: - Which variable
@@ -113,8 +113,8 @@ struct InternalsSystemProxyResolverEnvironmentTests {
         let records = EnvironmentLogRecords()
         let url = try #require(URL(string: "http://example.com"))
 
-        let proxy = await Logger.withTestHandler(recorded: records.append) { logger in
-            Internals.SystemProxyResolver.proxy(forURL: url, environment: ["http_proxy": value], logger: logger)
+        let proxy = try await Logger.withTestHandler(recorded: records.append) { logger in
+            try Internals.SystemProxyResolver.proxy(forURL: url, environment: ["http_proxy": value], logger: logger)
         }
 
         #expect(proxy?.host == "h")
@@ -141,8 +141,8 @@ struct InternalsSystemProxyResolverEnvironmentTests {
         let records = EnvironmentLogRecords()
         let url = try #require(URL(string: "http://example.com"))
 
-        let proxy = await Logger.withTestHandler(recorded: records.append) { logger in
-            Internals.SystemProxyResolver.proxy(forURL: url, environment: ["http_proxy": value], logger: logger)
+        let proxy = try await Logger.withTestHandler(recorded: records.append) { logger in
+            try Internals.SystemProxyResolver.proxy(forURL: url, environment: ["http_proxy": value], logger: logger)
         }
 
         #expect(proxy?.host == "h")
@@ -165,8 +165,8 @@ struct InternalsSystemProxyResolverEnvironmentTests {
         let records = EnvironmentLogRecords()
         let url = try #require(URL(string: "http://example.com"))
 
-        await Logger.withTestHandler(recorded: records.append) { logger in
-            _ = Internals.SystemProxyResolver.proxy(
+        try await Logger.withTestHandler(recorded: records.append) { logger in
+            _ = try Internals.SystemProxyResolver.proxy(
                 forURL: url,
                 environment: ["http_proxy": "socks5://u:p@h"],
                 logger: logger
@@ -189,6 +189,115 @@ struct InternalsSystemProxyResolverEnvironmentTests {
         let proxy = try proxy("http://example.com", ["http_proxy": "socks5://socks.example"])
 
         #expect(proxy?.authorization == nil)
+    }
+
+    // MARK: - The scheme of the proxy
+
+    /// An `https` proxy would be spoken to in plaintext: `CONNECT` and `Proxy-Authorization: Basic`
+    /// would go to a port that expects a TLS handshake. Going direct would send the request around
+    /// a proxy the environment asks for, so the request fails instead.
+    @Test(arguments: [
+        ("https://proxy.example:443", "https"),
+        ("HTTPS://proxy.example:443", "https"),
+        ("https://us%40er:s3cr3t@proxy.example:443", "https"),
+        ("https://", "https"),
+        ("https://proxy.example:99999", "https"),
+        ("https://s3cr3t@:80", "https"),
+        ("https://proxy.example", "https"),
+        ("ftp://proxy.example:21", "ftp"),
+        ("quic://proxy.example:1", "quic"),
+        ("socksify://proxy.example:1", "socksify"),
+    ])
+    func aProxyWithAnUnsupportedScheme_throwsAndNamesNoSecret(_ value: String, _ scheme: String) throws {
+        let error = #expect(throws: Internals.UnsupportedProxySchemeError.self) {
+            try proxy("http://example.com", ["http_proxy": value])
+        }
+
+        #expect(error == Internals.UnsupportedProxySchemeError(variable: "http_proxy", scheme: scheme))
+        #expect(error?.description.contains("s3cr3t") == false)
+        #expect(error?.description.contains("us%40er") == false)
+    }
+
+    @Test
+    func anHTTPSRequestWithAnHTTPSProxy_namesTheVariableItRead() throws {
+        let error = #expect(throws: Internals.UnsupportedProxySchemeError.self) {
+            try proxy("https://example.com", ["https_proxy": "https://proxy.example:443"])
+        }
+
+        #expect(error?.variable == "https_proxy")
+
+        let upper = #expect(throws: Internals.UnsupportedProxySchemeError.self) {
+            try proxy("https://example.com", ["HTTPS_PROXY": "https://proxy.example:443"])
+        }
+
+        #expect(upper?.variable == "HTTPS_PROXY")
+    }
+
+    /// The proxy is only refused when the request would use it.
+    @Test
+    func anHTTPSProxy_isNotReadForAnExcludedHost() throws {
+        let environment = ["http_proxy": "https://proxy.example:443", "no_proxy": "example.com"]
+
+        #expect(try proxy("http://example.com", environment) == nil)
+    }
+
+    @Test(arguments: ["socks", "socks4", "socks4a", "socks5", "socks5h", "SOCKS5"])
+    func everySocksScheme_isASocksProxy(_ scheme: String) throws {
+        let proxy = try proxy("http://example.com", ["http_proxy": "\(scheme)://proxy.example:1"])
+
+        #expect(proxy?.connectionProtocol == .socks)
+    }
+
+    @Test
+    func anIPv6ProxyWithAZone_hasTheZoneSeparatorDecoded() throws {
+        let proxy = try proxy("http://example.com", ["http_proxy": "http://[fe80::1%25en0]:3128"])
+
+        #expect(proxy?.host == "fe80::1%en0")
+        #expect(proxy?.port == 3_128)
+    }
+
+    @Test
+    func anIPv6Proxy_keepsItsAddressWithoutBrackets() throws {
+        let proxy = try proxy("http://example.com", ["http_proxy": "http://[::1]:3128"])
+
+        #expect(proxy?.host == "::1")
+        #expect(proxy?.port == 3_128)
+    }
+
+    // MARK: - Credentials as written
+
+    /// `URL(string:)` re-encodes the whole password when it holds a raw `:`, so the `%41` was read
+    /// back as `%2541` and decoded once to `%41`. curl, and `CURLTask` with `-x`, read `a:bA`.
+    @Test(arguments: [
+        ("http://user:a:b%41@proxy.example:3128", "user", "a:bA"),
+        ("http://user:a:b@proxy.example:3128", "user", "a:b"),
+        ("http://us%40er:p%40ss:w@proxy.example:3128", "us@er", "p@ss:w"),
+        ("http://user:50%25 off [a]@proxy.example:3128", "user", "50% off [a]"),
+    ])
+    func anHTTPProxy_decodesThePasswordOnceWhateverItContains(
+        _ value: String,
+        _ user: String,
+        _ password: String
+    ) throws {
+        let proxy = try proxy("http://example.com", ["http_proxy": value])
+
+        #expect(proxy?.host == "proxy.example")
+        #expect(proxy?.authorization == .basic(username: user, password: password))
+    }
+
+    @Test
+    func aSocksProxy_decodesThePasswordOnceWhateverItContains() throws {
+        let proxy = try proxy("http://example.com", ["http_proxy": "socks5://user:a:b%41@proxy.example"])
+
+        #expect(proxy?.authorization == .socks(username: "user", password: "a:bA"))
+    }
+
+    @Test
+    func theUserInfoEndsAtTheLastAtSign() throws {
+        let proxy = try proxy("http://example.com", ["http_proxy": "http://user:p@ss@proxy.example:3128"])
+
+        #expect(proxy?.host == "proxy.example")
+        #expect(proxy?.authorization == .basic(username: "user", password: "p@ss"))
     }
 
     // MARK: - no_proxy
@@ -263,6 +372,45 @@ struct InternalsSystemProxyResolverEnvironmentTests {
         #expect(try isProxied(url, noProxy: noProxy) == expectedProxied)
     }
 
+    /// An address is not a name: `1.2.3` is not a domain that `10.1.2.3` belongs to.
+    @Test(arguments: [
+        ("http://10.1.2.3", "1.2.3", true),
+        ("http://10.1.2.3", ".1.2.3", true),
+        ("http://10.1.2.3", "*.1.2.3", true),
+        ("http://10.1.2.3", "2.3", true),
+        ("http://10.1.2.3", "10.1.2.3", false),
+        ("http://10.1.2.3", "10.1.2.3:80", false),
+        ("http://10.1.2.3", "10.1.2.3:81", true),
+        ("http://10.1.2.3", "example.com", true),
+        ("http://example.com", "1.2.3.4", true),
+        ("http://[::1]/", "::1", false),
+        ("http://[::1]/", "[::1]", false),
+        ("http://[::1]:8080/", "[::1]:8080", false),
+        ("http://[::1]:8080/", "[::1]:80", true),
+        ("http://[0:0:0:0:0:0:0:1]/", "::1", false),
+        ("http://[::1]/", "0:0:0:0:0:0:0:1", false),
+        ("http://[2001:db8::1]/", "2001:0db8:0:0:0:0:0:1", false),
+        ("http://[2001:db8::2]/", "2001:db8::1", true),
+        ("http://[::1]/", "1", true),
+    ])
+    func noProxy_anAddressHost_isMatchedAsAnAddress(_ url: String, _ noProxy: String, _ expectedProxied: Bool) throws {
+        #expect(try isProxied(url, noProxy: noProxy) == expectedProxied)
+    }
+
+    @Test(arguments: [
+        ("http://internal.corp.", "internal.corp", false),
+        ("http://internal.corp", "internal.corp.", false),
+        ("http://internal.corp.", "internal.corp.", false),
+        ("http://www.internal.corp.", ".internal.corp", false),
+        ("http://www.internal.corp.", "*.internal.corp.", false),
+        ("http://internal.corp.:8080", "internal.corp:8080", false),
+        ("http://notinternal.corp.", "internal.corp", true),
+        ("http://internal.corp.", "other.corp", true),
+    ])
+    func noProxy_aTrailingDotOnANameChangesNothing(_ url: String, _ noProxy: String, _ expectedProxied: Bool) throws {
+        #expect(try isProxied(url, noProxy: noProxy) == expectedProxied)
+    }
+
     @Test
     func noProxy_readsTheUpperCaseVariable() throws {
         let environment = ["http_proxy": "http://proxy.example:1", "NO_PROXY": "example.com"]
@@ -280,6 +428,96 @@ struct InternalsSystemProxyResolverEnvironmentTests {
     @Test(arguments: ["not a url", "http://", ""])
     func aProxyValueWithoutAHost_isDirect(_ value: String) throws {
         #expect(try proxy("http://example.com", ["http_proxy": value]) == nil)
+    }
+
+    // MARK: - A value with no scheme
+
+    /// curl, Go and Python read `proxy.corp:3128` as an HTTP proxy. `URL(string:)` read it as the
+    /// scheme `proxy.corp` with no host, and the request went direct, without a word.
+    @Test(arguments: [
+        ("proxy.corp:3128", "proxy.corp", 3_128),
+        ("localhost:8888", "localhost", 8_888),
+        ("10.0.0.1:3128", "10.0.0.1", 3_128),
+        ("proxy.corp:80", "proxy.corp", 80),
+        ("[::1]:3128", "::1", 3_128),
+        ("proxy.corp:3128/", "proxy.corp", 3_128),
+    ])
+    func aProxyWithoutAScheme_isAnHTTPProxy(_ value: String, _ host: String, _ port: Int) throws {
+        let proxy = try proxy("http://example.com", ["http_proxy": value])
+
+        #expect(proxy?.host == host)
+        #expect(proxy?.port == port)
+        #expect(proxy?.connectionProtocol == .http)
+        #expect(proxy?.authorization == nil)
+    }
+
+    @Test
+    func aProxyWithoutASchemeButWithCredentials_sendsThem() throws {
+        let proxy = try proxy("http://example.com", ["http_proxy": "us%40er:p%40ss@proxy.corp:3128"])
+
+        #expect(proxy?.host == "proxy.corp")
+        #expect(proxy?.port == 3_128)
+        #expect(proxy?.authorization == .basic(username: "us@er", password: "p@ss"))
+    }
+
+    @Test
+    func anHTTPSRequest_withAnHTTPSProxyVariableWithoutAScheme_usesIt() throws {
+        let proxy = try proxy("https://example.com", ["https_proxy": "proxy.corp:3128"])
+
+        #expect(proxy?.host == "proxy.corp")
+        #expect(proxy?.port == 3_128)
+    }
+
+    @Test
+    func aValueThatIsNotAProxy_goesDirectAndSaysWhichVariable() async throws {
+        let records = EnvironmentLogRecords()
+        let url = try #require(URL(string: "http://example.com"))
+
+        let proxy = try await Logger.withTestHandler(recorded: records.append) { logger in
+            try Internals.SystemProxyResolver.proxy(
+                forURL: url,
+                environment: ["http_proxy": "s3cr3t not a proxy"],
+                logger: logger
+            )
+        }
+
+        #expect(proxy == nil)
+
+        let recorded = records.all
+        #expect(recorded.count == 1)
+        #expect(recorded.first?.level == .warning)
+        #expect(recorded.first?.metadata["variable"] == .string("http_proxy"))
+        #expect(!recorded.map(\.description).joined().contains("s3cr3t"))
+    }
+
+    /// Text in front of `://` that is not a scheme is not named in an error, since it can be a user
+    /// name, and `https:/proxy` is a URL that lost a slash, not a host called `https`.
+    @Test(arguments: ["https:/proxy.corp:3128", "user@s3cr3t://proxy.corp:3128", "1http://proxy.corp", "a b://proxy"])
+    func aValueWhoseSchemeIsNotOne_goesDirectWithAWarningAndNamesNothingOfIt(_ value: String) async throws {
+        let records = EnvironmentLogRecords()
+        let url = try #require(URL(string: "http://example.com"))
+
+        let proxy = try await Logger.withTestHandler(recorded: records.append) { logger in
+            try Internals.SystemProxyResolver.proxy(forURL: url, environment: ["http_proxy": value], logger: logger)
+        }
+
+        #expect(proxy == nil)
+        #expect(records.all.count == 1)
+        #expect(records.all.first?.metadata["variable"] == .string("http_proxy"))
+        #expect(!records.all.map(\.description).joined().contains("s3cr3t"))
+    }
+
+    @Test
+    func anEmptyValue_goesDirectWithoutAWarning() async throws {
+        let records = EnvironmentLogRecords()
+        let url = try #require(URL(string: "http://example.com"))
+
+        let proxy = try await Logger.withTestHandler(recorded: records.append) { logger in
+            try Internals.SystemProxyResolver.proxy(forURL: url, environment: ["http_proxy": ""], logger: logger)
+        }
+
+        #expect(proxy == nil)
+        #expect(records.all.isEmpty)
     }
 
     @Test
@@ -322,8 +560,8 @@ struct InternalsSystemProxyResolverEnvironmentTests {
         let records = EnvironmentLogRecords()
         let url = try #require(URL(string: "http://example.com"))
 
-        let proxy = await Logger.withTestHandler(recorded: records.append) { logger in
-            Internals.SystemProxyResolver.proxy(forURL: url, environment: ["http_proxy": value], logger: logger)
+        let proxy = try await Logger.withTestHandler(recorded: records.append) { logger in
+            try Internals.SystemProxyResolver.proxy(forURL: url, environment: ["http_proxy": value], logger: logger)
         }
 
         #expect(proxy?.host == "h")
@@ -346,8 +584,8 @@ struct InternalsSystemProxyResolverEnvironmentTests {
         let records = EnvironmentLogRecords()
         let url = try #require(URL(string: "http://example.com"))
 
-        await Logger.withTestHandler(recorded: records.append) { logger in
-            _ = Internals.SystemProxyResolver.proxy(
+        try await Logger.withTestHandler(recorded: records.append) { logger in
+            _ = try Internals.SystemProxyResolver.proxy(
                 forURL: url,
                 environment: ["http_proxy": "http://us%40er:p%40ss@h"],
                 logger: logger
