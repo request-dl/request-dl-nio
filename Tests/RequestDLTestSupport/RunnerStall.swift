@@ -4,6 +4,7 @@
 
 // `Testing` is not there on every toolchain that builds this target, see `NonFatalWatchdogTrait.swift`.
 #if canImport(Testing)
+import Dispatch
 import Testing
 
 /// What a test does with a failure that a stalled runner can explain.
@@ -46,16 +47,26 @@ package enum RunnerStall {
     /// - Parameters:
     ///   - premise: What `body` was to bring about, for the warning to say.
     ///   - isTheStall: Which errors a stall can cause. By default, any but a cancellation.
+    ///   - slowAfter: How long `body` can take, in seconds, before it counts as stalled in itself. The
+    ///     monitor sees how late work starts, and a machine that starts every step on time but runs
+    ///     each of them a hundred times slower shows no lag there. Set it to a time that is an order
+    ///     of magnitude over what `body` takes on an idle machine, and below the budget that `body`
+    ///     can spend. Without it, only the monitor decides.
     package static func unlessStalled<Value>(
         _ premise: String,
         isTheStall: (any Error) -> Bool = { !($0 is CancellationError) },
+        slowAfter: Double? = nil,
         sourceLocation: SourceLocation = #_sourceLocation,
         _ body: () async throws -> Value
     ) async throws -> Value? {
+        let start = DispatchTime.now().uptimeNanoseconds
+
         do {
             return try await body()
         } catch {
-            guard isTheStall(error), let note = currentStall() else {
+            let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000_000
+
+            guard isTheStall(error), let note = currentStall() ?? slowNote(elapsed: elapsed, after: slowAfter) else {
                 throw error
             }
 
@@ -67,6 +78,33 @@ package enum RunnerStall {
 
             return nil
         }
+    }
+
+    /// Checks that something that has ended did so within `bound` seconds, for a test that only
+    /// means "it did not hang". Past the bound it records a warning if the runner was stalled and an
+    /// error if it was not.
+    ///
+    /// The bound is not what the code is held to: anything that matters about the outcome (how many
+    /// attempts were made, which error came back) is asserted on its own, with no clock. Give the
+    /// bound a wide margin, at least ten times what the work takes on an idle machine.
+    package static func expect(
+        _ elapsed: Double,
+        isWithin bound: Double,
+        _ what: String,
+        sourceLocation: SourceLocation = #_sourceLocation
+    ) {
+        guard elapsed >= bound else {
+            return
+        }
+
+        let message = "\(what) took \(Int(elapsed.rounded())) s, over the bound of \(Int(bound)) s."
+
+        guard let note = currentStall() else {
+            Issue.record(Comment(rawValue: message), sourceLocation: sourceLocation)
+            return
+        }
+
+        Issue.record(Comment(rawValue: message + note), severity: .warning, sourceLocation: sourceLocation)
     }
 
     #if DEBUG
@@ -88,6 +126,14 @@ package enum RunnerStall {
         lag.source != nil && lag.seconds > threshold
     }
     #endif
+
+    private static func slowNote(elapsed: Double, after limit: Double?) -> String? {
+        guard let limit, elapsed > limit else {
+            return nil
+        }
+
+        return " This runner was stalled: the step took \(Int(elapsed.rounded())) s, over \(Int(limit)) s."
+    }
 
     /// The note of the current lag, or `nil` if the runner is not stalled.
     private static func currentStall() -> String? {
