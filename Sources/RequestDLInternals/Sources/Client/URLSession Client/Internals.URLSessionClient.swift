@@ -648,6 +648,11 @@ extension Internals {
             case .disabled:
                 decompressionDispatch = .skip
 
+            // A `HEAD` has no body, whatever `Content-Encoding` its answer names: the head alone
+            // cannot say so, the request does.
+            case .enabled where request.httpMethod == "HEAD":
+                decompressionDispatch = .skip
+
             case .enabled where decompression.requiresManualURLSessionHandling:
                 decompressionDispatch = .dispatch(
                     algorithms: decompression.urlSessionManualAlgorithms,
@@ -655,7 +660,10 @@ extension Internals {
                 )
 
             case .enabled:
-                decompressionDispatch = .skip
+                // CFNetwork decodes gzip, x-gzip, deflate and br, whatever was announced.
+                decompressionDispatch = .nativeOnly(
+                    nativelyDecoded: Internals.Decompression.urlSessionNativeEncodings.union(["x-gzip"])
+                )
             }
 
             let uploadBody: Internals.URLSessionUploadFile.Materialized?

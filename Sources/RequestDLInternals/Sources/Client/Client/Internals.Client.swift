@@ -412,7 +412,9 @@ extension Internals {
                             : []
                     )
                 case .enabled:
-                    return .skip
+                    // Only what the handler decodes by itself: what it does not take off is not
+                    // handed over as if it were plain, see `.nativeOnly`.
+                    return .nativeOnly(nativelyDecoded: ["gzip", "deflate"])
                 }
             }()
 

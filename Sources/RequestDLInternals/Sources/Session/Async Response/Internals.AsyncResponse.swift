@@ -86,12 +86,24 @@ extension Internals {
                 )
 
                 return try lastHead.map { head in
-                    let totalSize = head.headerValues(named: "Content-Length")
+                    // `Content-Length` counts the encoded bytes, which are not the ones the reader
+                    // gets once the body is decoded (by the system, the transport, or here). Not
+                    // reported then, as for a chunked body: the rule `ExecutionObserver` applies.
+                    let isEncoded = head.headerValues(named: "Content-Encoding")
                         .lazy
                         .flatMap { $0.split(separator: ",") }
-                        .map { $0.trimming(where: \.isWhitespace) }
-                        .compactMap { Int($0) }
-                        .max()
+                        .map { $0.trimming(where: \.isWhitespace).lowercased() }
+                        .contains { !$0.isEmpty && $0 != "identity" }
+
+                    let totalSize =
+                        isEncoded
+                        ? nil
+                        : head.headerValues(named: "Content-Length")
+                            .lazy
+                            .flatMap { $0.split(separator: ",") }
+                            .map { $0.trimming(where: \.isWhitespace) }
+                            .compactMap { Int($0) }
+                            .max()
 
                     let resolvedStream = try dispatch.resolvedStream(
                         for: head,
