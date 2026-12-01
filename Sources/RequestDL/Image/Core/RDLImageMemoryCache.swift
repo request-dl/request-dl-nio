@@ -12,7 +12,9 @@ import SwiftAsyncStream
 ///
 /// An `NSCache`: thread safe, so it is read from the main actor without waiting for the loader,
 /// and emptied by the system when memory runs low. It is bounded by the cost of the images,
-/// their size in memory in bytes, not by how many there are.
+/// their size in memory in bytes, and, as a second bound, by how many there are
+/// (``maximumCount``): an image that costs next to nothing is still an object, and an entry is
+/// only dropped for its age when it is looked up.
 ///
 /// A limit of `0` turns it off: nothing is kept, and what was kept is dropped.
 ///
@@ -27,6 +29,10 @@ final class RDLImageMemoryCache: @unchecked Sendable {
 
     /// What entries live for when a loader is not told otherwise: 5 minutes.
     static let defaultTimeToLive: TimeInterval = 300
+
+    /// The most entries kept, whatever they cost. An `NSCache` with only a cost limit holds as many
+    /// small entries as are given to it.
+    static let maximumCount = 1_024
 
     private final class Entry {
         let image: PlatformImage
@@ -53,6 +59,7 @@ final class RDLImageMemoryCache: @unchecked Sendable {
         now: @escaping @Sendable () -> Date = { Date() }
     ) {
         self.now = now
+        cache.countLimit = Self.maximumCount
         self.limit = limit
         self.timeToLive = timeToLive
     }
@@ -140,6 +147,7 @@ final class RDLImageMemoryCache: @unchecked Sendable {
     /// instead of kept. `nil` keeps it whatever happened.
     func insert(
         _ image: PlatformImage,
+        encodedLength: Int = 0,
         for id: String,
         origin: RDLImageLoader.Origin,
         ifRemovalsAre removals: Int? = nil
@@ -154,7 +162,7 @@ final class RDLImageMemoryCache: @unchecked Sendable {
         cache.setObject(
             Entry(image, origin: origin, storedAt: now()),
             forKey: id as NSString,
-            cost: Self.cost(of: image)
+            cost: Self.cost(of: image, encodedLength: encodedLength)
         )
     }
 
@@ -174,23 +182,30 @@ final class RDLImageMemoryCache: @unchecked Sendable {
         cache.removeAllObjects()
     }
 
-    /// What the decoded image takes in memory: its pixels, four bytes each. Never `0`, so an
-    /// image always counts for something.
-    static func cost(of image: PlatformImage) -> Int {
+    /// What the image takes in memory: its pixels, four bytes each, and never less than the bytes
+    /// it was decoded from, which it holds on to until it is drawn. Never `0`, so an image always
+    /// counts for something.
+    ///
+    /// On AppKit an image may have several representations (a multi-page TIFF, an icon with many
+    /// sizes) and every one of them counts.
+    static func cost(of image: PlatformImage, encodedLength: Int = 0) -> Int {
         #if canImport(UIKit)
         let pixels = Double(image.size.width * image.scale) * Double(image.size.height * image.scale)
         #else
-        let representation = image.representations.first
-        let pixels =
-            Double(representation?.pixelsWide ?? Int(image.size.width))
-            * Double(representation?.pixelsHigh ?? Int(image.size.height))
-        #endif
+        var pixels = 0.0
 
-        guard pixels.isFinite, pixels > 0 else {
-            return 1
+        for representation in image.representations {
+            pixels += Double(representation.pixelsWide) * Double(representation.pixelsHigh)
         }
 
-        return Int(min(pixels * 4, Double(Int.max / 2)))
+        if image.representations.isEmpty {
+            pixels = Double(image.size.width) * Double(image.size.height)
+        }
+        #endif
+
+        let decoded = pixels.isFinite && pixels > 0 ? Int(min(pixels * 4, Double(Int.max / 2))) : 0
+
+        return max(1, decoded, encodedLength)
     }
 }
 

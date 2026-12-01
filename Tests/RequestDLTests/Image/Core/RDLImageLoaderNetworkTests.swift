@@ -21,10 +21,11 @@ import struct Foundation.URL
 @Suite(.serialized, .concurrent(watchdogAffectedPlatformConcurrencyLimit), .nonFatalWatchdog)
 struct RDLImageLoaderNetworkTests {
 
-    private static let length = 128 * 1_048_576
+    /// Under the 64 MiB a load by URL takes: a longer body is refused before it starts.
+    private static let length = 48 * 1_048_576
     private static let heldAt = 1_048_576
 
-    /// Held by the server after the first MiB of 128, so the download is in flight when the call
+    /// Held by the server after the first MiB of 48, so the download is in flight when the call
     /// is cancelled. Once the hold is released a download that is still wanted goes on to the end
     /// (`isBodyComplete`), and one that was cancelled finds the connection closed.
     @Test
