@@ -97,6 +97,17 @@ public struct RequestConfiguration: Sendable {
         return body == nil && !cachePolicy.isEmpty && (method == nil || method == "GET")
     }
 
+    /// Whether a successful response to this request removes the stored response of its URL (RFC
+    /// 9111 §4.4): an unsafe method, sent with a cache configured. The entry is kept per URL, so
+    /// the one removal takes every `Vary` variant and identity of it.
+    var invalidatesStoredResponse: Bool {
+        guard !cachePolicy.isEmpty, let method = method?.uppercased() else {
+            return false
+        }
+
+        return ["POST", "PUT", "PATCH", "DELETE"].contains(method)
+    }
+
     /// How the body is cut into chunks: what a ``ReadingMode`` property asked for, or, when none
     /// did, ``defaultReadingMode``.
     var readingMode: Internals.DownloadStep.ReadingMode {

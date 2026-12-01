@@ -439,6 +439,39 @@ struct DiskStorageEncryptedNamesTests {
         }
     }
 
+    /// A write that started after the entry was found, dated at or before it, is not what was
+    /// found: its directory is not closed yet, and removing it would leave the key with nothing
+    /// once the write ends.
+    @Test(arguments: [-0.001, -30.0])
+    func removingTheEntryOfADate_leavesAWriteThatIsNotFinished(_ offset: Double) async throws {
+        try await withTemporaryFileURL(createPath: false) { directoryURL in
+            // Given: an entry, and a write of the same key that has begun and is not closed.
+            let storage = makeStorage(directoryURL, key: nil)
+            let found = Self.date
+
+            try await write("k", date: found, to: storage)
+
+            var (buffer, _, recordURL) = await storage.allocateBuffer(
+                key: "k",
+                cachedResponse: response("\"v2\"", date: found.addingTimeInterval(offset)),
+                contentLength: 0,
+                maximumCapacity: .max
+            )
+
+            // When
+            await storage.remove("k", dated: found)
+
+            // Then: the entry went, the write is untouched and ends as the entry of the key.
+            #expect(try await recordNames(in: directoryURL).count == 1)
+
+            await buffer?.writeData(Data(repeating: 3, count: 100))
+            try await buffer?.close()
+            await storage.finishRecord(at: try #require(recordURL))
+
+            #expect(await storage["k"]?.cachedResponse.date == found.addingTimeInterval(offset))
+        }
+    }
+
     // MARK: - A key too short to write with
 
     /// What a Keychain read that found nothing gives is a key of no bytes. The cache is refused
