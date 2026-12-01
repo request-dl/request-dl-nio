@@ -40,10 +40,17 @@ struct ExecutorRequirementErrorTests {
         let description = ExecutorRequirementError(internalError).description
 
         // Then
-        #expect(description.contains(".requiredExecutor(.urlSession)"))
         #expect(description.contains("DNS override"))
         #expect(description.contains("HTTP/1-only"))
+
+        // Without the NIOTransport trait there is no other executor to fall back to, and the
+        // message says to remove the configuration or enable the trait instead.
+        #if canImport(NIOCore)
+        #expect(description.contains(".requiredExecutor(.urlSession)"))
         #expect(description.contains(".preferredExecutor(_:)"))
+        #else
+        #expect(description.contains("NIOTransport trait"))
+        #endif
     }
 
     @Test(
