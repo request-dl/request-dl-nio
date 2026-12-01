@@ -52,7 +52,11 @@ struct CacheBodyEncodingTests {
             Session()
                 .requiredExecutor(.nio)
                 .decompressionAlgorithms(algorithms)
-                .cache(memoryCapacity: 8 * 1_024 * 1_024, suiteName: suite)
+                .cache(
+                    memoryCapacity: 8 * 1_024 * 1_024,
+                    diskCapacity: 64 * 1_024 * 1_024,
+                    url: DataCache(suiteName: suite).directoryURL
+                )
         }
         .extractPayload()
         .result()
@@ -61,7 +65,7 @@ struct CacheBodyEncodingTests {
     /// Until the first response is in the cache: the write finishes after the body was read, and
     /// a request made before it would go to the network whatever the cache decides.
     private func waitUntilStored(at server: Server, suite: String) async throws {
-        let cache = DataCache(suiteName: suite)
+        let cache = DataCache(url: DataCache(suiteName: suite).directoryURL)
         let key = "http://127.0.0.1:\(server.port)/resource"
 
         for _ in 0..<200 {
