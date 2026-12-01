@@ -43,13 +43,14 @@ extension Internals {
     ///
     /// The nonce for chunk `i` is the base nonce with its last 8 bytes XORed against `i` as a
     /// big-endian `UInt64`, which is unique for the lifetime of one file without fresh randomness
-    /// per chunk. The associated data authenticated alongside each chunk is `i` (big-endian,
-    /// 8 bytes) followed by a 1-byte `isLast` flag. Binding both closes the gap chunking reopens
-    /// relative to whole-blob encryption: without it, a chunk-level GCM tag check alone can't
-    /// catch chunks being reordered, spliced in from a different file, or the trailing chunks
-    /// being dropped to fake a shorter body, as each remaining chunk still verifies fine on its
-    /// own. With the index and finality authenticated, any of those changes what a chunk decrypts
-    /// against, and the tag check fails.
+    /// per chunk. The associated data authenticated alongside each chunk is `i` (big-endian, 8
+    /// bytes) followed by a 1-byte `isLast` flag.
+    ///
+    /// Binding both closes the gap chunking reopens relative to whole-blob encryption: without it,
+    /// a chunk-level GCM tag check alone can't catch chunks being reordered, spliced in from a
+    /// different file, or the trailing chunks being dropped to fake a shorter body, as each
+    /// remaining chunk still verifies fine on its own. With the index and finality authenticated,
+    /// any of those changes what a chunk decrypts against, and the tag check fails.
     ///
     /// The file's address (``Internals/EncryptedFileBufferURL``) may also carry a context, which
     /// goes in front of both. It is what keeps a file from opening anywhere but where it belongs:
@@ -62,14 +63,15 @@ extension Internals {
     ///
     /// ## Where "is this the last chunk" comes from on read
     ///
-    /// Position in the file, not a stored flag, and only for a file whose shape allows it. A
-    /// closed writer always leaves `n` full on-disk chunks followed by a final block of
-    /// `tagSize ..< chunkOnDiskSize` bytes (the empty final chunk of a chunk-aligned body is
-    /// just its tag), so `finalChunkIndex(rawSize:)` can name the final chunk from the size
-    /// alone. A file whose tail is a full-size block, or fewer than a tag's bytes, cannot come
-    /// from a closed writer: it is what a writer killed after flushing whole `isLast=false`
-    /// chunks leaves behind (the rest only ever lived in memory). It has no final chunk to
-    /// authenticate, so it is unreadable, not readable minus its last chunk.
+    /// Position in the file, not a stored flag, and only for a file whose shape allows it. A closed
+    /// writer always leaves `n` full on-disk chunks followed by a final block of `tagSize ..<
+    /// chunkOnDiskSize` bytes (the empty final chunk of a chunk-aligned body is just its tag), so
+    /// `finalChunkIndex(rawSize:)` can name the final chunk from the size alone.
+    ///
+    /// A file whose tail is a full-size block, or fewer than a tag's bytes, cannot come from a
+    /// closed writer: it is what a writer killed after flushing whole `isLast=false` chunks leaves
+    /// behind (the rest only ever lived in memory). It has no final chunk to authenticate, so it is
+    /// unreadable, not readable minus its last chunk.
     ///
     /// The first read verifies the final chunk before returning anything. Without that, a file
     /// cut at a chunk boundary would serve every chunk up to the cut as a valid, shorter body,

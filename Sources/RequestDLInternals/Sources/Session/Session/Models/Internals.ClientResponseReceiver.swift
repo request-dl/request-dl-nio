@@ -510,16 +510,17 @@ extension Internals {
         /// fails the task's `futureResult` and nothing else. The request has been sent by then
         /// (`didSendRequest`), but no response has come in, so that is covered too.
         ///
-        /// Also ends an exchange whose response had started (head, even part of the body, delivered)
-        /// but that the delegate was never told the end of, if AsyncHTTPClient ever ends one that
-        /// way. Before the fork's 1.42.x it did, when the response had been received in full, the
-        /// connection was gone and only then the request body stream finished: the failure was
-        /// `requestStreamCancelled`, and the task's promise was failed without `didFinishRequest`
-        /// or `didReceiveError`. Today `RequestBag.finishRequestBodyStream` fails the task through
-        /// `failTask0`, which tells the delegate, and a response consumed while the request body
-        /// stream is still open succeeds the task through `didFinishRequest`. So this is a net for
-        /// the next path that fails the promise and nothing else, not a stand-in for one that is
-        /// known.
+        /// Also ends an exchange whose response had started (head, even part of the body,
+        /// delivered) but that the delegate was never told the end of, if AsyncHTTPClient ever ends
+        /// one that way. Before the fork's 1.42.x it did, when the response had been received in
+        /// full, the connection was gone and only then the request body stream finished: the
+        /// failure was `requestStreamCancelled`, and the task's promise was failed without
+        /// `didFinishRequest` or `didReceiveError`.
+        ///
+        /// Today `RequestBag.finishRequestBodyStream` fails the task through `failTask0`, which
+        /// tells the delegate, and a response consumed while the request body stream is still open
+        /// succeeds the task through `didFinishRequest`. So this is a net for the next path that
+        /// fails the promise and nothing else, not a stand-in for one that is known.
         ///
         /// Guarded by the same lock/state machine as every real callback, so it is a no-op once the
         /// delegate has been told of the end or of a failure, which is every other case

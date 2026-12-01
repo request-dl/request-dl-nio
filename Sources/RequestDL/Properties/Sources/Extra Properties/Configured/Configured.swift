@@ -116,12 +116,15 @@ import RequestDLInternals
 /// same as any other absent property. A key that is present with a value of the wrong type (`pins`
 /// written as one string, `tlsMinimumVersion` as a number, `proxy.enabled` as `"true"`, `timeout`
 /// as `"30"`) is an error, never a missing key: reading it as one would turn off pinning, the
-/// minimum TLS version or the proxy without a word. This holds for every key, and so does the
-/// entry check of the pair lists (`headers`, `queries`, `dnsOverrides`, `urlOverrides`,
-/// `proxy.connectHeaders`): an entry with no separator or with an empty name is an error, not
-/// dropped, and a blank entry (what an empty environment variable, or one ending in a comma, reads
-/// as) is skipped. A key defined with an empty value (`TIMEOUT=`) is not a missing key either: it
-/// does not convert to a number, and is an error.
+/// minimum TLS version or the proxy without a word.
+///
+/// This holds for every key, and so does the entry check of the pair lists (`headers`, `queries`,
+/// `dnsOverrides`, `urlOverrides`, `proxy.connectHeaders`): an entry with no separator or with an
+/// empty name is an error, not dropped, and a blank entry (what an empty environment variable, or
+/// one ending in a comma, reads as) is skipped.
+///
+/// A key defined with an empty value (`TIMEOUT=`) is not a missing key either: it does not convert
+/// to a number, and is an error.
 ///
 /// Each key is read with the provider's `fetch` accessors, which is what tells a missing key from
 /// one of the wrong type. A provider that does I/O on `fetch` (a remote one, or a reloading file)
@@ -131,16 +134,19 @@ import RequestDLInternals
 ///
 /// ## Secrets
 ///
-/// Values that carry credentials are read as secret, so a `ConfigReader` with an access
-/// reporter or logger redacts them instead of writing them out: `headers`, `queries`,
-/// `authorization.username`, `authorization.password`, `authorization.credentials`,
-/// `authorization.token`, the same four under `proxy.authorization`, `proxy.connectHeaders`, and
-/// the private key password in the certificate settings. The user name is among them because some
-/// services take an API key as the user name of a Basic credential. The two lists are marked as a whole because an entry can be an
-/// `Authorization` header or an API key in a query, and which one is not known until it is read.
-/// `baseURL` is not: it is read as a plain value, so a reporter writes it out, and a user name or
-/// a password in it is an error. The error comes after the read, so the reporter has already
-/// seen that value: keep credentials out of it from the start.
+/// Values that carry credentials are read as secret, so a `ConfigReader` with an access reporter or
+/// logger redacts them instead of writing them out: `headers`, `queries`, `authorization.username`,
+/// `authorization.password`, `authorization.credentials`, `authorization.token`, the same four
+/// under `proxy.authorization`, `proxy.connectHeaders`, and the private key password in the
+/// certificate settings.
+///
+/// The user name is among them because some services take an API key as the user name of a Basic
+/// credential. The two lists are marked as a whole because an entry can be an `Authorization`
+/// header or an API key in a query, and which one is not known until it is read.
+///
+/// `baseURL` is not: it is read as a plain value, so a reporter writes it out, and a user name or a
+/// password in it is an error. The error comes after the read, so the reporter has already seen
+/// that value: keep credentials out of it from the start.
 ///
 /// - Throws: ``ConfiguredError`` if any key holds a value of the wrong type, if an entry of a pair
 ///   list has no separator or an empty name, if `authorization.scheme` or `proxy.authorization.scheme` is

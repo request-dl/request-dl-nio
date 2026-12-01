@@ -43,11 +43,12 @@ extension Property {
     /// By default such a response is not cached. CFNetwork reports a chunked response whose
     /// connection was closed exactly between two chunks as a successful, complete one, so on
     /// `.urlSession` a body with no `Content-Length` has nothing that proves it is not truncated,
-    /// and a truncated body would be stored and served until it expires. The request still succeeds
-    /// and the caller receives the response; the next request for the same URL goes to the network.
-    /// The `.nio` executors end a chunked body with a terminator, so they do not need this: their
-    /// chunked responses are cached as usual, and `.requiredExecutor(.nio)` is the way to get that
-    /// on Apple platforms.
+    /// and a truncated body would be stored and served until it expires.
+    ///
+    /// The request still succeeds and the caller receives the response; the next request for the
+    /// same URL goes to the network. The `.nio` executors end a chunked body with a terminator, so
+    /// they do not need this: their chunked responses are cached as usual, and
+    /// `.requiredExecutor(.nio)` is the way to get that on Apple platforms.
     ///
     /// With the probe on, once the body has been received and before it is stored, RequestDL sends
     /// the same `GET` again, asking for the one byte that would follow what was received

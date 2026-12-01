@@ -602,20 +602,22 @@ extension Internals.Session.Configuration {
     /// `Internals.ClientManager` pools and later shuts down. Cookies are additionally disabled
     /// unconditionally in `Internals.URLSessionClient.init` itself regardless of what this builds.
     ///
-    /// `timeout.read` does not reach `timeoutIntervalForRequest` (see below); `URLSessionConfiguration`
-    /// has no distinct connect-phase timeout to receive `timeout.connect`. `secureConnection`'s
-    /// `minimumTLSVersion`/`maximumTLSVersion` map onto `tlsMinimumSupportedProtocolVersion`/
-    /// `tlsMaximumSupportedProtocolVersion`,
+    /// `timeout.read` does not reach `timeoutIntervalForRequest` (see below);
+    /// `URLSessionConfiguration` has no distinct connect-phase timeout to receive
+    /// `timeout.connect`. `secureConnection`'s `minimumTLSVersion`/`maximumTLSVersion` map onto
+    /// `tlsMinimumSupportedProtocolVersion`/`tlsMaximumSupportedProtocolVersion`,
     /// `connectionPool.concurrentHTTP1ConnectionsPerHostSoftLimit` onto
-    /// `httpMaximumConnectionsPerHost`, and `multipathServiceType` onto its namesake. The last
-    /// two are only written when actually configured, so a session that never touched them keeps
-    /// `URLSession`'s own defaults; the per-host limit is a soft limit on the NIO side and a hard
-    /// one here, the closest either transport can get to the other. `multipathServiceType` is the
-    /// rare case where `.urlSession` is the *more* capable executor: `HTTPClient.Configuration`
-    /// only has an on/off `enableMultipath`, so the handover/interactive/aggregate distinction
-    /// collapses on the NIO side. It exists only on iOS (including Mac Catalyst, via
-    /// `targetEnvironment(macCatalyst)`), as confirmed by compiler diagnostics rather than
-    /// Apple's broader platform-availability docs.
+    /// `httpMaximumConnectionsPerHost`, and `multipathServiceType` onto its namesake.
+    ///
+    /// The last two are only written when actually configured, so a session that never touched them
+    /// keeps `URLSession`'s own defaults; the per-host limit is a soft limit on the NIO side and a
+    /// hard one here, the closest either transport can get to the other.
+    ///
+    /// `multipathServiceType` is the rare case where `.urlSession` is the *more* capable executor:
+    /// `HTTPClient.Configuration` only has an on/off `enableMultipath`, so the
+    /// handover/interactive/aggregate distinction collapses on the NIO side. It exists only on iOS
+    /// (including Mac Catalyst, via `targetEnvironment(macCatalyst)`), as confirmed by compiler
+    /// diagnostics rather than Apple's broader platform-availability docs.
     ///
     /// Every other field with no `URLSessionConfiguration` counterpart (the rest of
     /// `connectionPool`, `ignoreUncleanSSLShutdown`, `networkFrameworkWaitForConnectivity`) is

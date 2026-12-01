@@ -58,13 +58,15 @@
 ///   through the rules too.
 ///
 /// Whether a hop leaves the origin (and so loses `Authorization`, `Cookie`, `Origin`,
-/// `Proxy-Authorization` and an explicit `Host`, like any redirect to another origin) is decided
-/// on the destinations actually contacted: the one the previous hop was sent to against the one
-/// this hop is rewritten to, not on the `Location` the server wrote, which names a host that is
-/// never contacted. So a redirect back to the overridden host stays on the origin the request was
-/// sent to and keeps its credentials, as a redirect that never left it does, and a redirect to
-/// any other destination, overridden or not, is another origin and loses them. An override can't
-/// send credentials anywhere the request wasn't already going.
+/// `Proxy-Authorization` and an explicit `Host`, like any redirect to another origin) is decided on
+/// the destinations actually contacted: the one the previous hop was sent to against the one this
+/// hop is rewritten to, not on the `Location` the server wrote, which names a host that is never
+/// contacted.
+///
+/// So a redirect back to the overridden host stays on the origin the request was sent to and keeps
+/// its credentials, as a redirect that never left it does, and a redirect to any other destination,
+/// overridden or not, is another origin and loses them. An override can't send credentials anywhere
+/// the request wasn't already going.
 ///
 /// > Note: Two hosts overridden to the *same* destination are, for this check, the same origin:
 /// > both are sent to one place, which already received the credentials.

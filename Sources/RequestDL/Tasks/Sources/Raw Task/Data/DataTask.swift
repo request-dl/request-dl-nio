@@ -30,22 +30,24 @@ import struct Foundation.Data
 ///
 /// ## A server that answers before the body is all sent
 ///
-/// A server may answer while the body is still being sent (`413`, `408`, `401`, even a `2xx`)
-/// and close the connection. Under `.nio` and `.nioTransportServices` that answer is what the
-/// task returns, with the status the server gave, and the task does not throw: the connection
-/// closing after a complete response is not an error. Nothing in the result says the body did
-/// not go out whole, so a `2xx` is not a confirmation that the server received all of it. When
-/// that matters (a large upload that the server may cut short), compare what the upload
-/// reported (``RequestMonitor``, or the ``UploadStep`` of ``UploadTask``) with the size of the
-/// body: the upload reached its total only if the whole body was sent.
+/// A server may answer while the body is still being sent (`413`, `408`, `401`, even a `2xx`) and
+/// close the connection. Under `.nio` and `.nioTransportServices` that answer is what the task
+/// returns, with the status the server gave, and the task does not throw: the connection closing
+/// after a complete response is not an error.
 ///
-/// The same goes for a server that answers early with a `2xx` and does *not* close the
-/// connection, which goes on waiting for the rest of the body. The task can then complete
-/// successfully with only part of the body sent: a 16 MiB upload returned `200` after the upload
-/// had reported 32768 of 16777216 bytes. Whether that happens or the whole body is sent depends
-/// on how the answer reaches the client, so the same answer from the same server can follow a
-/// whole upload or a cut one. A `2xx` never confirms that the whole body was sent: compare the
-/// upload progress with the size of the body.
+/// Nothing in the result says the body did not go out whole, so a `2xx` is not a confirmation that
+/// the server received all of it. When that matters (a large upload that the server may cut short),
+/// compare what the upload reported (``RequestMonitor``, or the ``UploadStep`` of ``UploadTask``)
+/// with the size of the body: the upload reached its total only if the whole body was sent.
+///
+/// The same goes for a server that answers early with a `2xx` and does *not* close the connection,
+/// which goes on waiting for the rest of the body. The task can then complete successfully with
+/// only part of the body sent: a 16 MiB upload returned `200` after the upload had reported 32768
+/// of 16777216 bytes.
+///
+/// Whether that happens or the whole body is sent depends on how the answer reaches the client, so
+/// the same answer from the same server can follow a whole upload or a cut one. A `2xx` never
+/// confirms that the whole body was sent: compare the upload progress with the size of the body.
 ///
 /// Once the answer is complete, with a body or without one (a `204`, or `Content-Length: 0`), the
 /// request is ended: the connection is closed, or the stream of an HTTP/2 connection is reset, so
