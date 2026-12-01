@@ -86,11 +86,12 @@ extension Internals {
         /// `PortableBlockingPool` below is the same dedicated-pool fix as the NIOCore side: real OS
         /// threads that never return to GCD's shared pool for anything else.
         ///
-        /// Sized more generously than the NIOCore side's `max(16, coreCount * 4)`
-        /// (`max(64, coreCount * 16)` instead): these are plain blocking-I/O threads, cheap to keep
-        /// idle on any platform this trait targets, and CI's constrained core count would otherwise
-        /// size the pool too small for a single suite's own concurrency burst (one test alone fires
-        /// 64 tasks at once) on top of everything else the portable test run has in flight.
+        /// Sized more generously than the NIOCore side's `max(16, coreCount * 4)` (`max(64,
+        /// coreCount * 16)` instead): these are plain blocking-I/O threads, cheap to keep idle on
+        /// any platform this trait targets, and CI's constrained core count would otherwise size
+        /// the pool too small for a single suite's own concurrency burst (one test alone fires 64
+        /// tasks at once) on top of everything else the portable test run has in flight.
+        ///
         /// That figure is a ceiling, not a count: threads start as work needs them (see
         /// `PortableBlockingPool`), so a process that only reads a file now and then does not hold
         /// 96 to 160 of them, each with a 1 MiB stack.

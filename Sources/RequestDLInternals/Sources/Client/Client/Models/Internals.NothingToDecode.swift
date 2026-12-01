@@ -15,11 +15,12 @@ extension Internals {
     /// That handler starts a decoder on any head that names `gzip` or `deflate`, and at the end of
     /// the message asks it to finish. A decoder that saw nothing says its stream was truncated, and
     /// the handler fires that as an error, ahead of the end itself. For a message with a body that
-    /// is right; for one with no body there was nothing to truncate. `Internals.BodylessResponse`
-    /// recognises the second case in the delegate, but only for the final response: a redirect
-    /// with an encoding and no body (a `301` that copies the headers of what it moved, say) fails
-    /// inside AsyncHTTPClient before the delegate sees a head it could tell it apart by, and the
-    /// redirect it was following cannot be resumed from there.
+    /// is right; for one with no body there was nothing to truncate.
+    ///
+    /// `Internals.BodylessResponse` recognises the second case in the delegate, but only for the
+    /// final response: a redirect with an encoding and no body (a `301` that copies the headers of
+    /// what it moved, say) fails inside AsyncHTTPClient before the delegate sees a head it could
+    /// tell it apart by, and the redirect it was following cannot be resumed from there.
     ///
     /// So the pipeline itself tells the two apart, and from what actually went into the
     /// decompressor, not from what the head says: an observer in front of it notes whether the
