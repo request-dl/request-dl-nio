@@ -52,6 +52,10 @@ extension Internals {
         /// The cookie jar the request takes part in, if its session has one.
         private let cookies: Internals.CookieContext?
 
+        /// Ended with every hop and with the exchange, so the task that streams the request body
+        /// never waits on a write AsyncHTTPClient will not complete.
+        private let uploadExchange: Internals.UploadExchange?
+
         // MARK: - Unsafe properties
 
         private var _phase: Phase = .upload
@@ -89,7 +93,8 @@ extension Internals {
             transferControl: Internals.TransferControl? = nil,
             reconnection: Internals.NIODownloadReconnection? = nil,
             metrics: Internals.RequestMetricsCollector? = nil,
-            cookies: Internals.CookieContext? = nil
+            cookies: Internals.CookieContext? = nil,
+            uploadExchange: Internals.UploadExchange? = nil
         ) {
             self.url = url
             self.upload = upload
@@ -103,6 +108,7 @@ extension Internals {
             self.reconnection = reconnection
             self.metrics = metrics
             self.cookies = cookies
+            self.uploadExchange = uploadExchange
         }
 
         // MARK: - Internal methods
@@ -182,6 +188,9 @@ extension Internals {
         /// AsyncHTTPClient only strips across origins: within one origin it is the very header the
         /// first request sent, without what the redirect itself set and with what it deleted.
         package func willFollowRedirect(request: inout HTTPClient.Request) {
+            // The hop is over before the next one asks for the body.
+            uploadExchange?.endHop()
+
             guard let cookies, cookies.managesHeader else {
                 return
             }
@@ -330,6 +339,7 @@ extension Internals {
             // there is no reason to leave it able to pause.
             download.flowControl?.release()
             transferControl?.release()
+            uploadExchange?.end()
 
             decide {
                 guard [.head, .downloading, .end].contains(_state) && _phase == .download else {
@@ -393,6 +403,7 @@ extension Internals {
             // finds that out and returns.
             download.flowControl?.release()
             transferControl?.release()
+            uploadExchange?.end()
 
             // The first ending wins, so this is reported whatever state the error lands in: a
             // repeated one, or one after the body finished, changes nothing.
@@ -486,6 +497,9 @@ extension Internals {
         /// delegate has been told of the end or of a failure, which is every other case
         /// AsyncHTTPClient does report to it.
         package func failIfNotStarted(_ error: Error) {
+            // Whatever the state: the task failed, so no hop of it is still sending.
+            uploadExchange?.end()
+
             // Like `didReceiveError(task:_:)`: whoever reads this gets the same error whichever
             // executor ran the request.
             let error = Internals.SOCKSAuthenticationRejectedError.translating(
