@@ -52,6 +52,8 @@ struct CacheBodyEncodingTests {
             Session()
                 .requiredExecutor(.nio)
                 .decompressionAlgorithms(algorithms)
+                .cachePolicy(.all)
+                .cacheStrategy(.returnCachedDataElseLoad)
                 .cache(
                     memoryCapacity: 8 * 1_024 * 1_024,
                     diskCapacity: 64 * 1_024 * 1_024,
