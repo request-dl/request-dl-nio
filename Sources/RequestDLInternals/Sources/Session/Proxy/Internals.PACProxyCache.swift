@@ -34,7 +34,10 @@ extension Internals {
     /// port, which is what scripts nearly always do, is unaffected.
     ///
     /// A script that timed out is also remembered by its URL, for `failureLifetime`: its fetch is
-    /// what timed out, so asking again for another host would only wait out the same timeout.
+    /// what timed out, so asking again for another host would only wait out the same timeout. The
+    /// evaluation that timed out is not stopped, though: CFNetwork has no call to stop one, and a
+    /// script that loops keeps running in its own process. So each timeout in a row doubles how long
+    /// the script is left alone, up to `lifetime`, and an answer starts it over.
     ///
     /// At most `maximumConcurrentEvaluations` evaluations run at once, because each one holds a
     /// dedicated thread (see `Internals.PACEvaluator`); the rest wait for a slot.
@@ -97,6 +100,11 @@ extension Internals {
         /// The most evaluations that ever ran at once, exposed for tests.
         package private(set) var peakConcurrentEvaluations = 0
 
+        /// How many evaluations are waiting for a slot right now, exposed for tests.
+        package var queuedEvaluations: Int {
+            waitingForSlot.count
+        }
+
         // MARK: - Private properties
 
         private let maximumCount: Int
@@ -114,6 +122,10 @@ extension Internals {
         /// asked about them until it expires. Small by nature: one entry per PAC script, and
         /// dropped when it expires.
         private var timedOutScripts: [URL: Entry] = [:]
+
+        /// How many evaluations of a script have timed out in a row, for the back-off. Dropped by
+        /// anything else the script comes to.
+        private var timeoutStreaks: [URL: Int] = [:]
 
         /// The last answer each key's script gave, kept apart from `storage` because an entry there
         /// is replaced by a failure and dropped when it is old, and the answer is what stands in for
@@ -201,7 +213,7 @@ extension Internals {
                 return withLastKnown(entry.resolution, key: key)
             }
 
-            if let entry = timedOutScripts[scriptURL], !isExpired(entry) {
+            if let entry = unexpiredTimeout(of: scriptURL) {
                 return withLastKnown(entry.resolution, key: key)
             }
 
@@ -210,13 +222,23 @@ extension Internals {
             if let inFlightTask = inFlight[key] {
                 task = inFlightTask
             } else {
-                evaluationCount += 1
-
                 let evaluate = evaluate
                 let failureLifetime = failureLifetime ?? self.failureLifetime
 
                 let newTask = _Concurrency.Task<Evaluation, Never> {
                     await self.acquireEvaluationSlot()
+
+                    // The memo is read once more now that a slot is held: an evaluation that waited
+                    // for one may have been queued before the script timed out, and asking it again
+                    // would only wait out the same timeout, `ceil(N / slots)` times over.
+                    if let entry = self.unexpiredTimeout(of: scriptURL) {
+                        self.releaseEvaluationSlot()
+                        self.inFlight[key] = nil
+
+                        return Evaluation(resolution: entry.resolution)
+                    }
+
+                    self.evaluationCount += 1
 
                     let evaluation: Evaluation
 
@@ -283,6 +305,10 @@ extension Internals {
             await withCheckedContinuation { waitingForSlot.append($0) }
         }
 
+        private func unexpiredTimeout(of scriptURL: URL) -> Entry? {
+            timedOutScripts[scriptURL].flatMap { isExpired($0) ? nil : $0 }
+        }
+
         private func releaseEvaluationSlot() {
             if waitingForSlot.isEmpty {
                 runningEvaluations -= 1
@@ -314,33 +340,73 @@ extension Internals {
 
         private func finishEvaluation(key: Key, evaluation: Evaluation, failureLifetime: Int64) {
             inFlight[key] = nil
-            let failed: Bool
+            var lifetime = Self.lifetime
+            var timedOut = false
 
             switch evaluation.resolution {
             case .answered(let proxy):
-                failed = false
                 lastAnswers[key] = LastAnswer(proxy: proxy, answeredAt: now())
+                timeoutStreaks[key.scriptURL] = nil
 
-            case .failed, .cancelled:
-                failed = true
+            case .failed(let failure, _):
+                lifetime = failureLifetime
+
+                if failure.reason == .timedOut {
+                    timedOut = true
+
+                    let streak = (timeoutStreaks[key.scriptURL] ?? 0) + 1
+                    timeoutStreaks[key.scriptURL] = streak
+                    lifetime = Self.backedOff(failureLifetime, afterTimeouts: streak)
+                } else {
+                    timeoutStreaks[key.scriptURL] = nil
+                }
+
+            case .cancelled:
+                lifetime = failureLifetime
             }
 
             let entry = Entry(
                 resolution: evaluation.resolution,
                 readAt: now(),
-                lifetime: failed ? failureLifetime : Self.lifetime
+                lifetime: lifetime
             )
 
             storage[key] = entry
 
             timedOutScripts = timedOutScripts.filter { !isExpired($0.value) }
 
-            if case .failed(let failure, _) = evaluation.resolution, failure.reason == .timedOut {
+            if timedOut {
                 timedOutScripts[key.scriptURL] = entry
+            }
+
+            // A streak outlives the memo that carried it only for as long as it is useful: the
+            // scripts that are being waited on are the ones in `timedOutScripts`, or about to be
+            // asked again, so the table is bounded by the same small number.
+            if timeoutStreaks.count > maximumCount {
+                timeoutStreaks = timeoutStreaks.filter { timedOutScripts[$0.key] != nil }
             }
 
             evictIfNeeded()
             evictLastAnswersIfNeeded()
+        }
+
+        /// `failureLifetime` doubled once for each timeout in a row after the first, and never more
+        /// than `lifetime` (an answer's) unless `failureLifetime` is already longer.
+        private static func backedOff(_ failureLifetime: Int64, afterTimeouts streak: Int) -> Int64 {
+            let ceiling = max(lifetime, failureLifetime)
+            var backedOff = failureLifetime
+
+            for _ in 1..<max(streak, 1) {
+                let (doubled, overflow) = backedOff.multipliedReportingOverflow(by: 2)
+
+                guard !overflow, doubled < ceiling else {
+                    return ceiling
+                }
+
+                backedOff = doubled
+            }
+
+            return backedOff
         }
 
         private static func awaitingCancellably(

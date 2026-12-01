@@ -312,6 +312,163 @@ struct InternalsPACProxyCacheKeyTests {
         #expect(await evaluator.callCount == 2)
     }
 
+    /// The evaluation that timed out is not stopped: CFNetwork has no call for it, and a script that
+    /// loops keeps running in its own process. Asking again every failure window leaves one more
+    /// behind each time, so each timeout in a row doubles the wait.
+    @Test
+    func resolution_whenAScriptTimesOutRepeatedly_waitsLongerBeforeAskingAgain() async throws {
+        // Given
+        let evaluator = ScriptedEvaluator(results: [.timedOut, .timedOut, .timedOut, .proxy("proxy.example.com")])
+        let clock = TestClock()
+        let cache = Internals.PACProxyCache(
+            failureLifetime: 100,
+            now: clock.now,
+            evaluate: evaluator.evaluate
+        )
+        let target = try Self.url("https://example.com/")
+
+        // When: the first window is the failure lifetime, the second is twice that, the third four times.
+        _ = await cache.resolution(forScriptURL: Self.scriptURL, targetURL: target)
+
+        clock.advance(by: 101)
+        _ = await cache.resolution(forScriptURL: Self.scriptURL, targetURL: target)
+        let countAfterSecond = await evaluator.callCount
+
+        clock.advance(by: 150)
+        _ = await cache.resolution(forScriptURL: Self.scriptURL, targetURL: target)
+        let countAfterWaiting150 = await evaluator.callCount
+
+        clock.advance(by: 100)
+        _ = await cache.resolution(forScriptURL: Self.scriptURL, targetURL: target)
+        let countAfterWaiting250 = await evaluator.callCount
+
+        clock.advance(by: 300)
+        _ = await cache.resolution(forScriptURL: Self.scriptURL, targetURL: target)
+        let countAfterWaiting550 = await evaluator.callCount
+
+        clock.advance(by: 101)
+        let afterFourthWindow = await cache.resolution(forScriptURL: Self.scriptURL, targetURL: target)
+
+        // Then
+        #expect(countAfterSecond == 2)
+        #expect(countAfterWaiting150 == 2)
+        #expect(countAfterWaiting250 == 3)
+        #expect(countAfterWaiting550 == 3)
+
+        guard case .answered = afterFourthWindow else {
+            Issue.record("expected the script to be asked again and answer, got \(afterFourthWindow)")
+            return
+        }
+
+        #expect(await evaluator.callCount == 4)
+    }
+
+    @Test
+    func resolution_whenAScriptAnswersAfterTimeouts_startsTheBackOffOver() async throws {
+        // Given
+        let evaluator = ScriptedEvaluator(
+            results: [.timedOut, .timedOut, .proxy("proxy.example.com"), .timedOut, .proxy("proxy.example.com")]
+        )
+        let clock = TestClock()
+        let cache = Internals.PACProxyCache(
+            failureLifetime: 100,
+            now: clock.now,
+            evaluate: evaluator.evaluate
+        )
+        let target = try Self.url("https://example.com/")
+        let other = try Self.url("https://other.example.com/")
+
+        _ = await cache.resolution(forScriptURL: Self.scriptURL, targetURL: target)
+        clock.advance(by: 101)
+        _ = await cache.resolution(forScriptURL: Self.scriptURL, targetURL: target)
+        clock.advance(by: 201)
+        _ = await cache.resolution(forScriptURL: Self.scriptURL, targetURL: target)
+
+        // When: it times out once more for another host, after the answer.
+        clock.advance(by: 301_000_000_000)
+        _ = await cache.resolution(forScriptURL: Self.scriptURL, targetURL: other)
+        clock.advance(by: 101)
+        _ = await cache.resolution(forScriptURL: Self.scriptURL, targetURL: target)
+
+        // Then: that is the first timeout in a row again, so one failure window is all it waits.
+        #expect(await evaluator.callCount == 5)
+    }
+
+    @Test
+    func resolution_whenAScriptKeepsTimingOut_neverWaitsLongerThanAnAnswerIsKept() async throws {
+        // Given: ten seconds as the failure lifetime, as it is by default, and five minutes as the
+        // lifetime of an answer.
+        let tenSeconds: UInt64 = 10_000_000_000
+        let evaluator = ScriptedEvaluator(
+            results: [ScriptedEvaluator.Result](repeating: .timedOut, count: 8) + [.proxy("proxy.example.com")]
+        )
+        let clock = TestClock()
+        let cache = Internals.PACProxyCache(
+            failureLifetime: Int64(tenSeconds),
+            now: clock.now,
+            evaluate: evaluator.evaluate
+        )
+        let target = try Self.url("https://example.com/")
+
+        // When: seven timeouts in a row, each asked again as soon as its window passes (the window
+        // is 10, 20, 40, 80, 160 and then 300 seconds twice).
+        for window in [10, 20, 40, 80, 160, 300, 300] as [UInt64] {
+            _ = await cache.resolution(forScriptURL: Self.scriptURL, targetURL: target)
+            clock.advance(by: window * 1_000_000_000 + 1)
+        }
+
+        // Then: the eighth ask, after 300 s, still goes through to the script.
+        let last = await cache.resolution(forScriptURL: Self.scriptURL, targetURL: target)
+
+        #expect(await evaluator.callCount == 8)
+        #expect(last == .failed(.init(reason: .timedOut), lastKnown: nil))
+    }
+
+    /// An evaluation that waited for a slot was queued before the script timed out. It must not
+    /// start once it has a slot: a burst of N hosts would otherwise wait the timeout
+    /// `ceil(N / slots)` times.
+    @Test
+    func resolution_whenAScriptTimesOutWhileOthersWaitForASlot_theWaitingOnesDoNotAskTheScript() async throws {
+        // Given: one slot, and an evaluator that holds its first call until the test lets it time out.
+        let evaluator = TimeoutAfterRelease()
+        let cache = Internals.PACProxyCache(
+            maximumConcurrentEvaluations: 1,
+            failureLifetime: 1_000_000_000_000,
+            evaluate: evaluator.evaluate
+        )
+
+        let targets = try (0..<4).map { try Self.url("https://host\($0).example.com/") }
+
+        let resolutions = await withTaskGroup(of: Internals.PACResolution.self) { group in
+            for target in targets {
+                group.addTask {
+                    await cache.resolution(forScriptURL: Self.scriptURL, targetURL: target)
+                }
+            }
+
+            // When: the three others are queued behind the one that is running, and it times out.
+            while await cache.queuedEvaluations < targets.count - 1 {
+                try? await Task.sleep(nanoseconds: 5_000_000)
+            }
+
+            await evaluator.release()
+
+            var all: [Internals.PACResolution] = []
+
+            for await resolution in group {
+                all.append(resolution)
+            }
+
+            return all
+        }
+
+        // Then
+        #expect(await evaluator.callCount == 1)
+        #expect(await cache.evaluationCount == 1)
+        #expect(resolutions.count == targets.count)
+        #expect(resolutions.allSatisfy { $0 == .failed(.init(reason: .timedOut), lastKnown: nil) })
+    }
+
     /// Only a timeout says anything about the script as a whole. A failure to run it can be one
     /// target's, so the others are still asked.
     @Test
@@ -712,6 +869,35 @@ private actor ScriptedEvaluator {
         case .proxy(let host):
             return Internals.Proxy(host: host, port: 8_080, connection: .http, authorization: nil)
         }
+    }
+}
+
+/// Holds its first evaluation until `release()`, and then times out; counts what it is asked.
+private actor TimeoutAfterRelease {
+
+    private(set) var callCount = 0
+    private var held: CheckedContinuation<Void, Never>?
+    private var released = false
+
+    nonisolated var evaluate: @Sendable (URL, URL, Double) async throws -> Internals.Proxy? {
+        { _, _, _ in
+            await self.next()
+            throw Internals.PACEvaluator.Error.timedOut
+        }
+    }
+
+    func release() {
+        released = true
+        held?.resume()
+        held = nil
+    }
+
+    private func next() async {
+        callCount += 1
+
+        guard !released else { return }
+
+        await withCheckedContinuation { held = $0 }
     }
 }
 
