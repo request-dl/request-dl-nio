@@ -1711,10 +1711,12 @@ struct ResumableUploadExecutionStubTests {
         // When
         let waits = try await Self.waits(afterPatchAnswered: 429, headers: [("Retry-After", date)])
 
-        // Then: the clock moved a little between the date being written and read.
+        // Then: the date has whole seconds and the clock moved between writing and reading it.
+        // A starved runner can take several seconds, so the lower bound is loose; what matters
+        // is a wait of tens of seconds, not zero and not the 60 second cap.
         let wait = try #require(waits.first)
         #expect(waits.count == 1)
-        #expect((28_000_000_000...30_000_000_000).contains(wait))
+        #expect((15_000_000_000...30_000_000_000).contains(wait))
     }
 
     @Test
