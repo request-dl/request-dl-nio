@@ -100,6 +100,35 @@ struct MixedDecompressionTests {
         #expect(acceptEncoding(in: server.request) == expected)
     }
 
+    /// `.nio` has no brotli decoder: announcing `br` would invite a response it then fails on. A list
+    /// with `.brotliURLSessionOnly` is not refused when the executor is only preferred, it is run on
+    /// `.nio` (always, off Darwin), and announces the rest.
+    @Test(
+        arguments: [
+            ([.gzip, .deflate, .brotliURLSessionOnly] as [any Decompressor], "gzip, deflate"),
+            ([.brotliURLSessionOnly, .gzip, TagDecompressor()] as [any Decompressor], "gzip, tag"),
+            ([.brotliURLSessionOnly] as [any Decompressor], nil),
+        ]
+    )
+    private func brotliInTheList_isNotAnnouncedUnderNIO(
+        _ algorithms: [any Decompressor],
+        _ expected: String?
+    ) async throws {
+        // Given
+        let server = try Server()
+        respond(with: server, encoding: "identity", body: Array("plain".utf8))
+
+        // When
+        _ = try await DataTask {
+            BaseURL(.http, host: "127.0.0.1:\(server.port)")
+            Session().decompressionAlgorithms(algorithms).preferredExecutor(.nio)
+        }
+        .result()
+
+        // Then
+        #expect(acceptEncoding(in: server.request) == expected)
+    }
+
     @Test
     private func anAcceptEncodingTheCallerSet_isNotReplacedUnderNIO() async throws {
         // Given

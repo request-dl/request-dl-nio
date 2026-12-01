@@ -139,7 +139,7 @@ extension Internals.ClientManager {
             identityOrigins: output.identityOrigins,
             throttledExecutor: throttledExecutor,
             eventLoopGroupToken: eventLoopGroupToken,
-            acceptEncoding: sessionConfiguration.decompression.acceptEncoding
+            acceptEncoding: sessionConfiguration.decompression.nioAcceptEncoding
         )
         #else
         let client = Internals.Client(
@@ -148,7 +148,7 @@ extension Internals.ClientManager {
             identityOrigins: output.identityOrigins,
             throttledExecutor: throttledExecutor,
             eventLoopGroupToken: eventLoopGroupToken,
-            acceptEncoding: sessionConfiguration.decompression.acceptEncoding
+            acceptEncoding: sessionConfiguration.decompression.nioAcceptEncoding
         )
         #endif
 

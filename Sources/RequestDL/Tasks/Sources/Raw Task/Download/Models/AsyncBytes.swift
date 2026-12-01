@@ -66,6 +66,10 @@ public struct AsyncBytes: Sendable, AsyncSequence, Hashable {
     /// Internally, the value is known when the client receives the response head which contains the
     /// `Content-Length` header.
     ///
+    /// It is `0` when the size is not known: a chunked body, and any response that names a
+    /// `Content-Encoding`. `Content-Length` counts the bytes as they were sent, and a body that is
+    /// decoded (by the system, by the transport or by a ``Decompressor``) is longer than that.
+    ///
     public var totalSize: Int {
         bytes.totalSize
     }
