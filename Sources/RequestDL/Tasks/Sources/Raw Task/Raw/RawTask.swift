@@ -508,9 +508,18 @@ struct RawTask<Content: Property>: RequestTask {
     }
 
     private func validateRequiredExecutor(resolved: Resolved) throws {
+        #if canImport(NIOCore)
         guard let requiredExecutor = resolved.session.configuration.requiredExecutor else {
             return
         }
+        #else
+        // Without the `NIOTransport` trait `.urlSession` is the only executor, whether or not one
+        // was pinned: automatic resolution has nothing else to choose. So a field that only NIO
+        // honors (a `DNSOverride`, an HTTP/1-only version, ...) would be dropped without a word, and
+        // the request would go to the address DNS gives. The pin is what makes that an error, so it
+        // is the pin's check that runs.
+        let requiredExecutor = Internals.Executor.urlSession
+        #endif
 
         do {
             try resolved.session.configuration.requireExecutor(requiredExecutor)

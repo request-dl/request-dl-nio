@@ -21,8 +21,10 @@ public struct ProxyAutoConfigurationError: Error, Sendable {
     public enum Reason: Sendable, Hashable {
         /// Fetching and evaluating the script did not finish in time.
         case timedOut
-        /// The script could not be fetched, did not parse or run, or threw. The system reports
-        /// these through one callback and does not say which it was; see ``details``.
+        /// The script could not be fetched, did not parse or run, or threw, or it answered with
+        /// no proxy this system can use (`HTTPS host:port`, `SOCKS5`, a port out of range). The
+        /// system reports the first ones through one callback and does not say which it was; see
+        /// ``details``.
         case failed
 
         init(_ reason: Internals.PACEvaluationFailure.Reason) {
@@ -64,7 +66,7 @@ extension ProxyAutoConfigurationError: CustomStringConvertible {
             reasonDescription = "evaluating it did not finish in time"
 
         case .failed:
-            reasonDescription = "it could not be fetched or run"
+            reasonDescription = "it could not be fetched or run, or named no proxy that can be used"
         }
 
         let detailsNote = details.map { " (\($0))" } ?? ""

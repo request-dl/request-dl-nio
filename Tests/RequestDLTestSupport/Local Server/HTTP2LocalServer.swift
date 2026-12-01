@@ -13,9 +13,13 @@ import NIOSSL
 /// A minimal TLS server that only negotiates `h2` through ALPN.
 ///
 /// `LocalServer` speaks HTTP/1.1 only, so it can't prove anything about HTTP/2. This server
-/// advertises *only* `h2`: a client that can't (or won't) speak HTTP/2 fails the handshake
-/// instead of silently falling back to HTTP/1.1, so a request that completes against it is
-/// itself proof of the negotiated protocol. It records what each stream actually carried on the
+/// advertises *only* `h2`. A client that offers `h2` negotiates it, and a request that completes
+/// against it went over HTTP/2.
+///
+/// A client that does not offer `h2` (`httpVersion(.http1Only)`) is not turned away at the
+/// handshake. With no protocol in common NIOSSL completes the handshake without ALPN, and the
+/// client then speaks HTTP/1.1 to a server that only reads HTTP/2 frames, which fails the
+/// request with an `HTTPParserError`. So such a request fails, but not as a handshake error. It records what each stream actually carried on the
 /// wire and answers every request with an empty `200`, or with what its `Responder` says.
 final class HTTP2LocalServer: @unchecked Sendable {
 

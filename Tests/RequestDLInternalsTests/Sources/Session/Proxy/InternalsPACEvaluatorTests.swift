@@ -175,6 +175,59 @@ struct InternalsPACEvaluatorTests {
         }
     }
 
+    /// CFNetwork answers these with an empty list, which `DIRECT` is not: the script named a proxy
+    /// this system does not understand, or one that cannot be connected to.
+    @Test(arguments: [
+        "HTTPS 127.0.0.1:8443",
+        "SOCKS5 127.0.0.1:1080",
+        "SOCKS4 127.0.0.1:1080",
+        "FOO bar",
+        "PROXY 127.0.0.1:99999",
+    ])
+    func evaluate_whenScriptNamesNoProxyThisSystemUnderstands_failsAndIsNotDirect(_ answer: String) async throws {
+        // Given
+        let server = try await LocalPACServer.start(
+            scriptContents: """
+                function FindProxyForURL(url, host) {
+                    return "\(answer)";
+                }
+                """
+        )
+        defer { server.stop() }
+
+        // When / Then
+        await #expect(throws: Internals.PACEvaluator.Error.self) {
+            _ = try await Internals.PACEvaluator.evaluate(
+                scriptURL: server.scriptURL,
+                targetURL: try #require(URL(string: "https://example.com/")),
+                timeout: 30
+            )
+        }
+    }
+
+    @Test
+    func evaluate_whenScriptFallsBackToDirectAfterAnUnknownProxy_isDirect() async throws {
+        // Given
+        let server = try await LocalPACServer.start(
+            scriptContents: """
+                function FindProxyForURL(url, host) {
+                    return "SOCKS5 127.0.0.1:1080; DIRECT";
+                }
+                """
+        )
+        defer { server.stop() }
+
+        // When
+        let proxy = try await Internals.PACEvaluator.evaluate(
+            scriptURL: server.scriptURL,
+            targetURL: try #require(URL(string: "https://example.com/")),
+            timeout: 30
+        )
+
+        // Then
+        #expect(proxy == nil)
+    }
+
     @Test
     func evaluate_whenScriptUnreachable_throwsWithinTimeout() async throws {
         // Given: nothing listens on this port, so the connection is refused rather than slow to

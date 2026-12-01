@@ -143,12 +143,21 @@ public struct ExecutorRequirementError: Error, Sendable {
 extension ExecutorRequirementError: CustomStringConvertible {
 
     public var description: String {
+        #if canImport(NIOCore)
         """
         RequestDL could not honor .requiredExecutor(.\(requiredExecutor)) because this session's \
         configuration uses: \(reasons.map(\.description).joined(separator: ", ")). Use \
         .preferredExecutor(_:) instead to let RequestDL fall back automatically, or remove the \
         conflicting configuration.
         """
+        #else
+        """
+        RequestDL could not run this request on .\(requiredExecutor) because this session's \
+        configuration uses: \(reasons.map(\.description).joined(separator: ", ")). This build \
+        has no other executor (the NIOTransport trait is off), so remove the conflicting \
+        configuration or enable the trait.
+        """
+        #endif
     }
 }
 

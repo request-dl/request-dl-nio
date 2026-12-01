@@ -346,13 +346,17 @@ public struct Session: Property {
     ///
     /// Configures the maximum number of connections per host for the session.
     ///
-    /// Honored by every executor: it maps onto AsyncHTTPClient's
-    /// `concurrentHTTP1ConnectionsPerHostSoftLimit` under ``Session/Executor/nio``/
-    /// ``Session/Executor/nioTransportServices`` and onto
+    /// It maps onto AsyncHTTPClient's `concurrentHTTP1ConnectionsPerHostSoftLimit` under
+    /// ``Session/Executor/nio``/``Session/Executor/nioTransportServices`` and onto
     /// `URLSessionConfiguration.httpMaximumConnectionsPerHost` under ``Session/Executor/urlSession``.
     /// AsyncHTTPClient treats it as a soft limit it may exceed, `URLSession` as a hard one; that is
     /// as close as the two transports get. Leaving it unset keeps each transport's own default
     /// rather than imposing one on the other.
+    ///
+    /// Over HTTP/2 the two NIO executors do not use it: they keep one connection to an origin and
+    /// open as many streams on it as the server allows (`SETTINGS_MAX_CONCURRENT_STREAMS`), so
+    /// this limits nothing there. To cap how many requests run at once, whatever the protocol, use
+    /// ``Session/maximumConcurrentConnections(_:)``.
     ///
     /// - Parameter maximum: The maximum number of connections per host.
     /// - Returns: The modified `Session` instance with the maximum connections per host configured.

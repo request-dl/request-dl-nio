@@ -51,7 +51,9 @@ import RequestDLInternals
 ///   `authorization.password` (or, absent those, a pre-encoded `authorization.credentials`), while
 ///   `"bearer"` reads `authorization.token`.
 /// - `dnsOverrides` (string array, optional): each entry is a colon-separated `"host:IP"` pair,
-///   one ``DNSOverride`` per entry.
+///   one ``DNSOverride`` per entry. The entry is split at the first colon, so the host cannot be an
+///   IPv6 literal; the address may be one, with or without brackets (`"example.com:::1"`,
+///   `"example.com:[::1]"`). Names are matched without regard to case, as ``DNSOverride`` says.
 /// - `urlOverrides` (string array, optional): each entry is a `"origin|destination"` pair (both
 ///   full `"scheme://host[/path]"` strings, so `:`/`/` couldn't serve as the separator the way
 ///   they do for `dnsOverrides`/`headers`), collected into a single ``URLOverride``.
