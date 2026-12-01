@@ -636,7 +636,7 @@ struct RDLImageLoaderServerLimitsTests {
         }
     }
 
-    @Test
+    @Test(.timeLimit(.minutes(1)))
     func aBodyThatAnnouncesMoreThanTheCap_isRefusedAtOnce_andTheTransferEnds() async throws {
         try await withImageServer { server in
             server.serve("/big", .announced(length: 50_000_000))
@@ -652,7 +652,7 @@ struct RDLImageLoaderServerLimitsTests {
         }
     }
 
-    @Test
+    @Test(.timeLimit(.minutes(1)))
     func aBodyWithNoEnd_isStoppedAtTheCap() async throws {
         try await withImageServer { server in
             server.serve("/endless", .endless)
@@ -669,7 +669,7 @@ struct RDLImageLoaderServerLimitsTests {
         }
     }
 
-    @Test
+    @Test(.timeLimit(.minutes(1)))
     func aBodyThatNeverEnds_isStoppedByTheTotalDeadline_evenWhenItIsNeverIdle() async throws {
         try await withImageServer { server in
             server.serve("/trickle", .trickle)
