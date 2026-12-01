@@ -142,6 +142,24 @@ let image = try await RDLImageLoader.shared.load(url: url)
 
 ``RequestDL/RDLImageLoader/shared`` is what every entry point uses by default, so unrelated call sites requesting the same image still dedupe against each other. Create your own instance — every initializer above accepts a `loader:` parameter — when you want independent dedupe bookkeeping, for instance to isolate a screen's previews from the rest of the app.
 
+### What the loader accepts
+
+``RDLImageLoader/load(url:)`` (and so `setImage(with:)` and `RDLImage(url:)`) takes an image only when the response is one:
+
+- The status is `2xx`. A `404` or a `500` with a picture in its body is an ``RequestDL/InvalidStatusCodeError``, and nothing is kept for it.
+- The body is a bitmap image (PNG, JPEG, GIF, HEIC and the like). A PDF, an SVG, a page of HTML and a file that is cut short are an ``RequestDL/RDLImageDecodingError``, on every platform.
+- The body is at most 64 MiB, and the image has at most 2^26 pixels (8192 by 8192). A file of 1 MB can declare an image of 16000 by 16000 pixels, which takes 1 GB when it is first drawn, so the size is read from the header and an image over the limit is refused before anything is allocated for it.
+- The whole load takes at most 120 seconds, counted from the request to the last byte. A server that sends one byte a second is never idle for the idle timeout, so this is what ends it.
+- An `https` URL that redirects to `http` is refused, with the same error.
+
+These limits are fixed. A load by task (``RDLImageLoader/load(id:task:)``) checks the format and the pixels, and leaves the status, the size of the body and the time to the task you give it.
+
+The response is stored in the loader's ``RequestDL/DataCache`` and read from it: an image that is still fresh (`max-age`, `Expires`) is not requested again after the copy in memory is gone, and a stale one that has an `ETag` or a `Last-Modified` is asked about with a conditional request. A response that could not be decoded is taken out of the cache, so the next call asks the server again.
+
+A view that is deallocated cancels its load, so a slow server does not keep a request for a view that no longer exists.
+
+The user info of a URL (`https://user:password@host/a.png`) is not sent and is not part of the key: the request goes without credentials. Use `load(id:task:)` with a task that has them.
+
 ## Topics
 
 ### The shared engine

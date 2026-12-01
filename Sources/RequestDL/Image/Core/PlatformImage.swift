@@ -30,8 +30,13 @@ struct SendableImage: @unchecked Sendable {
 
     let image: PlatformImage
 
-    init(_ image: PlatformImage) {
+    /// The size of the bytes the image was decoded from, which is what the image holds on to
+    /// before it is drawn, whatever its size in pixels says.
+    let encodedLength: Int
+
+    init(_ image: PlatformImage, encodedLength: Int = 0) {
         self.image = image
+        self.encodedLength = encodedLength
     }
 }
 
