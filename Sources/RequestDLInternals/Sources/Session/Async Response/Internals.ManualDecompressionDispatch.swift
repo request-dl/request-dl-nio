@@ -38,6 +38,20 @@ extension Internals {
     package enum ManualDecompressionDispatch: Sendable {
         case skip
 
+        /// The list names only algorithms the transport decodes by itself, so there is nothing of
+        /// this package's own to run, and the body is handed over as the transport left it.
+        ///
+        /// What is still checked is that nothing is left encoded without saying so: a response
+        /// that names more layers than the transport takes off (`gzip, gzip`), or a `gzip` behind
+        /// an `identity`, would reach the caller as a success that is still compressed, and
+        /// fails as ``Internals/UnsupportedContentEncodingError`` instead. A single encoding that
+        /// no transport decodes (`br` on `.nio`, `zstd`) is passed through as it is: the header
+        /// says what the bytes are, which is what a caller that set its own `Accept-Encoding`
+        /// relies on.
+        ///
+        /// - Parameter nativelyDecoded: As in ``dispatch(algorithms:nativelyDecoded:)``.
+        case nativeOnly(nativelyDecoded: Set<String>)
+
         /// - Parameter nativelyDecoded: Lowercased `Content-Encoding` values the transport has
         ///   *already* decoded before handing these bytes over, and which must therefore be
         ///   passed straight through rather than matched against `algorithms`.
@@ -95,6 +109,20 @@ extension Internals.ManualDecompressionDispatch {
         source: Internals.AsyncStream<Internals.Chunk>,
         readingMode: Internals.DownloadStep.ReadingMode
     ) throws -> Internals.AsyncStream<Internals.Chunk> {
+        // Nothing to decode: a `HEAD` answered like its `GET`, a `204` or `304`, and an empty
+        // body all name a `Content-Encoding` and carry nothing under it.
+        guard !Self.isBodyless(head) else {
+            return source
+        }
+
+        if case .nativeOnly = self {
+            if let value = leftEncoded(for: head) {
+                throw Internals.UnsupportedContentEncodingError(value: value)
+            }
+
+            return source
+        }
+
         guard case .dispatch(let algorithms, _) = self else {
             return source
         }
@@ -139,11 +167,58 @@ extension Internals.ManualDecompressionDispatch {
     /// decompression) would need. Callers use this to skip caching such a response outright
     /// rather than silently persisting the still-compressed body as if it were already decoded.
     package func requiresManualDecoding(for head: Internals.ResponseHead) -> Bool {
-        guard case .dispatch = self else {
+        switch self {
+        case .skip:
             return false
+
+        case .nativeOnly:
+            // Not decoded here, but not to be stored as a response that was: `resolvedStream`
+            // fails it.
+            return leftEncoded(for: head) != nil
+
+        case .dispatch:
+            return !remainingContentEncodings(for: head).isEmpty
+        }
+    }
+
+    /// What `.nativeOnly` refuses: the encodings still named after the transport took off the
+    /// first, joined as they were named, or `nil` when the response can go through.
+    ///
+    /// Several layers, or one the transport decodes by that name (a `gzip` it did not take off
+    /// because it came second, `x-gzip` on `.nio`), cannot be passed on as plain bytes. One
+    /// encoding no transport knows can.
+    private func leftEncoded(for head: Internals.ResponseHead) -> String? {
+        let remaining = remainingContentEncodings(for: head)
+
+        guard let first = remaining.first else {
+            return nil
         }
 
-        return !remainingContentEncodings(for: head).isEmpty
+        guard remaining.count > 1 || Self.encodingsATransportDecodes.contains(first) else {
+            return nil
+        }
+
+        return remaining.joined(separator: ", ")
+    }
+
+    /// The names under which a transport decodes a body when it is the first encoding.
+    private static let encodingsATransportDecodes: Set<String> = ["gzip", "x-gzip", "deflate"]
+
+    /// Whether `head` is the head of a response that has no body to decode, by the status (RFC 9110
+    /// §6.4.1) or by a `Content-Length` of zero. A `HEAD` is the request's to say, and is not known
+    /// here.
+    private static func isBodyless(_ head: Internals.ResponseHead) -> Bool {
+        switch head.status.code {
+        case 100..<200, 204, 304:
+            return true
+
+        default:
+            let lengths = head.headerValues(named: "Content-Length")
+                .flatMap { $0.split(separator: ",") }
+                .map { $0.trimming(where: \.isWhitespace) }
+
+            return !lengths.isEmpty && lengths.allSatisfy { $0 == "0" }
+        }
     }
 
     /// What is left to undo once the transport has done what it does: `Content-Encoding`, less
@@ -156,7 +231,16 @@ extension Internals.ManualDecompressionDispatch {
     private func remainingContentEncodings(for head: Internals.ResponseHead) -> [String] {
         var encodings = Self.contentEncodings(for: head)
 
-        if case .dispatch(_, let nativelyDecoded) = self, let first = encodings.first, nativelyDecoded.contains(first) {
+        let nativelyDecoded: Set<String>
+
+        switch self {
+        case .skip:
+            nativelyDecoded = []
+        case .nativeOnly(let names), .dispatch(_, let names):
+            nativelyDecoded = names
+        }
+
+        if let first = encodings.first, nativelyDecoded.contains(first) {
             encodings.removeFirst()
         }
 

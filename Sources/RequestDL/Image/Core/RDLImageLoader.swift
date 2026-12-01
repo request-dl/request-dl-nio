@@ -8,6 +8,7 @@
 import FoundationEssentials
 #else
 import struct Foundation.URL
+import struct Foundation.URLComponents
 import struct Foundation.Data
 import typealias Foundation.TimeInterval
 #endif
@@ -74,7 +75,8 @@ public actor RDLImageLoader {
     public let dataCache: DataCache
 
     /// How many bytes of decoded images are kept in memory, counted as their pixels at four
-    /// bytes each. Defaults to 64 MB.
+    /// bytes each, and at least the size of the file they were loaded from. Defaults to 64 MB.
+    /// No more than 1024 images are kept, whatever they cost.
     ///
     /// The system also empties the cache when memory runs low, whatever this is. Changing it
     /// applies at once; `0` turns the cache off, drops what it holds, and keeps nothing from then
@@ -109,6 +111,9 @@ public actor RDLImageLoader {
     // MARK: - Private properties
 
     private let memoryCache: RDLImageMemoryCache
+
+    /// What a response may be before it is refused: see ``RDLImageLimits``.
+    private let limits: RDLImageLimits
 
     /// In-flight downloads, by generation.
     ///
@@ -209,8 +214,23 @@ public actor RDLImageLoader {
         memoryCacheLimit: Int,
         memoryCacheTimeToLive: TimeInterval? = 300
     ) {
+        self.init(
+            dataCache: dataCache,
+            memoryCacheLimit: memoryCacheLimit,
+            memoryCacheTimeToLive: memoryCacheTimeToLive,
+            limits: .default
+        )
+    }
+
+    init(
+        dataCache: DataCache,
+        memoryCacheLimit: Int,
+        memoryCacheTimeToLive: TimeInterval?,
+        limits: RDLImageLimits
+    ) {
         self.dataCache = dataCache
         self.memoryCache = RDLImageMemoryCache(limit: memoryCacheLimit, timeToLive: memoryCacheTimeToLive)
+        self.limits = limits
     }
 
     // MARK: - Public methods
@@ -248,7 +268,7 @@ public actor RDLImageLoader {
     /// - Parameter url: The URL of the image.
     ///
     public nonisolated func cachedImage(url: URL) -> PlatformImage? {
-        memoryCache.image(for: url.absoluteString, origin: .url)
+        memoryCache.image(for: Self.key(for: url), origin: .url)
     }
 
     ///
@@ -270,7 +290,7 @@ public actor RDLImageLoader {
     /// - Parameter url: The URL of the image.
     ///
     public nonisolated func removeCachedImage(url: URL) {
-        memoryCache.remove(url.absoluteString)
+        memoryCache.remove(Self.key(for: url))
     }
 
     ///
@@ -318,20 +338,31 @@ public actor RDLImageLoader {
         nextGeneration += 1
 
         // `.detached` rather than a plain `Task { ... }`: a plain `Task` would inherit this actor's
-        // executor and run the CPU-bound `PlatformImage(data:)` decode on it. The decode touches no
-        // actor state, and running it there would serialize every decode behind one another and
-        // block unrelated `load()` calls from reaching their `current` lookup.
+        // executor and run the image checks on it. They touch no actor state, and running them
+        // there would serialize every one behind the others and block unrelated `load()` calls from
+        // reaching their `current` lookup. Reading the size and checking the format is what runs
+        // here: the pixels are decoded later, when a view first draws the image.
+        let limits = self.limits
+        let dataCache = self.dataCache
+
         let newTask = Task.detached {
             let result: Result<SendableImage, Error>
 
             do {
                 let response = try await task.result()
 
-                guard let image = PlatformImage(data: response.payload) else {
-                    throw RDLImageDecodingError()
-                }
+                do {
+                    let image = try RDLImageDecoder.decode(response.payload, limits: limits)
+                    result = .success(SendableImage(image, encodedLength: response.payload.count))
+                } catch {
+                    // What `load(url:)` stored is read again, while it is fresh, by the next call
+                    // for this URL. Bytes that are not an image would be the answer every time.
+                    if origin == .url, let url = response.head.url {
+                        Task.detached { await Self.discard(url.absoluteString, from: dataCache) }
+                    }
 
-                result = .success(SendableImage(image))
+                    throw error
+                }
             } catch {
                 result = .failure(error)
             }
@@ -349,7 +380,23 @@ public actor RDLImageLoader {
     /// Loads and decodes the image at `url`, deduplicating against any other concurrent load of
     /// the same URL.
     ///
-    /// Cached to disk by default, through ``dataCache``.
+    /// The response is cached to disk through ``dataCache``, and the cache is read: a response that
+    /// is still fresh (`max-age`, `Expires`) is used with no request, and a stale one that has an
+    /// `ETag` or a `Last-Modified` is asked about with a conditional request. See
+    /// ``CacheStrategy/returnCachedDataElseLoad``. A response that could not be decoded is removed
+    /// from the cache, so the next call asks the server again.
+    ///
+    /// Only a `2xx` response is an image: any other status is an ``InvalidStatusCodeError``, whatever
+    /// its body is. A response is also refused, with an ``RDLImageDecodingError``, when it is not a
+    /// bitmap image (a PDF or an SVG is not), when its body is over 64 MiB, or when the image is over
+    /// about 67 million pixels (8192 by 8192): a small file can declare an image of gigabytes. The
+    /// whole load, the body included, has 120 seconds. These limits are fixed. An `https` URL that
+    /// redirects to `http` is refused the same way: the image would have crossed the network in
+    /// clear.
+    ///
+    /// The user info of the URL (`user:password@`) is not sent: the request has no credentials, and
+    /// the URL's user info is not part of what identifies it. Use ``load(id:task:)`` with a task that
+    /// has the credentials, for an image that needs them.
     ///
     /// - Parameter url: The URL of the image.
     /// - Returns: The decoded image.
@@ -357,14 +404,18 @@ public actor RDLImageLoader {
     ///
     public func load(url: URL) async throws -> PlatformImage {
         let dataCache = self.dataCache
+        let limits = self.limits
 
         return try await load(
             origin: .url,
-            id: url.absoluteString,
-            task: DataTask {
+            id: Self.key(for: url),
+            task: RDLImageDownloadTask(requested: url, maximumByteCount: limits.maximumByteCount) {
                 URLImageProperty(url: url)
                     .cachePolicy(.disk)
+                    .cacheStrategy(.returnCachedDataElseLoad)
                     .cache(url: dataCache.directoryURL)
+
+                Timeout(.seconds(limits.resourceTimeout), for: .resource)
             }
         )
     }
@@ -387,6 +438,61 @@ public actor RDLImageLoader {
         @PropertyBuilder content: () -> Content
     ) async throws -> PlatformImage {
         try await load(id: id, task: DataTask(content: content))
+    }
+
+    // MARK: - Internal static methods
+
+    /// What identifies `url` in memory and among the downloads in flight.
+    ///
+    /// The URL's own text is not enough: `HTTP://Host/a`, `http://host:80/a` and `http://host/a#top`
+    /// are one request, so they are one key. The scheme and the host are lowercased, a port that is
+    /// the scheme's default is dropped, so are the fragment (it is not sent) and the user info (it
+    /// is not sent either, see ``load(url:)``), and an empty path is `/`. The rest, the path and the
+    /// query, is compared as it is: a server may tell `%7E` from `~`.
+    static func key(for url: URL) -> String {
+        guard var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return url.absoluteString
+        }
+
+        components.scheme = components.scheme?.lowercased()
+        components.host = components.host?.lowercased()
+        components.user = nil
+        components.password = nil
+        components.fragment = nil
+
+        switch (components.scheme, components.port) {
+        case ("http", 80?), ("https", 443?):
+            components.port = nil
+        default:
+            break
+        }
+
+        if components.path.isEmpty, components.host != nil {
+            components.path = "/"
+        }
+
+        return components.string ?? url.absoluteString
+    }
+
+    /// Whether an image asked for over `https` came back from a URL in clear. Redirects are followed
+    /// whatever their scheme, as `URLSession` and curl do, but a picture that was asked for over
+    /// TLS and was sent without it can have been changed on the way, and is shown as if it had not.
+    static func isDowngrade(from requested: URL, to answered: URL?) -> Bool {
+        requested.scheme?.lowercased() == "https" && answered?.scheme?.lowercased() == "http"
+    }
+
+    /// Removes what the cache holds for `key`, once nothing is writing it.
+    ///
+    /// The body has been read when this is called, but the entry is only complete a moment later:
+    /// removing it while it is written would leave it there when the write ends.
+    private static func discard(_ key: String, from dataCache: DataCache) async {
+        let encoded = dataCache.base64EncodedKey(key)
+
+        for _ in 0..<100 where dataCache.storage.isWriting(key: encoded) {
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+
+        await dataCache.remove(forKey: key)
     }
 
     // MARK: - Private methods
@@ -451,6 +557,7 @@ public actor RDLImageLoader {
         if case .success(let image) = result {
             memoryCache.insert(
                 image.image,
+                encodedLength: image.encodedLength,
                 for: inFlight.key.id,
                 origin: inFlight.key.origin,
                 ifRemovalsAre: inFlight.removalsAtStart

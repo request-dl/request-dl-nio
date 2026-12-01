@@ -346,13 +346,17 @@ public struct Session: Property {
     ///
     /// Configures the maximum number of connections per host for the session.
     ///
-    /// Honored by every executor: it maps onto AsyncHTTPClient's
-    /// `concurrentHTTP1ConnectionsPerHostSoftLimit` under ``Session/Executor/nio``/
-    /// ``Session/Executor/nioTransportServices`` and onto
+    /// It maps onto AsyncHTTPClient's `concurrentHTTP1ConnectionsPerHostSoftLimit` under
+    /// ``Session/Executor/nio``/``Session/Executor/nioTransportServices`` and onto
     /// `URLSessionConfiguration.httpMaximumConnectionsPerHost` under ``Session/Executor/urlSession``.
     /// AsyncHTTPClient treats it as a soft limit it may exceed, `URLSession` as a hard one; that is
     /// as close as the two transports get. Leaving it unset keeps each transport's own default
     /// rather than imposing one on the other.
+    ///
+    /// Over HTTP/2 the two NIO executors do not use it: they keep one connection to an origin and
+    /// open as many streams on it as the server allows (`SETTINGS_MAX_CONCURRENT_STREAMS`), so
+    /// this limits nothing there. To cap how many requests run at once, whatever the protocol, use
+    /// ``Session/maximumConcurrentConnections(_:)``.
     ///
     /// - Parameter maximum: The maximum number of connections per host.
     /// - Returns: The modified `Session` instance with the maximum connections per host configured.
@@ -547,6 +551,9 @@ public struct Session: Property {
     /// decoded by the system on `.urlSession` (it decodes gzip even when the request says
     /// `identity`), and left compressed, with its `Content-Encoding`, on the other two.
     ///
+    /// The system's decoding on `.urlSession` is not bounded, and nothing here can bound it: see
+    /// ``decompressionAlgorithms(_:limit:)``.
+    ///
     /// - Returns: The modified `Session` instance with decompression disabled.
     ///
     public func disableDecompression() -> Self {
@@ -586,6 +593,19 @@ public struct Session: Property {
     /// It decodes `gzip` and `deflate` whichever of them is listed, and decides from the first
     /// encoding a response names.
     ///
+    /// On `.urlSession` the system decodes gzip, deflate and brotli bodies before this package
+    /// reads them, whatever this list says, and nothing bounds what they expand to: `limit` does
+    /// not apply, and reading the body as a stream does not keep it small. A 1 MB gzip body that decodes to
+    /// 1 GiB was delivered whole, and the process held about 2 GB while it was. That is the case
+    /// with no decompression configured too. Where `.urlSession` is the executor (Apple platforms,
+    /// unless another is required), use `requiredExecutor(.nio)` with a `limit` for servers you do
+    /// not control.
+    ///
+    /// The system does not check a gzip body as strictly as `.nio` does. On `.urlSession` a
+    /// stream that is cut short, one with a wrong checksum or length, and one with bytes after it
+    /// are delivered as a successful response, and when a body has several gzip members only the
+    /// first is returned. `.nio` fails each of them.
+    ///
     /// A response whose `Content-Encoding` matches none of the algorithms this session decodes
     /// itself throws ``UnsupportedContentEncodingError``, which is only reachable once this
     /// session has already taken over decoding itself, per the paragraphs above (on `.urlSession`
@@ -595,7 +615,8 @@ public struct Session: Property {
     ///   - algorithms: The decompressors this session accepts. Passing `[]` is equivalent to
     ///   ``disableDecompression()``.
     ///   - limit: Bounds `.nio`/`.nioTransportServices`' own native gzip/deflate decoding against
-    ///   a decompression bomb. Has no effect on `.urlSession`, which exposes no such control, and
+    ///   a decompression bomb. Has no effect on `.urlSession`, which exposes no such control (the
+    ///   system has already decoded the body when this package reads it), and
     ///   no effect on manually-dispatched algorithms, which are responsible for their own limits,
     ///   except in a ``BackgroundDownloadTask``, which decodes the downloaded file itself and applies
     ///   it to an algorithm of your own too.

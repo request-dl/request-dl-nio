@@ -114,6 +114,39 @@ struct InternalsDecompressionTests {
         #expect(onlyCustom.urlSessionAnnouncedNativeEncodings.isEmpty)
     }
 
+    struct MockBrotliURLSessionOnlyAlgorithm: Internals.DecompressionAlgorithm {
+        var contentEncodingValue: String { "br" }
+        var requiresURLSession: Bool { true }
+        var isNativelyDecodedByURLSession: Bool { true }
+        func callAsFunction() throws -> any Internals.DecompressorStream {
+            fatalError("not exercised")
+        }
+    }
+
+    /// The NIO clients cannot decode what needs `.urlSession`, so they must not ask for it.
+    /// `acceptEncoding` still lists everything: background downloads run on URLSession and use it.
+    @Test
+    func nioAcceptEncoding_leavesOutWhatNeedsURLSession() {
+        let decompression = Internals.Decompression.enabled(
+            algorithms: [MockGzipAlgorithm(), MockBrotliURLSessionOnlyAlgorithm(), MockCustomAlgorithm()],
+            limit: .none
+        )
+
+        #expect(decompression.nioAcceptEncoding == "gzip, zstd")
+        #expect(decompression.acceptEncoding == "gzip, br, zstd")
+    }
+
+    @Test
+    func nioAcceptEncoding_whenNothingIsLeftOrDisabled_isNil() {
+        let onlyBrotli = Internals.Decompression.enabled(
+            algorithms: [MockBrotliURLSessionOnlyAlgorithm()],
+            limit: .none
+        )
+
+        #expect(onlyBrotli.nioAcceptEncoding == nil)
+        #expect(Internals.Decompression.disabled.nioAcceptEncoding == nil)
+    }
+
     @Test
     func urlSessionManualAlgorithms_whenDisabled_isEmpty() {
         #expect(Internals.Decompression.disabled.urlSessionManualAlgorithms.isEmpty)

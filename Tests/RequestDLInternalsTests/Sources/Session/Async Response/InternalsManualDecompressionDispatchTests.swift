@@ -200,6 +200,105 @@ struct InternalsManualDecompressionDispatchTests {
         #expect(collected == Data("hello world".utf8))
     }
 
+    // MARK: - A list the transport decodes entirely (`.nativeOnly`)
+
+    private let nioDecodes: Set<String> = ["gzip", "deflate"]
+
+    private func head(
+        status: UInt = 200,
+        contentEncodings: [String],
+        contentLength: String? = nil
+    ) -> Internals.ResponseHead {
+        .init(
+            url: "https://example.com",
+            status: .init(code: status, reason: ""),
+            version: .init(minor: 1, major: 1),
+            headers: contentEncodings.map { .init(name: "Content-Encoding", value: $0) }
+                + (contentLength.map { [.init(name: "Content-Length", value: $0)] } ?? []),
+            isKeepAlive: true
+        )
+    }
+
+    private func isPassedThrough(
+        _ dispatch: Internals.ManualDecompressionDispatch,
+        _ head: Internals.ResponseHead
+    ) -> Bool {
+        let source = Internals.AsyncStream<Internals.Chunk>()
+        source.close()
+
+        return (try? dispatch.resolvedStream(for: head, source: source, readingMode: .passthrough)) != nil
+    }
+
+    /// The transport takes off the first encoding only, so anything named after it is still on the
+    /// body. Returning that as a success hands the caller bytes it believes are decoded.
+    @Test(
+        arguments: [
+            ["gzip, gzip"],
+            ["gzip", "gzip"],
+            ["identity, gzip"],
+            ["deflate, gzip"],
+            ["x-gzip"],
+        ]
+    )
+    func nativeOnly_whenAnEncodingIsLeftOnTheBody_throws(_ encodings: [String]) {
+        let dispatch = Internals.ManualDecompressionDispatch.nativeOnly(nativelyDecoded: nioDecodes)
+        let head = head(contentEncodings: encodings)
+
+        #expect(throws: Internals.UnsupportedContentEncodingError.self) {
+            let source = Internals.AsyncStream<Internals.Chunk>()
+            source.close()
+            _ = try dispatch.resolvedStream(for: head, source: source, readingMode: .passthrough)
+        }
+        #expect(dispatch.requiresManualDecoding(for: head))
+    }
+
+    @Test(
+        arguments: [
+            [] as [String],
+            ["gzip"],
+            ["GZIP"],
+            ["deflate"],
+            ["identity"],
+            ["gzip, identity"],
+            // A single encoding no transport decodes is the caller's to read, as the header says.
+            ["br"],
+            ["zstd"],
+        ]
+    )
+    func nativeOnly_whenNothingIsLeftOnTheBody_passesTheBodyThrough(_ encodings: [String]) {
+        let dispatch = Internals.ManualDecompressionDispatch.nativeOnly(nativelyDecoded: nioDecodes)
+        let head = head(contentEncodings: encodings)
+
+        #expect(isPassedThrough(dispatch, head))
+        #expect(!dispatch.requiresManualDecoding(for: head))
+    }
+
+    /// A response with nothing under its `Content-Encoding` has nothing left encoded, however many
+    /// layers it names.
+    @Test(
+        arguments: [
+            (UInt(204), nil as String?),
+            (UInt(304), nil),
+            (UInt(200), "0"),
+        ]
+    )
+    func resolvedStream_whenTheResponseCarriesNoBody_doesNotThrowForAnEncoding(
+        _ status: UInt,
+        _ contentLength: String?
+    ) {
+        let head = head(status: status, contentEncodings: ["gzip, gzip"], contentLength: contentLength)
+
+        #expect(isPassedThrough(.nativeOnly(nativelyDecoded: nioDecodes), head))
+        #expect(isPassedThrough(.dispatch(algorithms: [MockIdentityAlgorithm()]), head))
+    }
+
+    @Test
+    func resolvedStream_whenTheBodyHasALength_stillThrowsForAnUnsupportedEncoding() {
+        let head = head(contentEncodings: ["zstd"], contentLength: "10")
+
+        #expect(!isPassedThrough(.dispatch(algorithms: [MockIdentityAlgorithm()]), head))
+    }
+
     // MARK: - Abandoned/unread streams
 
     /// Thread-safe count of how many times a `CountingDecompressorStream` was actually asked to

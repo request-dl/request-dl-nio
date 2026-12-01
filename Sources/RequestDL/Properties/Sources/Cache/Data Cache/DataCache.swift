@@ -754,14 +754,27 @@ public struct DataCache: Sendable, Equatable {
         }
 
         if policy.contains(.disk) {
+            // The promotion begins before the disk is read, so a removal that runs between the
+            // read and the install finds it and marks it out of date. Begun after the read, it
+            // would put back an entry that was removed in that gap.
+            let isPromoting = policy.contains(.memory) && storage.beginPromotion(key: key)
+
             guard let cachedData = await storage.diskStorage[key] else {
+                if isPromoting {
+                    storage.cancelPromotion(key: key)
+                }
+
                 return nil
             }
 
             // The entry came from the disk because memory has not seen it since the process
             // started. Keep it where the next read is cheapest, as long as it was stored for
             // memory too.
-            guard policy.contains(.memory), cachedData.policy.contains(.memory) else {
+            guard isPromoting, cachedData.policy.contains(.memory) else {
+                if isPromoting {
+                    storage.cancelPromotion(key: key)
+                }
+
                 return cachedData
             }
 
@@ -789,7 +802,8 @@ public struct DataCache: Sendable, Equatable {
     private func promotingToMemory(_ cachedData: CachedData, forKey key: String) async -> CachedData? {
         let size = cachedData.buffer.readableBytes
 
-        guard Int64(size) <= storage.memoryCapacity / Self.promotionShare, storage.beginPromotion(key: key) else {
+        guard Int64(size) <= storage.memoryCapacity / Self.promotionShare else {
+            storage.cancelPromotion(key: key)
             return cachedData
         }
 
@@ -851,6 +865,12 @@ public struct DataCache: Sendable, Equatable {
         storage.invalidatePromotion(key: key)
         storage.withMemoryStorage { $0.remove(key) }
         await storage.diskStorage.remove(key)
+
+        // A reader that began after the first call and read the disk before this removal reached
+        // it holds what was removed: it is marked out of date, and if it already installed it, it
+        // is taken out of memory again.
+        storage.invalidatePromotion(key: key)
+        storage.withMemoryStorage { $0.remove(key) }
     }
 
     /// Removes the entry at `key` in each tier that still holds the one that was stored at `date`.
@@ -880,6 +900,11 @@ public struct DataCache: Sendable, Equatable {
             // Only what was found and what it replaced: a write that started since is not it, and
             // has a date of its own.
             await storage.diskStorage.remove(key, dated: date)
+
+            // As in ``remove(forKey:)``: a promotion that began while the disk was being
+            // emptied has read the entry that went, and may have installed it by now.
+            storage.invalidatePromotion(key: key)
+            storage.withMemoryStorage { $0.remove(key, ifDated: date) }
         }
     }
 
@@ -894,6 +919,8 @@ public struct DataCache: Sendable, Equatable {
         storage.invalidateAllPromotions()
         storage.withMemoryStorage { $0.removeAll() }
         await storage.diskStorage.removeAll()
+        storage.invalidateAllPromotions()
+        storage.withMemoryStorage { $0.removeAll() }
     }
 
     ///

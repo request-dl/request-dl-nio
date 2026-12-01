@@ -513,12 +513,19 @@ enum CURLCommandParser {
             !components[0].isEmpty,
             let port = Int(components[1]),
             (0...65_535).contains(port),
-            !components[2].isEmpty
+            !components[2].isEmpty,
+            // The address of curl's own form for an IPv6 one is in brackets (`--resolve
+            // example.com:443:[::1]`), which is taken off. A port is not part of an address, and
+            // would be read as a host name that does not exist.
+            !Internals.DNSOverrideName.hasPort(String(components[2]))
         else {
             throw CURLParsingError(.malformedArgument, token: flag)
         }
 
-        return (String(components[0]), String(components[2]))
+        return (
+            Internals.DNSOverrideName.normalizedOrigin(String(components[0])),
+            Internals.DNSOverrideName.normalizedDestination(String(components[2]))
+        )
     }
 
     private static func apply(

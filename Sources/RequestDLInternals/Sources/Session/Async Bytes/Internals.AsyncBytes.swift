@@ -50,7 +50,16 @@ extension Internals {
                 // The chunk is in memory and immutable: there is nothing to read back from, and so
                 // nothing that can fail. A chunk that is empty (some producers forward one
                 // deliberately) is an empty `Data`, not the end of the sequence.
-                try await iterator.next()?.data
+                guard let chunk = try await iterator.next() else {
+                    // The stream gives `nil` to a reader that is cancelled, as it does at the end of
+                    // the body, and the two cannot be told apart from here. A reader that was
+                    // cancelled has not seen the end of the body: it must not be handed what it has
+                    // read so far as a response that is whole.
+                    try _Concurrency.Task.checkCancellation()
+                    return nil
+                }
+
+                return chunk.data
             }
         }
 

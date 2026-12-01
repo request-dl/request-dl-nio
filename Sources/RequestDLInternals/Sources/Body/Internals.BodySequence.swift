@@ -159,7 +159,13 @@ extension Internals {
 
         private static let minimumChunkSize = 16 * 1_024
 
-        private static let maximumChunkSize = 1_024 * 1_024
+        /// The most one chunk holds, whatever `payloadChunkSize(_:)` asked for.
+        ///
+        /// A chunk is one write to the transport, and the `.nio` executors report a write, to the
+        /// progress and to the idle deadline, only once all of it went out. An 8 MiB chunk on a
+        /// link of 1 MiB/s left 8 s with nothing reported, and a read timeout of 3 s ended an
+        /// upload that was moving. At this size the same link reports four times a second.
+        package static let maximumChunkSize = 256 * 1_024
 
         // MARK: - Internal properties
 
@@ -218,8 +224,12 @@ extension Internals {
             // all (`guard chunkSize > .zero`), and the body would be sent empty while `totalSize`/
             // `RequestBody.knownWireSize` still declare the real length, surfacing as an opaque
             // body/length-mismatch error.
+            //
+            // A positive one is bounded by the body and by `maximumChunkSize`. The iterator
+            // allocates a whole chunk up front: `payloadChunkSize(1 << 30)` took 2 GiB for a body of
+            // ten bytes, and `payloadChunkSize(.max)` trapped in `ByteBuffer`.
             if let chunkSize, chunkSize > .zero {
-                self.chunkSize = chunkSize
+                self.chunkSize = Swift.min(chunkSize, Self.maximumChunkSize, totalSize)
             } else {
                 self.chunkSize = Self.defaultChunkSize(totalSize: totalSize)
             }

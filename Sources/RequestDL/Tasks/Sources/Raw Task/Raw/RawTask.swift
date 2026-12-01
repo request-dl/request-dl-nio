@@ -154,6 +154,10 @@ struct RawTask<Content: Property>: RequestTask {
         )
 
         cacheControl.isURLSessionExecutor = isURLSessionExecutor
+        cacheControl.announcedAcceptEncoding = Self.announcedAcceptEncoding(
+            of: resolved.session.configuration.decompression,
+            isURLSessionExecutor: isURLSessionExecutor
+        )
         cacheControl.completenessProbeClient = resolved.requestConfiguration.probesCacheCompleteness ? client : nil
 
         let idle = transferControl?.observer?.idle
@@ -504,9 +508,18 @@ struct RawTask<Content: Property>: RequestTask {
     }
 
     private func validateRequiredExecutor(resolved: Resolved) throws {
+        #if canImport(NIOCore)
         guard let requiredExecutor = resolved.session.configuration.requiredExecutor else {
             return
         }
+        #else
+        // Without the `NIOTransport` trait `.urlSession` is the only executor, whether or not one
+        // was pinned: automatic resolution has nothing else to choose. So a field that only NIO
+        // honors (a `DNSOverride`, an HTTP/1-only version, ...) would be dropped without a word, and
+        // the request would go to the address DNS gives. The pin is what makes that an error, so it
+        // is the pin's check that runs.
+        let requiredExecutor = Internals.Executor.urlSession
+        #endif
 
         do {
             try resolved.session.configuration.requireExecutor(requiredExecutor)
@@ -572,6 +585,21 @@ struct RawTask<Content: Property>: RequestTask {
             #endif
             throw error
         }
+    }
+
+    /// The `Accept-Encoding` the executor adds on its own for `decompression`, see
+    /// `Internals.CacheControl.announcedAcceptEncoding`.
+    private static func announcedAcceptEncoding(
+        of decompression: Internals.Decompression,
+        isURLSessionExecutor: Bool
+    ) -> String? {
+        #if canImport(Darwin)
+        if isURLSessionExecutor {
+            return Internals.URLSessionClient.announcedAcceptEncoding(for: decompression)
+        }
+        #endif
+
+        return decompression.nioAcceptEncoding
     }
 
     // MARK: - Private methods, session execution
@@ -725,6 +753,24 @@ struct RawTask<Content: Property>: RequestTask {
                 logger: logger,
                 transferControl: transferControl
             )
+
+            // A write that succeeded makes what is stored for its URL out of date. It is removed
+            // before the caller has the head, so a request made after this one returned never
+            // finds it. An error leaves the resource as it was.
+            if configuration.invalidatesStoredResponse {
+                let dataCache = resolved.dataCache
+                let url = configuration.url
+
+                task = SessionTask(
+                    seed: task.seed,
+                    response: task.response.observingHead { head in
+                        if (200..<400).contains(head.status.code) {
+                            await dataCache.remove(forKey: url)
+                        }
+                    },
+                    metrics: task.metrics
+                )
+            }
 
             if let conditional {
                 let metrics = task.metrics

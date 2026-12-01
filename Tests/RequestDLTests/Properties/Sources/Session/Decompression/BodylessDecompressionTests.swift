@@ -346,4 +346,29 @@ struct BodylessDecompressionTests {
         #expect(result.head.status.code == kind.status)
         #expect(result.payload.isEmpty)
     }
+
+    /// The same, for an encoding the system or the transport decodes, named by a response that has
+    /// no body: with a custom algorithm in the list, `.urlSession` took it for one nobody asked for
+    /// and failed, though there was nothing to decode.
+    @Test(arguments: Bodyless.allCases, TransferTestExecutor.allCases)
+    private func aBodylessResponseWithANativeEncodingNextToACustomAlgorithm_isNotAFailure(
+        _ kind: Bodyless,
+        _ executor: TransferTestExecutor
+    ) async throws {
+        // Given
+        let server = try Server()
+        server.respondOnce(headers: kind.response(encoding: "gzip"), body: [])
+
+        // When
+        let result = try await DataTask {
+            BaseURL(.http, host: "127.0.0.1:\(server.port)")
+            kind.method
+            executor.pinnedSession.decompressionAlgorithms([.gzip, .deflate, StrictDecompressor()])
+        }
+        .result()
+
+        // Then
+        #expect(result.head.status.code == kind.status)
+        #expect(result.payload.isEmpty)
+    }
 }

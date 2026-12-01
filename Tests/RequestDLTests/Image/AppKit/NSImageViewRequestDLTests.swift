@@ -1125,6 +1125,42 @@ struct NSImageViewRequestDLTests {
             Issue.record("The request was expected to fail")
         }
     }
+
+    // MARK: - A view that goes away
+
+    @Test
+    func deallocatingTheView_cancelsItsLoad() async throws {
+        // Given: a load that waits for as long as it is let, as a slow server does.
+        let started = Flag()
+        let cancelled = Flag()
+        let loader = RDLImageLoader()
+        var imageView: NSImageView? = NSImageView()
+
+        imageView?.rdl.setImage(
+            id: "view-is-gone-\(UUID().uuidString)",
+            task: StubImageTask {
+                await started.set()
+
+                do {
+                    try await Task.sleep(nanoseconds: 120_000_000_000)
+                } catch {
+                    await cancelled.set()
+                    throw error
+                }
+
+                return .init(head: .stub, payload: .onePixelPNG)
+            },
+            loader: loader
+        )
+
+        try await eventually { await started.value }
+
+        // When
+        imageView = nil
+
+        // Then
+        try await eventually { await cancelled.value }
+    }
 }
 
 // MARK: - Test helpers

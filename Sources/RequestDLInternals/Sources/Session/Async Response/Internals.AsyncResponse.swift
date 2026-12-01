@@ -23,6 +23,7 @@ extension Internals {
                     bytes: Internals.AsyncStream<Internals.Chunk>
                 )?
             package let notModified: NotModified?
+            package let headReceived: HeadReceived?
 
             // MARK: - Internal methods
 
@@ -35,7 +36,8 @@ extension Internals {
                         decompressionDispatch: decompressionDispatch,
                         readingMode: readingMode,
                         download: download,
-                        notModified: notModified
+                        notModified: notModified,
+                        headReceived: headReceived
                     )
 
                     return .upload(
@@ -58,6 +60,10 @@ extension Internals {
 
                 var bytes = data
                 var dispatch = decompressionDispatch
+
+                if let headReceived, let head = lastHead {
+                    await headReceived(head)
+                }
 
                 // The answer to a conditional request that says the response the caller already
                 // has is the one to use: the caller is given that one, which is whole, and not an
@@ -82,16 +88,29 @@ extension Internals {
                     decompressionDispatch: decompressionDispatch,
                     readingMode: readingMode,
                     download: nil,
-                    notModified: nil
+                    notModified: nil,
+                    headReceived: nil
                 )
 
                 return try lastHead.map { head in
-                    let totalSize = head.headerValues(named: "Content-Length")
+                    // `Content-Length` counts the encoded bytes, which are not the ones the reader
+                    // gets once the body is decoded (by the system, the transport, or here). Not
+                    // reported then, as for a chunked body: the rule `ExecutionObserver` applies.
+                    let isEncoded = head.headerValues(named: "Content-Encoding")
                         .lazy
                         .flatMap { $0.split(separator: ",") }
-                        .map { $0.trimming(where: \.isWhitespace) }
-                        .compactMap { Int($0) }
-                        .max()
+                        .map { $0.trimming(where: \.isWhitespace).lowercased() }
+                        .contains { !$0.isEmpty && $0 != "identity" }
+
+                    let totalSize =
+                        isEncoded
+                        ? nil
+                        : head.headerValues(named: "Content-Length")
+                            .lazy
+                            .flatMap { $0.split(separator: ",") }
+                            .map { $0.trimming(where: \.isWhitespace) }
+                            .compactMap { Int($0) }
+                            .max()
 
                     let resolvedStream = try dispatch.resolvedStream(
                         for: head,
@@ -119,12 +138,52 @@ extension Internals {
         /// to every asker after it.
         ///
         /// What is run is cancelled when no asker is left that still waits for it: one reader that
-        /// is cancelled leaves it to the others.
+        /// is cancelled leaves it to the others. That reader does not wait for it either: it
+        /// returns as soon as it is cancelled, with a `CancellationError`, while the others go on.
         private final class Once: @unchecked Sendable {
 
-            /// One asker, who has left once it was cancelled or given the outcome.
+            /// One asker. It leaves once it was cancelled or given the outcome, and the wait is
+            /// settled once, by whichever of those comes first.
             private final class Asker: @unchecked Sendable {
+
+                private let lock = Lock()
+                private var continuation: CheckedContinuation<AsyncResponse, any Error>?
+                private var settled: Result<AsyncResponse, any Error>?
+                private var isSettled = false
                 var hasLeft = false
+
+                /// Starts the wait, or ends it at once if it was already settled.
+                func install(_ continuation: CheckedContinuation<AsyncResponse, any Error>) {
+                    let ready = lock.withLock { () -> Result<AsyncResponse, any Error>? in
+                        if let settled {
+                            return settled
+                        }
+
+                        self.continuation = continuation
+                        return nil
+                    }
+
+                    if let ready {
+                        continuation.resume(with: ready)
+                    }
+                }
+
+                /// Settles the wait with `result`, unless it is settled already.
+                func settle(_ result: Result<AsyncResponse, any Error>) {
+                    let continuation = lock.withLock { () -> CheckedContinuation<AsyncResponse, any Error>? in
+                        guard !isSettled else {
+                            return nil
+                        }
+
+                        isSettled = true
+                        settled = result
+
+                        defer { self.continuation = nil }
+                        return self.continuation
+                    }
+
+                    continuation?.resume(with: result)
+                }
             }
 
             private let lock = Lock()
@@ -153,11 +212,22 @@ extension Internals {
 
                 // What was asked for is cancelled with the ones who asked: a reader that is cancelled
                 // while the request made again waits for a connection does not wait for it, unless
-                // another reader still does.
+                // another reader still does. Awaiting the task's value would not return when this
+                // reader is cancelled, only when the task ends, so the wait is one that the
+                // cancellation settles itself.
                 return try await withTaskCancellationHandler {
                     defer { leave(asker) }
-                    return try await task.value
+
+                    return try await withCheckedThrowingContinuation { continuation in
+                        asker.install(continuation)
+
+                        Task {
+                            asker.settle(await task.result)
+                        }
+                    }
                 } onCancel: {
+                    asker.settle(.failure(CancellationError()))
+
                     if leave(asker) {
                         task.cancel()
                     }
@@ -188,6 +258,11 @@ extension Internals {
         /// instead of a response.
         package typealias NotModified = @Sendable (Internals.ResponseHead) async throws -> AsyncResponse
 
+        /// Called with the head, before the caller is given it. For what has to be settled by then
+        /// and not after: the response of an unsafe method that removes the stored response of its
+        /// URL, so a request made once this one returned does not find it.
+        package typealias HeadReceived = @Sendable (Internals.ResponseHead) async -> Void
+
         // MARK: - Internal properties
 
         package let logger: Internals.TaskLogger?
@@ -201,6 +276,7 @@ extension Internals {
         private let head: Internals.AsyncStream<Internals.ResponseHead>
         private let download: Internals.AsyncStream<Internals.Chunk>
         private let notModified: NotModified?
+        private let headReceived: HeadReceived?
 
         // MARK: - Inits
 
@@ -212,9 +288,11 @@ extension Internals {
             readingMode: Internals.DownloadStep.ReadingMode,
             head: Internals.AsyncStream<Internals.ResponseHead>,
             download: Internals.AsyncStream<Internals.Chunk>,
-            notModified: NotModified? = nil
+            notModified: NotModified? = nil,
+            headReceived: HeadReceived? = nil
         ) {
             self.notModified = notModified
+            self.headReceived = headReceived
             self.logger = logger
             self.uploadingBytes = uploadingBytes
             self.upload = upload
@@ -243,7 +321,24 @@ extension Internals {
                 readingMode: readingMode,
                 head: head,
                 download: download,
-                notModified: notModified
+                notModified: notModified,
+                headReceived: headReceived
+            )
+        }
+
+        /// This response, with `headReceived` run when its head arrives, before the head is given
+        /// to the reader. It runs once for each reader.
+        package func observingHead(_ headReceived: @escaping HeadReceived) -> AsyncResponse {
+            AsyncResponse(
+                logger: logger,
+                uploadingBytes: uploadingBytes,
+                upload: upload,
+                decompressionDispatch: decompressionDispatch,
+                readingMode: readingMode,
+                head: head,
+                download: download,
+                notModified: notModified,
+                headReceived: headReceived
             )
         }
 
@@ -255,7 +350,8 @@ extension Internals {
                 decompressionDispatch: decompressionDispatch,
                 readingMode: readingMode,
                 download: (head, download),
-                notModified: notModified
+                notModified: notModified,
+                headReceived: headReceived
             )
         }
     }

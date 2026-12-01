@@ -68,6 +68,15 @@ extension Internals {
         /// body that ended from one that was cut (see ``lacksProofOfCompleteness(_:)``).
         var isURLSessionExecutor = false
 
+        /// The `Accept-Encoding` the executor adds to a request that has none of its own, from the
+        /// session's decompression settings: what this session asks for, and so which encodings of
+        /// a body it decodes. `nil` when it adds nothing.
+        ///
+        /// What a stored body is depends on it (see ``bodyEncodingField``), and `Vary:
+        /// Accept-Encoding` is about it, though the header is added only when the request is sent,
+        /// after the one this reads.
+        var announcedAcceptEncoding: String?
+
         /// What runs the completeness probe of a response `.urlSession` cannot vouch for. `nil`
         /// leaves such a response out of the cache without asking.
         var completenessProbeClient: (any RequestExecutingClient)?
@@ -199,7 +208,7 @@ extension Internals {
         /// A stored response is kept per URL, so a request that disagrees is a miss, and its own
         /// response replaces the stored one.
         private func matchesVary(of cachedResponse: CachedResponse) -> Bool {
-            guard matchesCredentials(of: cachedResponse) else {
+            guard matchesCredentials(of: cachedResponse), matchesBodyEncoding(of: cachedResponse) else {
                 return false
             }
 
@@ -229,6 +238,27 @@ extension Internals {
                     standInForIdentity.contains($0) || recorded[$0] == requestValue(forVaryField: $0)
                 }
             }
+        }
+
+        /// Whether this session decodes a body the way the one that stored the response did, for a
+        /// response that names a `Content-Encoding`. See ``bodyEncodingField``.
+        private func matchesBodyEncoding(of cachedResponse: CachedResponse) -> Bool {
+            guard
+                let recorded = cachedResponse.varyRequestHeaders?[Self.bodyEncodingField],
+                Self.isEncoded(cachedResponse.response)
+            else {
+                return true
+            }
+
+            return recorded == (announcedAcceptEncoding ?? "")
+        }
+
+        /// Whether a response with these headers names an encoding other than `identity`.
+        private static func isEncoded(_ head: Internals.ResponseHead) -> Bool {
+            head.headerValues(named: "Content-Encoding")
+                .flatMap { $0.split(separator: ",") }
+                .map { $0.trimming(where: \.isWhitespace).lowercased() }
+                .contains { !$0.isEmpty && $0 != "identity" }
         }
 
         /// The request headers that identify an account: `Authorization`, `Cookie` and
@@ -298,6 +328,18 @@ extension Internals {
         /// a field name can have. A name that was one made a response that varies on it a
         /// permanent miss, since the record held the digest where it kept the request's value.
         static let identityField = ":request-dl-identity"
+
+        /// Where a stored response that names a `Content-Encoding` keeps the settings that decided
+        /// whether its body was decoded (``announcedAcceptEncoding``). Not a header name, see
+        /// ``identityField``.
+        ///
+        /// Each header and body are stored as they reached the caller, and the header keeps naming
+        /// the encoding after a transport decoded it. A body stored by a session that decodes
+        /// would be given labelled as encoded to one that does not (the code that decodes it by
+        /// hand fails on it), and the other way round the caller gets bytes still compressed, which
+        /// is what the network would not have given it. An entry without the record, stored before
+        /// it existed, is given as before.
+        static let bodyEncodingField = ":request-dl-body-encoding"
 
         /// The digest of the identity this request declares, or `nil` when it declares none.
         ///
@@ -414,9 +456,15 @@ extension Internals {
         /// is in the clear. A header the request does not send is `""`, so that "no credential"
         /// is told apart from any credential.
         private func requestValue(forVaryField field: String) -> String {
-            let value = (requestConfiguration.headers[field] ?? [])
+            var value = (requestConfiguration.headers[field] ?? [])
                 .map { $0.trimming(where: \.isWhitespace) }
                 .joined(separator: ", ")
+
+            // Added by the executor when the request is sent, so not among the headers yet, and
+            // what the response varies on is what was sent.
+            if field == "accept-encoding", value.isEmpty {
+                value = announcedAcceptEncoding ?? ""
+            }
 
             guard Self.credentialFields.contains(field), !value.isEmpty else {
                 return value
@@ -1374,11 +1422,17 @@ extension Internals {
                 }
 
                 let varyRequestHeaders: [String: String]? = {
-                    guard !fields.isEmpty || identityDigest != nil else {
+                    let isEncoded = Self.isEncoded(head)
+
+                    guard !fields.isEmpty || identityDigest != nil || isEncoded else {
                         return nil
                     }
 
                     var recorded = Dictionary(uniqueKeysWithValues: fields.map { ($0, requestValue(forVaryField: $0)) })
+
+                    if isEncoded {
+                        recorded[Self.bodyEncodingField] = announcedAcceptEncoding ?? ""
+                    }
 
                     if let identityDigest {
                         recorded[Self.identityField] = identityDigest

@@ -318,6 +318,9 @@ extension Internals {
         ///   `request`'s body to stream through `Internals.StreamWriterSequence` with this
         ///   control's `gate` (see `RequestBody.build(eventLoop:gate:)`): the body is built
         ///   before it gets here.
+        /// - Parameter uploadExchange: The one `request`'s body was built with, if any (see
+        ///   `RequestBody.build(eventLoop:gate:exchange:)`): `delegate` ends it, so the task that
+        ///   streams the body stops with the exchange.
         package func execute(
             request: HTTPClient.Request,
             url: String,
@@ -328,7 +331,8 @@ extension Internals {
             logger: TaskLogger?,
             flowControl: Internals.FlowControlWindow = .init(),
             transferControl: Internals.TransferControl? = nil,
-            cookies: Internals.CookieContext? = nil
+            cookies: Internals.CookieContext? = nil,
+            uploadExchange: Internals.UploadExchange? = nil
         ) async throws -> SessionTask {
             // Before anything can be produced into the window, so a suspension that came first
             // already holds.
@@ -412,7 +416,9 @@ extension Internals {
                             : []
                     )
                 case .enabled:
-                    return .skip
+                    // Only what the handler decodes by itself: what it does not take off is not
+                    // handed over as if it were plain, see `.nativeOnly`.
+                    return .nativeOnly(nativelyDecoded: ["gzip", "deflate"])
                 }
             }()
 
@@ -428,7 +434,8 @@ extension Internals {
                 transferControl: transferControl,
                 reconnection: reconnection,
                 metrics: metrics,
-                cookies: cookies
+                cookies: cookies,
+                uploadExchange: uploadExchange
             )
 
             let response = Internals.AsyncResponse(

@@ -123,7 +123,7 @@ extension Internals {
         package static func apply(
             _ resolution: Internals.PACResolution,
             policy: PACFailurePolicy,
-            scriptURL: URL,
+            scriptURL: URL?,
             logger: Logger?
         ) throws -> Internals.Proxy? {
             switch resolution {
@@ -172,7 +172,7 @@ extension Internals {
 
         private static func wentDirect(
             _ failure: Internals.PACEvaluationFailure,
-            scriptURL: URL,
+            scriptURL: URL?,
             logger: Logger?
         ) -> Internals.Proxy? {
             Internals.Log.proxyAutoConfigurationFailedWentDirect(
@@ -235,6 +235,18 @@ extension Internals.SystemProxyResolver {
         case .proxy(let proxy):
             return proxy.droppingUnusableSOCKSCredentials(logger: logger)
 
+        case .unusable(let details):
+            // Entries that name a proxy this package cannot use are not the same answer as "no
+            // proxy": under `.fail` the request must not leave around a proxy the settings
+            // require.
+            return try apply(
+                .failed(.init(reason: .failed, details: details), lastKnown: nil),
+                policy: pac.onFailure,
+                scriptURL: nil,
+                logger: logger
+            )?
+            .droppingUnusableSOCKSCredentials(logger: logger)
+
         case .autoConfiguration(let scriptURL):
             return try apply(
                 await cache.resolution(
@@ -264,11 +276,31 @@ extension Internals.SystemProxyResolver {
         /// Never itself produced by evaluating a PAC script: CFNetwork's own guarantee that a
         /// script cannot chain to another PAC file.
         case autoConfiguration(URL)
+        /// The list has entries, and none of them names a proxy this package can use or a direct
+        /// connection: a type it does not know, a host or port that cannot be connected to, a
+        /// script whose answer it cannot ask for (a PAC script given inline, not as a URL).
+        /// `String` says which, in words that never hold a value from the list.
+        ///
+        /// Not the same as an empty list, which is `nil`: the system names no proxy at all. This
+        /// is a proxy the system names and this package cannot speak to, and treating it as
+        /// "direct" sends the request around a proxy the network may require.
+        case unusable(String)
     }
+
+    /// The text of ``Resolution/unusable(_:)`` when a list names entries and none of them is usable.
+    package static let noUsableProxyDetails = "the proxy list named no proxy this package can use"
+
+    /// The text of ``Resolution/unusable(_:)`` for a PAC script given inline, which only
+    /// `CFNetworkExecuteProxyAutoConfigurationScript` could evaluate.
+    package static let inlineScriptDetails = "the proxy settings use an inline PAC script, which is not supported"
 
     /// Walks `proxies` and returns the first entry this package recognizes: `.direct` ends the
     /// search outright (later entries are fallbacks for a failed proxy, not alternatives), an
     /// unrecognized or unparseable entry is skipped in favor of the next one.
+    ///
+    /// `nil` for an empty list. A list whose entries were all skipped is ``Resolution/unusable(_:)``,
+    /// and so is a PAC script given inline, which this package cannot ask: it is an entry that
+    /// decides, so the entries after it are not looked at.
     package static func firstResolution(in proxies: [[String: Any]]) -> Resolution? {
         for proxy in proxies {
             guard let type = proxy[kCFProxyTypeKey as String] as? String else {
@@ -294,22 +326,44 @@ extension Internals.SystemProxyResolver {
                     return .autoConfiguration(scriptURL)
                 }
 
+            case kCFProxyTypeAutoConfigurationJavaScript as CFString:
+                return .unusable(inlineScriptDetails)
+
             default:
                 continue
             }
         }
 
-        return nil
+        return proxies.isEmpty ? nil : .unusable(noUsableProxyDetails)
     }
 
-    /// `Internals.PACEvaluator`'s own entry point: reduces a PAC script's evaluated proxy list
-    /// straight to the first usable `Internals.Proxy`, discarding `.direct`/unresolved the same
-    /// way `resolve(_:)` above does for its own `nil` case.
-    package static func firstUsableProxy(in proxies: [[String: Any]]) -> Internals.Proxy? {
-        guard case .proxy(let proxy) = firstResolution(in: proxies) else {
+    /// `Internals.PACEvaluator`'s own entry point: what a PAC script's evaluated proxy list comes
+    /// to, the proxy it names or `nil` for "direct".
+    ///
+    /// - Throws: ``Internals/PACEvaluator/Error/executionFailed(_:)`` when the list is empty or none
+    /// of its entries is usable. CFNetwork gives an empty list for an answer it does not know
+    /// (`HTTPS host:port`, `SOCKS5 host:port`, a token of the script's own), and `[kCFProxyTypeNone]`
+    /// for `DIRECT`: only the second is the script saying to connect directly.
+    package static func scriptAnswer(in proxies: [[String: Any]]) throws -> Internals.Proxy? {
+        switch firstResolution(in: proxies) {
+        case .proxy(let proxy):
+            return proxy
+
+        case .direct:
             return nil
+
+        case .none:
+            throw Internals.PACEvaluator.Error.executionFailed(
+                "the script named no proxy this system understands"
+            )
+
+        case .unusable(let details):
+            throw Internals.PACEvaluator.Error.executionFailed(details)
+
+        case .autoConfiguration:
+            // CFNetwork's own guarantee is that a script cannot chain to another one.
+            throw Internals.PACEvaluator.Error.executionFailed(noUsableProxyDetails)
         }
-        return proxy
     }
 
     private static func makeProxy(
@@ -318,7 +372,13 @@ extension Internals.SystemProxyResolver {
     ) -> Internals.Proxy? {
         guard
             let host = dictionary[kCFProxyHostNameKey as String] as? String,
-            let port = (dictionary[kCFProxyPortNumberKey as String] as? NSNumber)?.intValue
+            !host.isEmpty,
+            let port = (dictionary[kCFProxyPortNumberKey as String] as? NSNumber)?.intValue,
+            // The port rule of a URL, minus 0: nothing listens there, and CFNetwork gives it for a
+            // `user:secret@host:port` it split at the wrong colon. A port that does not fit in 16
+            // bits is what NIOCore traps on.
+            port > 0,
+            Internals.URLPortValidation.isValid(port: port)
         else { return nil }
 
         return .init(

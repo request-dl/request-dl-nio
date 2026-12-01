@@ -417,6 +417,37 @@ extension InternalsBodySequenceTests {
         #expect(Internals.BodySequence.totalSize(of: [Int.max - 1, 1]) == Int.max)
     }
 
+    /// The iterator allocates a whole chunk before the first one: `.max` trapped in `ByteBuffer`
+    /// and `1 << 30` took 2 GiB, for a body of ten bytes.
+    @Test(arguments: [Int.max, Int(UInt32.max) + 1, 1 << 30, 11])
+    func bodySequence_whenChunkSizeIsLargerThanTheBody_isTheSizeOfTheBody(_ chunkSize: Int) async throws {
+        // Given
+        let data = Data(repeating: 0x2A, count: 10)
+        let bodySequence = await makeBodySequence(chunkSize: chunkSize, [Internals.DataBuffer(data)])
+
+        // Then
+        try #require(bodySequence.chunkSize == data.count)
+        #expect(try await Array(bodySequence).resolveData() == [data])
+    }
+
+    /// One chunk is one write, which the `.nio` executors report to the progress and to the read
+    /// timeout only once all of it went out.
+    @Test
+    func bodySequence_whenChunkSizeIsAboveTheCeiling_isCappedAtTheCeiling() async throws {
+        // Given
+        let ceiling = 256 * 1_024
+        let data = Data(repeating: 0x2A, count: 4 * ceiling)
+        let bodySequence = await makeBodySequence(chunkSize: 8 * 1_024 * 1_024, [Internals.DataBuffer(data)])
+
+        // When
+        let chunks = try await Array(bodySequence).resolveData()
+
+        // Then
+        #expect(bodySequence.chunkSize == ceiling)
+        #expect(chunks.map(\.count) == [ceiling, ceiling, ceiling, ceiling])
+        #expect(chunks.reduce(Data(), +) == data)
+    }
+
     func makeBodySequence(
         chunkSize: Int? = nil,
         _ buffers: [Internals.AnyBuffer]
