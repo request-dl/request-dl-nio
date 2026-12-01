@@ -2,6 +2,8 @@
 // See LICENSE for this package's licensing information.
 //
 
+import RequestDLInternals
+
 /// `DNSOverride` is a struct that allows overriding DNS resolution for a specific destination hostname with a custom IP address or hostname.
 ///
 /// This property is useful for testing, bypassing regional restrictions, or routing requests through specific servers by directly mapping a domain name to an IP address.
@@ -19,6 +21,17 @@
 /// }
 /// ```
 ///
+/// ## How the names are matched
+///
+/// `origin` is matched against the host of the request, and of each redirect it follows, without
+/// regard to case, so `API.Example.com` and `api.example.com` are the same name. One trailing dot
+/// is ignored too (`api.example.com.`), and an IPv6 literal is the same with or without its
+/// brackets (`::1` and `[::1]`). `destination` takes an IPv6 address with or without brackets as
+/// well.
+///
+/// The override applies to every port of the host: the port is the one of the request's URL, so a
+/// `destination` is a host name or an address, never `host:port`.
+///
 /// > Warning: Misusing DNS overrides can lead to connection errors or security risks if the custom origin is incorrect or untrusted. Ensure the override is intentional and correct.
 public struct DNSOverride: Property {
 
@@ -28,7 +41,8 @@ public struct DNSOverride: Property {
         let destination: String
 
         func make(_ make: inout Make) async throws {
-            make.sessionConfiguration.dnsOverride[origin] = destination
+            make.sessionConfiguration.dnsOverride[Internals.DNSOverrideName.normalizedOrigin(origin)] =
+                Internals.DNSOverrideName.normalizedDestination(destination)
         }
     }
 

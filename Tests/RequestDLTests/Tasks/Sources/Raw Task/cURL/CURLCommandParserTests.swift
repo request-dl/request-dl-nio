@@ -1050,6 +1050,45 @@ struct CURLCommandParserTests {
         #expect(sessionConfiguration.dnsOverride == ["example.com": "127.0.0.1"])
     }
 
+    /// curl writes the address of `--resolve` for IPv6 in brackets, and a host name any way it likes.
+    @Test(arguments: [
+        ("example.com:443:[::1]", "example.com", "::1"),
+        ("example.com:443:::1", "example.com", "::1"),
+        ("Example.COM:443:127.0.0.1", "example.com", "127.0.0.1"),
+        ("example.com.:443:127.0.0.1", "example.com", "127.0.0.1"),
+    ])
+    func resolveFlagIsTakenInTheSpellingTheOverrideTableUses(
+        _ value: String,
+        _ host: String,
+        _ address: String
+    )
+        async throws
+    {
+        // Given
+        let command = try await CURLCommandParser.parseCommand("curl --resolve \(value) https://example.com")
+
+        // When
+        var sessionConfiguration = Internals.Session.Configuration()
+        let edit = try #require(command.sessionConfigurationEdit)
+        edit(&sessionConfiguration)
+
+        // Then
+        #expect(sessionConfiguration.dnsOverride == [host: address])
+    }
+
+    /// A port is not part of an address: it would be taken as a host name that does not exist.
+    @Test(arguments: [
+        "example.com:443:127.0.0.1:8080",
+        "example.com:443:[::1]:8080",
+        "example.com:443:backend.test:8080",
+    ])
+    func resolveFlagWithAPortInTheAddressThrows(_ value: String) async throws {
+        // Given / When / Then
+        await #expect(throws: CURLParsingError.self) {
+            try await CURLCommandParser.parse("curl --resolve \(value) https://example.com")
+        }
+    }
+
     @Test(arguments: [
         "curl -x http://proxy.example.com:99999 https://example.com",
         "curl -x http://proxy.example.com:-1 https://example.com",
