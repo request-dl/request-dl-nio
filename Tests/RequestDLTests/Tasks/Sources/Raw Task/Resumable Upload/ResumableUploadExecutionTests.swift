@@ -252,9 +252,11 @@ struct ResumableUploadExecutionTests {
             // Given
             server.patchStatuses = Array(repeating: 500, count: 20)
 
-            // Then: the first `PATCH` and the two that follow it, which is what was allowed.
+            // Then: the first `PATCH` and the two that follow it, which is what was allowed. The
+            // upload is kept on the server: giving up tells it otherwise, which would remove what
+            // this looks at, at a moment the test does not control (see the next test).
             await #expect(throws: UploadResumptionError(.serverUnavailable(status: 500))) {
-                _ = try await Self.upload(to: server, scenario, attempts: 2).result()
+                _ = try await Self.upload(to: server, scenario, attempts: 2, cancellation: .keepOnServer).result()
             }
 
             try await Self.waitForRequests("PATCH", in: server, atLeast: 3)
@@ -262,6 +264,25 @@ struct ResumableUploadExecutionTests {
             #expect(server.requests.filter { $0.method == "PATCH" }.count == 3)
             #expect(server.requests.filter { $0.method == "HEAD" }.count == 2)
             #expect(server.heldUploads[1]?.data.isEmpty == true)
+        }
+    }
+
+    /// The upload that was given up on is told to the server, once, and the server drops it.
+    @Test(arguments: cases)
+    private func anUploadThatIsGivenUpOn_isTerminatedOnTheServer(_ scenario: Case) async throws {
+        try await Self.withUploadServer(scenario) { server in
+            // Given
+            server.patchStatuses = Array(repeating: 500, count: 20)
+
+            // When
+            await #expect(throws: UploadResumptionError(.serverUnavailable(status: 500))) {
+                _ = try await Self.upload(to: server, scenario, attempts: 2).result()
+            }
+
+            // Then
+            try await eventually { server.requests.contains { $0.method == "DELETE" } }
+            #expect(server.requests.filter { $0.method == "DELETE" }.map(\.path) == ["/uploads/1"])
+            #expect(server.heldUploads[1] == nil)
         }
     }
 
