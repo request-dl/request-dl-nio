@@ -177,4 +177,28 @@ struct DataTaskTests {
         // (it still has to wait for a free cooperative-pool thread).
         #expect(elapsed < .seconds(200))
     }
+
+    #if !canImport(NIOCore) && canImport(Darwin)
+    /// Without the `NIOTransport` trait `.urlSession` is the only executor, with no pin needed to get
+    /// it. A `DNSOverride` it cannot apply must not be dropped: the request would go to the address
+    /// DNS gives, with its credentials. Only a build with the trait off runs this one.
+    @Test
+    func dataTask_withoutNIO_whenTheSessionNeedsOneOnlyNIOHas_throwsBeforeAnyNetworkIO() async throws {
+        // Given
+        let task = DataTask {
+            BaseURL("api.example.com")
+            DNSOverride("10.0.0.1", from: "api.example.com")
+        }
+        .extractPayload()
+
+        // When / Then
+        let error = await #expect(throws: ExecutorRequirementError.self) {
+            try await task.result()
+        }
+
+        #expect(error?.requiredExecutor == .urlSession)
+        #expect(error?.reasons == [.dnsOverrideUnderURLSession])
+        #expect(error?.description.contains("NIOTransport") == true)
+    }
+    #endif
 }
