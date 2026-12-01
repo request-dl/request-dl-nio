@@ -165,7 +165,7 @@ extension Internals {
                 return
             }
 
-            if reconnection.claim(error) {
+            if reconnection.claim(error, isContinuation: true) {
                 // Another continuation takes over. Same as the original exchange's hand-over:
                 // this one's paused part completes on its own, the shared window stays as it is.
                 let pausedPart = lock.withLock { () -> PausedBodyPart? in

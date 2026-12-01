@@ -4,6 +4,7 @@
 
 #if canImport(NIOCore)
 
+import NIOHTTP2
 import Testing
 
 @testable import RequestDLInternals
@@ -22,6 +23,21 @@ struct InternalsNIODownloadReconnectionTransientFailureTests {
     func aFailureThatIsNotAboutTheConnection_isNotTransient() {
         #expect(!Internals.NIODownloadReconnection.isTransientTransportFailure(Unrelated()))
         #expect(!Internals.NIODownloadReconnection.isTransientTransportFailure(CancellationError()))
+    }
+
+    /// What a stream reset by the server mid-body surfaces as over HTTP/2: what a reverse proxy
+    /// sends when its upstream dies, and over HTTP/1.1 the same loss is a closed connection.
+    @Test(arguments: [HTTP2ErrorCode.internalError, .cancel, .refusedStream, .protocolError])
+    func anHTTP2StreamResetByTheServer_isTransient(_ code: HTTP2ErrorCode) {
+        let error = NIOHTTP2Errors.streamClosed(streamID: HTTP2StreamID(1), errorCode: code)
+        #expect(Internals.NIODownloadReconnection.isTransientTransportFailure(error))
+    }
+
+    /// A `Range` request on the same connection would only be refused again.
+    @Test(arguments: [HTTP2ErrorCode.http11Required, .inadequateSecurity])
+    func anHTTP2StreamResetForAReasonARetryKeeps_isNotTransient(_ code: HTTP2ErrorCode) {
+        let error = NIOHTTP2Errors.streamClosed(streamID: HTTP2StreamID(1), errorCode: code)
+        #expect(!Internals.NIODownloadReconnection.isTransientTransportFailure(error))
     }
 
     #if canImport(Network)

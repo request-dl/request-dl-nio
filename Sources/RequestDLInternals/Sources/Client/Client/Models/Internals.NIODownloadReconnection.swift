@@ -8,6 +8,7 @@
 import AsyncHTTPClient
 import NIOCore
 import NIOHTTP1
+import NIOHTTP2
 import NIOPosix
 import NIOSSL
 import SwiftAsyncStream
@@ -123,10 +124,18 @@ extension Internals {
         /// Takes over a failure mid-body, when it's one a continuation can recover from and the
         /// budget allows another.
         ///
+        /// - Parameter isContinuation: `error` ended a continuation, not the original exchange.
+        ///   A continuation that fails with `HTTPClientError.cancelled` though nobody cancelled it
+        ///   was given a connection that had just closed: with `delay: 0` it is sent the moment
+        ///   the connection before it is lost, and over HTTP/2 that is the same connection. It
+        ///   counts as one more attempt. A cancellation by the caller sets `_isCancelled` before it
+        ///   reaches the continuation, so it is never taken for one.
         /// - Returns: `true` if a continuation will follow. The caller must then leave the body,
         ///   and its window, alone.
-        func claim(_ error: Error) -> Bool {
-            guard Self.isTransientTransportFailure(error) else {
+        func claim(_ error: Error, isContinuation: Bool = false) -> Bool {
+            let isLeaseOfAClosedConnection = isContinuation && (error as? HTTPClientError) == .cancelled
+
+            guard Self.isTransientTransportFailure(error) || isLeaseOfAClosedConnection else {
                 return false
             }
 
@@ -353,6 +362,14 @@ extension Internals {
 
             if let error = error as? NIOSSLError, case .uncleanShutdown = error {
                 return true
+            }
+
+            // What an HTTP/2 stream reset by the server mid-body surfaces as: a reverse proxy
+            // resets the stream when its upstream dies, which over HTTP/1.1 is a closed connection.
+            // Not when the server asks for HTTP/1.1 or for better security, which a `Range` request
+            // on the same connection would only be refused again for.
+            if let error = error as? NIOHTTP2Errors.StreamClosed {
+                return ![.http11Required, .inadequateSecurity].contains(error.errorCode)
             }
 
             #if canImport(Network)
