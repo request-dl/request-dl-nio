@@ -39,15 +39,18 @@ extension Internals {
 
         /// The most bytes of `name=value; name=value` the `Cookie` header of one request may have.
         ///
-        /// The limits above count cookies, not bytes, and one cookie may have 4096 bytes, so a
-        /// host that sets 50 of them (they fit every limit) would otherwise add 200 KB to each
-        /// request to its whole domain, until they expired, and the servers would answer 431 or
-        /// close the connection. 8000 is under the 8 KB a header line may have by default in the
-        /// servers most often found in front of an app (nginx's `large_client_header_buffers`,
-        /// Apache's `LimitRequestFieldSize` of 8190, Tomcat's `maxHttpHeaderSize`), and leaves room
-        /// for `Cookie: ` and the line ending. It holds any one cookie (4096 bytes at most). The
-        /// cookies that do not fit are not sent: the ones with the shortest paths and, among equal
-        /// paths, the oldest, so a cookie just set (a login) is not the one that is left out.
+        /// The limits above count cookies, not bytes, and one cookie may have 4096 bytes, so a host
+        /// that sets 50 of them (they fit every limit) would otherwise add 200 KB to each request
+        /// to its whole domain, until they expired, and the servers would answer 431 or close the
+        /// connection.
+        ///
+        /// 8000 is under the 8 KB a header line may have by default in the servers most often found
+        /// in front of an app (nginx's `large_client_header_buffers`, Apache's
+        /// `LimitRequestFieldSize` of 8190, Tomcat's `maxHttpHeaderSize`), and leaves room for
+        /// `Cookie: ` and the line ending. It holds any one cookie (4096 bytes at most).
+        ///
+        /// The cookies that do not fit are not sent: the ones with the shortest paths and, among
+        /// equal paths, the oldest, so a cookie just set (a login) is not the one that is left out.
         package static let maximumCookieHeaderLength = 8_000
 
         // MARK: - Private types
@@ -560,12 +563,13 @@ extension Internals {
         ///
         /// What is left out is chosen from the end of the priority, not of the send order: the
         /// shortest paths first and, among equal paths, the oldest. RFC 6265 sends equal paths
-        /// oldest first, so cutting the tail of that order dropped the newest cookie, which is
-        /// the one a login has just set: two big cookies from a sibling subdomain were enough to
-        /// leave `sid` out. Stops at the first cookie that does not fit, instead of skipping it: a
-        /// smaller one after it could be a less specific cookie of the same name, which the
-        /// server would then read in place of the one that was left out. Expects the lock to be
-        /// held.
+        /// oldest first, so cutting the tail of that order dropped the newest cookie, which is the
+        /// one a login has just set: two big cookies from a sibling subdomain were enough to leave
+        /// `sid` out.
+        ///
+        /// Stops at the first cookie that does not fit, instead of skipping it: a smaller one after
+        /// it could be a less specific cookie of the same name, which the server would then read in
+        /// place of the one that was left out. Expects the lock to be held.
         private func withinHeaderLimit(_ ordered: [Int]) -> [Int] {
             var length = 0
             var kept: Set<Int> = []

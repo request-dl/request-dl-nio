@@ -37,13 +37,16 @@ extension Internals.URLSessionClient {
     /// `.passthrough` has no boundary, and waiting for `maximumPendingBytes` would starve what
     /// `DownloadBuffer.append` feeds: the read timeout (`Internals.IdleDeadline`) and the progress
     /// observer, which a body that is slow but steady (a long poll, a report built piece by piece)
-    /// would only reach once per 64 KiB. So it is handed on where the stream is about to run dry:
-    /// `AsyncBytes` suspends only once everything CFNetwork delivered has been pulled, and
-    /// `URLSessionTask.countOfBytesReceived` says how much that is, so the loop pulls exactly what
-    /// is there and flushes before the pull that would wait. A fast stream keeps being pulled
-    /// without ever running dry and is flushed every `maximumPendingBytes`, as before. The count
-    /// is read once per run, not per byte. Should it ever be behind what was pulled (a task that
-    /// does not count), the flush falls back to every `unhintedFlushBytes`.
+    /// would only reach once per 64 KiB.
+    ///
+    /// So it is handed on where the stream is about to run dry: `AsyncBytes` suspends only once
+    /// everything CFNetwork delivered has been pulled, and `URLSessionTask.countOfBytesReceived`
+    /// says how much that is, so the loop pulls exactly what is there and flushes before the pull
+    /// that would wait. A fast stream keeps being pulled without ever running dry and is flushed
+    /// every `maximumPendingBytes`, as before.
+    ///
+    /// The count is read once per run, not per byte. Should it ever be behind what was pulled (a
+    /// task that does not count), the flush falls back to every `unhintedFlushBytes`.
     ///
     /// ## Cost
     ///

@@ -97,11 +97,14 @@ public struct BackgroundDownloadUnsupportedConfigurationError: Error, Sendable {
         /// `*` as its encoding, in ``Session/decompressionAlgorithms(_:limit:)``. The system
         /// decodes `gzip`, `deflate` and `br` whoever's decompressor is configured under the name,
         /// so yours would never run in a background download and the file would be handed over as
-        /// the system decoded it. Besides, once such a name is in `Accept-Encoding`, a download that is
-        /// continued later from resume data can't tell a file that is still encoded from one the
-        /// system decoded, and could hand over bytes that are still encoded as complete. The list
-        /// is refused when the download is scheduled instead. Give the codec a name of its own. A
-        /// foreground `.urlSession` request accepts it.
+        /// the system decoded it.
+        ///
+        /// Besides, once such a name is in `Accept-Encoding`, a download that is continued later
+        /// from resume data can't tell a file that is still encoded from one the system decoded,
+        /// and could hand over bytes that are still encoded as complete.
+        ///
+        /// The list is refused when the download is scheduled instead. Give the codec a name of its
+        /// own. A foreground `.urlSession` request accepts it.
         case customAlgorithmNamedLikeSystemEncoding
 
         // MARK: - Inits

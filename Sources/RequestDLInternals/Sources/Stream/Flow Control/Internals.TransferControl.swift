@@ -26,12 +26,15 @@ extension Internals {
     ///
     /// ## What a suspension does and doesn't do
     ///
-    /// It stops the *network*, within one producer step: at most a chunk of the request body, or
-    /// a body part (`.nio`) / CFNetwork's read-ahead (`.urlSession`) of the response. Bytes already
-    /// buffered ahead of the response's reader keep reaching it. The connection itself stays
-    /// open, which means it is exposed to whatever idle timeouts apply while nothing moves: the
-    /// server's, and any middlebox's. Not the client's own: the time an execution spends held back
-    /// (suspended, or waiting for its reader) does not count towards `Internals.IdleDeadline`.
+    /// It stops the *network*, within one producer step: at most a chunk of the request body, or a
+    /// body part (`.nio`) / CFNetwork's read-ahead (`.urlSession`) of the response. Bytes already
+    /// buffered ahead of the response's reader keep reaching it.
+    ///
+    /// The connection itself stays open, which means it is exposed to whatever idle timeouts apply
+    /// while nothing moves: the server's, and any middlebox's. Not the client's own: the time an
+    /// execution spends held back (suspended, or waiting for its reader) does not count towards
+    /// `Internals.IdleDeadline`.
+    ///
     /// A suspension outliving the connection therefore ends the exchange like any other dropped
     /// connection does, promptly and never by hanging, unless ``resumption`` can reconnect a
     /// download.

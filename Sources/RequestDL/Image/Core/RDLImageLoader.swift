@@ -23,14 +23,15 @@ import typealias Foundation.TimeInterval
 /// cache, which is what makes a *later*, non-concurrent request for the same image cheap.
 ///
 /// Calls by URL (``load(url:)``) and calls by task (``load(id:task:)``) are told apart even when
-/// the `id` of the second is the `absoluteString` of the first: a task carries headers,
-/// credentials and a cache policy of its own, so a download made for it is never handed to a
-/// call by URL, and the other way around. Two calls by URL for the same URL do share one, and so
-/// do two calls by task for the same `id`. A call that starts after ``removeCachedImage(id:)`` (or
-/// ``removeAllCachedImages()``) does not join a download that began before it either: that
-/// download would hand it what the removal was meant to get rid of (the old avatar, after the
-/// user changed it), so it starts its own. The earlier download is not cancelled, and still
-/// returns to the calls that were waiting for it.
+/// the `id` of the second is the `absoluteString` of the first: a task carries headers, credentials
+/// and a cache policy of its own, so a download made for it is never handed to a call by URL, and
+/// the other way around. Two calls by URL for the same URL do share one, and so do two calls by
+/// task for the same `id`.
+///
+/// A call that starts after ``removeCachedImage(id:)`` (or ``removeAllCachedImages()``) does not
+/// join a download that began before it either: that download would hand it what the removal was
+/// meant to get rid of (the old avatar, after the user changed it), so it starts its own. The
+/// earlier download is not cancelled, and still returns to the calls that were waiting for it.
 ///
 /// The images that were loaded are also kept decoded in memory, up to ``memoryCacheLimit``
 /// bytes and for ``memoryCacheTimeToLive`` seconds each, so a view can show one at once: see
