@@ -69,6 +69,7 @@ import struct Foundation.URL
 /// ``BackgroundDownloadUnsupportedConfigurationError``
 /// (``BackgroundDownloadUnsupportedConfigurationError/Reason/cookieJar`` and
 /// ``BackgroundDownloadUnsupportedConfigurationError/Reason/proxy``) instead of ignoring them.
+///
 /// Without them the system's own storage and settings apply, so a background download is not the
 /// "no cookies" a foreground request is. A ``SystemProxy`` is not refused, whatever network the
 /// device is on: it asks for the system's proxy settings, which are the ones a background download
@@ -107,31 +108,37 @@ import struct Foundation.URL
 ///
 /// ## Response decompression
 ///
-/// ``Session/decompressionAlgorithms(_:limit:)`` works here, custom ``Decompressor``s included.
-/// The system decodes gzip, deflate and brotli by itself, so a list with only those leaves it to
-/// do that, as it always did. Once the list has an algorithm of your own, the request carries an
-/// `Accept-Encoding` naming yours, and the file is decoded when it has finished downloading. Naming
-/// something else does not stop the system from decoding gzip, deflate and brotli when the server
-/// sends them (it did so on macOS 27.2, `Content-Encoding` left as it was), so a ``Decompressor``
-/// of your own that declares one of those three names (or `x-gzip`, `identity` or `*`) can't be
-/// listed here: ``result()`` refuses it with ``BackgroundDownloadUnsupportedConfigurationError``
+/// ``Session/decompressionAlgorithms(_:limit:)`` works here, custom ``Decompressor``s included. The
+/// system decodes gzip, deflate and brotli by itself, so a list with only those leaves it to do
+/// that, as it always did. Once the list has an algorithm of your own, the request carries an
+/// `Accept-Encoding` naming yours, and the file is decoded when it has finished downloading.
+///
+/// Naming something else does not stop the system from decoding gzip, deflate and brotli when the
+/// server sends them (it did so on macOS 27.2, `Content-Encoding` left as it was).
+///
+/// So a ``Decompressor`` of your own that declares one of those three names (or `x-gzip`,
+/// `identity` or `*`) can't be listed here: ``result()`` refuses it with
+/// ``BackgroundDownloadUnsupportedConfigurationError``
 /// (``BackgroundDownloadUnsupportedConfigurationError/Reason/customAlgorithmNamedLikeSystemEncoding``),
 /// as it would never run. Give a codec of your own a name of its own.
 ///
-/// The file is read in pieces, decoded, and written beside `destination` before it takes its
-/// place, so it is never held whole in memory. Nothing
-/// is at `destination` until that has worked, and ``BackgroundDownloads/Event/completed(id:destination:)``
-/// follows it. A response encoded in something that was not asked for fails the download with
+/// The file is read in pieces, decoded, and written beside `destination` before it takes its place,
+/// so it is never held whole in memory. Nothing is at `destination` until that has worked, and
+/// ``BackgroundDownloads/Event/completed(id:destination:)`` follows it.
+///
+/// A response encoded in something that was not asked for fails the download with
 /// ``UnsupportedContentEncodingError`` (gzip, deflate or brotli included, though the system decoded
-/// them already), and a corrupt or truncated body with whatever your
-/// decompressor throws. The `limit` of that method bounds this decoding too: a file that expands
-/// past it fails with ``BackgroundDownloadDecompressionLimitError``, and what had been written is
-/// removed. With ``Session/DecompressionLimit/none``, the default, the bound is a ratio of 100: a file
-/// that expands to more than a hundred times what was downloaded fails. The decoding runs in a
-/// callback of the system's own queue and writes to the user's disk, which is why nothing
-/// unbounded is the default here as it is for a foreground request. A response that really is
-/// that compressible is a reason to set a limit of your own, and ``Session/DecompressionLimit/size(_:)``
-/// with `Int.max` asks for no bound at all.
+/// them already), and a corrupt or truncated body with whatever your decompressor throws.
+///
+/// The `limit` of that method bounds this decoding too: a file that expands past it fails with
+/// ``BackgroundDownloadDecompressionLimitError``, and what had been written is removed. With
+/// ``Session/DecompressionLimit/none``, the default, the bound is a ratio of 100: a file that
+/// expands to more than a hundred times what was downloaded fails.
+///
+/// The decoding runs in a callback of the system's own queue and writes to the user's disk, which
+/// is why nothing unbounded is the default here as it is for a foreground request. A response that
+/// really is that compressible is a reason to set a limit of your own, and
+/// ``Session/DecompressionLimit/size(_:)`` with `Int.max` asks for no bound at all.
 ///
 /// A request that has an `Accept-Encoding` of its own, from `AcceptEncodingHeader` say, has it
 /// replaced by the one naming your algorithms when the list holds one of your own. A foreground
@@ -151,12 +158,16 @@ import struct Foundation.URL
 /// or such a download fails with ``BackgroundDownloadMissingDecompressorError``. The progress is
 /// in the encoded bytes, as that is what travels.
 ///
-/// ``GzipAlgorithm``, ``DeflateAlgorithm`` and ``BrotliURLSessionOnlyAlgorithm`` can't be listed next
-/// to an algorithm of your own: they only stand for the system's decoding, and the request does not
-/// ask for them, so a response encoded with one of them is not one this download asked for. The
-/// system would decode it all the same, but which encodings it decodes next to a header it did not
-/// write is not something this package builds on, so a background download is stricter here than a
-/// foreground `.urlSession` request, which accepts such a list. ``result()`` refuses such a list with ``BackgroundDownloadUnsupportedConfigurationError``, and
+/// ``GzipAlgorithm``, ``DeflateAlgorithm`` and ``BrotliURLSessionOnlyAlgorithm`` can't be listed
+/// next to an algorithm of your own: they only stand for the system's decoding, and the request
+/// does not ask for them, so a response encoded with one of them is not one this download asked
+/// for.
+///
+/// The system would decode it all the same, but which encodings it decodes next to a header it did
+/// not write is not something this package builds on, so a background download is stricter here
+/// than a foreground `.urlSession` request, which accepts such a list.
+///
+/// ``result()`` refuses such a list with ``BackgroundDownloadUnsupportedConfigurationError``, and
 /// not later, when the download is done. Leave them out and the server is asked for yours alone.
 ///
 /// ## Client certificates
@@ -165,15 +176,17 @@ import struct Foundation.URL
 /// from a **file path**, not in-memory bytes. See ``BackgroundDownloadUnsupportedConfigurationError``
 /// for the specific cases that still aren't supported.
 ///
-/// What is saved with the download is the path of each file, never the key's bytes, and the
-/// identity is rebuilt from those files the first time the server asks for it in a process, and
-/// reused after that, in a later launch too (a relaunch rebuilds it). A path that stops pointing
-/// at the file makes that fail, and the download then goes on
-/// without a client certificate, which a server that requires one refuses. Do not count on an
-/// absolute path inside the app's own container staying valid: the system may change it when
-/// the app is updated or restored, and the app bundle's path in particular is not stable. A
-/// download that is still running across such a change is the one at risk, so schedule it again
-/// afterwards if its certificate files are in the container.
+/// What is saved with the download is the path of each file, never the key's bytes. The identity is
+/// rebuilt from those files the first time the server asks for it in a process, and reused after
+/// that, in a later launch too (a relaunch rebuilds it).
+///
+/// A path that stops pointing at the file makes that fail, and the download then goes on without a
+/// client certificate, which a server that requires one refuses.
+///
+/// Do not count on an absolute path inside the app's own container staying valid: the system may
+/// change it when the app is updated or restored, and the app bundle's path in particular is not
+/// stable. A download that is still running across such a change is the one at risk, so schedule it
+/// again afterwards if its certificate files are in the container.
 public struct BackgroundDownloadTask<Content: Property> {
 
     // MARK: - Private properties

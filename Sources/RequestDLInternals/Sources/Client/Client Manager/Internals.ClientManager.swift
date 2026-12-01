@@ -258,23 +258,28 @@ extension Internals {
         ///
         /// Only un-pools, for both backends: a client retires itself once the last reference to it
         /// goes (`Internals.Client.deinit`, `Internals.URLSessionClient.deinit`), including one a
-        /// caller was handed just before this sweep ran and has not started using yet. `isRunning`
-        /// flips as soon as `execute()` registers an operation, which both executors do *before*
-        /// they wait on `throttledExecutor.acquire()`, so a client with callers queued behind its
-        /// limit reads as busy here. One that has been handed out but not asked anything yet still
-        /// reads as idle. Shutting it down explicitly from here
-        /// would close it out from under that caller instead of merely un-pooling it, which is the
-        /// same hazard `_evictIfNeeded(protecting:)`'s doc comment describes for the ceiling path.
+        /// caller was handed just before this sweep ran and has not started using yet.
+        ///
+        /// `isRunning` flips as soon as `execute()` registers an operation, which both executors do
+        /// *before* they wait on `throttledExecutor.acquire()`, so a client with callers queued
+        /// behind its limit reads as busy here. One that has been handed out but not asked anything
+        /// yet still reads as idle.
+        ///
+        /// Shutting it down explicitly from here would close it out from under that caller instead
+        /// of merely un-pooling it, which is the same hazard `_evictIfNeeded(protecting:)`'s doc
+        /// comment describes for the ceiling path.
         ///
         /// Does not take ``lock``, only ``tableLock``. The whole sweep is one synchronous pass over
         /// the table, atomic under ``tableLock`` like every other read and write of it, so it has
         /// nothing to serialize against that ``lock`` would add: a resolution stamps `readAt` and
         /// appends or evicts under ``tableLock`` too, and what ``lock`` orders (one resolution
         /// checking the table, building a client and adding it before the next looks) is not
-        /// something a sweep takes part in. Queued behind it, a sweep (which runs at `.utility`)
-        /// would sit in the line every client resolution waits in, and `AsyncLock` does not raise
-        /// the priority of the task ahead of a waiting one: an interactive request would wait for
-        /// the scheduling of a low priority task that has nothing to do with it.
+        /// something a sweep takes part in.
+        ///
+        /// Queued behind it, a sweep (which runs at `.utility`) would sit in the line every client
+        /// resolution waits in, and `AsyncLock` does not raise the priority of the task ahead of a
+        /// waiting one: an interactive request would wait for the scheduling of a low priority task
+        /// that has nothing to do with it.
         ///
         /// Also forgets the session limits nothing uses any more (``removeDeadThrottles()``), which
         /// is after the clients above have gone: the last client of a session going away is what
@@ -358,15 +363,17 @@ extension Internals {
         ///
         /// Two requests of one provider that declare *different* limits are two sessions as far as
         /// this goes: each limit is a cap on the requests that declare it, and they do not count
-        /// against each other. The alternatives all go wrong in one way or another. The first
-        /// limit to arrive winning would throttle a session to a number it never asked for, for as
-        /// long as the winner lives, and which one that is depends on who asked first. The
-        /// smallest winning would need a semaphore that can shrink while requests hold its slots
-        /// (`AsyncCancellableSemaphore`'s count is fixed), and growing one back when the small one
-        /// leaves would be as bad. Keying on the limit needs neither, cannot make one session wait
-        /// for another's slots, and is what the clients did before: the limit is part of a
-        /// configuration's identity (`Internals.Session.Configuration.==`), so two limits never
-        /// shared a client either.
+        /// against each other. The alternatives all go wrong in one way or another.
+        ///
+        /// The first limit to arrive winning would throttle a session to a number it never asked
+        /// for, for as long as the winner lives, and which one that is depends on who asked first.
+        /// The smallest winning would need a semaphore that can shrink while requests hold its
+        /// slots (`AsyncCancellableSemaphore`'s count is fixed), and growing one back when the
+        /// small one leaves would be as bad.
+        ///
+        /// Keying on the limit needs neither, cannot make one session wait for another's slots, and
+        /// is what the clients did before: the limit is part of a configuration's identity
+        /// (`Internals.Session.Configuration.==`), so two limits never shared a client either.
         ///
         /// A limit of zero or less, or none, is no limit at all (see
         /// `Internals.ThrottledExecutor.init(maximumConcurrentConnections:)`) and never touches

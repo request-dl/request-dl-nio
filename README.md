@@ -48,10 +48,10 @@ dependencies: [
 >
 >   Depending on the order of the declarations, `swift package resolve` can succeed without a warning and write a `Package.resolved` that records the upstream URL with the fork's revisions. Every command after it, `swift build` and `swift package update` included, then fails with "unable to read tree".
 >
->   In testing, declaring RequestDL before the framework broke this way (with a `revision:` requirement; a `from:` requirement was not tried). The other order kept working, with a conflicting identity warning on `swift build` and `swift package show-dependencies`. That is what was observed, not something to rely on.
+>   In testing, declaring RequestDL before the framework broke this way (with a `revision:` requirement and with `from: "4.6.0"`, on SwiftPM 6.4.2). The other order kept working, with a conflicting identity warning on `swift build` and `swift package show-dependencies`. That is what was observed, not something to rely on.
 > - **The `NIOTransport` trait is not a way out on Linux.** Building without it (see the [Disabling the NIOTransport Trait](https://swiftpackageindex.com/request-dl/request-dl-nio/main/documentation/requestdl/disabling-the-niotransport-trait) article) is only possible on Apple platforms, so it does not help server apps.
 >
-> If you cannot avoid the mix, a SwiftPM mirror that points both upstream URLs, with and without `.git`, at the forks keeps resolution stable (`swift package config set-mirror --package-url <upstream URL> --mirror-url <fork URL>`, four times). Commit `.swiftpm/configuration/mirrors.json`: a machine without it fails to resolve. This was tried with SwiftPM 6.4 on macOS, not with Xcode's own package resolution, and the other dependency still runs on fork code.
+> If you cannot avoid the mix, a SwiftPM mirror that points both upstream URLs, with and without `.git`, at the forks keeps resolution stable (`swift package config set-mirror --original <upstream URL> --mirror <fork URL>`, four times). Commit `.swiftpm/configuration/mirrors.json`: a machine without it fails to resolve. This was tried with SwiftPM 6.4.2 on macOS, not with Xcode's own package resolution, and the other dependency still runs on fork code.
 >
 > The forks use `from:` requirements, so `swift package update` picks up newer tags of the forks.
 
