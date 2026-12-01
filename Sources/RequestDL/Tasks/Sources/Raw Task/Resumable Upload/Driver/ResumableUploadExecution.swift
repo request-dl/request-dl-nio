@@ -265,7 +265,39 @@ final class ResumableUploadExecution: @unchecked Sendable {
             try await perform()
             finishQuietly()
         } catch {
+            let abandoned = abandonedResource(after: error)
             fail(error)
+
+            // After the failure is handed over: nothing waits for it.
+            if let abandoned {
+                terminate(abandoned)
+            }
+        }
+    }
+
+    /// The upload that is left on the server when `error` ends this one, if the server is to be told
+    /// (draft section 11: after the retries are given up "cancel the upload if it can still reach
+    /// the upload resource"). Not for a cancellation, which tells it on its own, nor for an upload
+    /// the server says it no longer has, nor for a failure of the connection: the server was not
+    /// reachable, and the request would only wait to time out.
+    private func abandonedResource(after error: Error) -> UploadResource? {
+        guard let error = error as? UploadResumptionError else {
+            return nil
+        }
+
+        switch error.reason {
+        case .uploadLost, .notSupported, .contentEncodingNotSupported, .completedWithoutResponse:
+            return nil
+        case .offsetRejected, .offsetBeyondLength, .lengthMismatch, .conflictingOffsets, .serverUnavailable:
+            break
+        }
+
+        return lock.withLock {
+            guard !_isCancelled, !_isComplete, setup.cancellation == .terminate else {
+                return nil
+            }
+
+            return _resource
         }
     }
 
@@ -380,7 +412,7 @@ final class ResumableUploadExecution: @unchecked Sendable {
                         sent.discard()
                     }
 
-                    throw ResumableUploadTransientResponse(status: UInt(sent.head.status.code))
+                    throw ResumableUploadTransientResponse(status: UInt(answer.status.code), headers: answer.headers)
 
                 case .gone:
                     sent.discard()
@@ -430,7 +462,7 @@ final class ResumableUploadExecution: @unchecked Sendable {
             budget.attempts += 1
             control?.observer?.didChange(.reconnecting(attempt: budget.attempts))
 
-            try await pause()
+            try await pause(retryAfter: (failure as? ResumableUploadTransientResponse)?.retryAfter)
             await control?.waitUntilResumed()
             try checkNotCancelled()
 
@@ -463,12 +495,12 @@ final class ResumableUploadExecution: @unchecked Sendable {
 
         exchange.discard()
 
-        if head.status.code == 404 || head.status.code == 410 {
+        if setup.dialect.isUploadGone(status: head.status.code) {
             throw UploadResumptionError(.uploadLost(status: head.status.code))
         }
 
-        if ResumableUploadTransientResponse.isTransient(status: head.status.code) {
-            throw ResumableUploadTransientResponse(status: head.status.code)
+        if setup.dialect.isTransient(status: head.status.code) {
+            throw ResumableUploadTransientResponse(status: head.status.code, headers: head.headers)
         }
 
         let report: UploadOffsetReport
@@ -488,11 +520,20 @@ final class ResumableUploadExecution: @unchecked Sendable {
         return (report, head)
     }
 
+    /// The longest that a `Retry-After` is obeyed. A server that asks for more is asked again
+    /// after this, and the budget decides how often.
+    private static let maximumRetryAfter: UInt64 = 60_000_000_000
+
     /// Waits ``ResumableUploadSetup/delay``, which is what keeps a server that does not make up its
-    /// mind from being asked again as fast as it answers.
-    private func pause() async throws {
-        if setup.delay > .zero {
-            try await setup.sleep(setup.delay)
+    /// mind from being asked again as fast as it answers. A server that said how long it wants to
+    /// be left alone is given that, up to `maximumRetryAfter`; a ``ResumableUploadSetup/delay`` that
+    /// is longer than that is the caller's choice and stays.
+    private func pause(retryAfter: UInt64? = nil) async throws {
+        let ceiling = max(setup.delay, Self.maximumRetryAfter)
+        let wait = min(max(setup.delay, retryAfter ?? .zero), ceiling)
+
+        if wait > .zero {
+            try await setup.sleep(wait)
         }
 
         try checkNotCancelled()

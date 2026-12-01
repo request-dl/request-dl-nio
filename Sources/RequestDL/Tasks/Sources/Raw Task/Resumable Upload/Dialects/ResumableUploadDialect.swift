@@ -145,6 +145,15 @@ public protocol ResumableUploadDialect: Sendable {
     /// as when it is the response of the application.
     func completionResponse(from head: ResponseHead) -> ResponseHead?
 
+    /// Whether a response with `status` to a request of this protocol means "not now" rather than
+    /// "no". The statuses that mean so for every protocol are the default; a dialect adds those of
+    /// its own.
+    func isTransient(status: UInt) -> Bool
+
+    /// Whether a response with `status` to the query for the offset means the server no longer
+    /// holds the upload, and never will again.
+    func isUploadGone(status: UInt) -> Bool
+
     /// The request that tells the server the upload is abandoned, if the protocol has one.
     func cancellation(of resource: UploadResource, like request: RequestConfiguration) -> RequestConfiguration?
 }
@@ -157,6 +166,16 @@ extension ResumableUploadDialect {
     /// A dialect has no way to tell, so no answer of this kind is kept.
     public func isFromUploadServer(_ head: ResponseHead) -> Bool {
         false
+    }
+
+    /// A `408`, `425`, `429` or a `5xx`.
+    public func isTransient(status: UInt) -> Bool {
+        ResumableUploadTransientResponse.isTransient(status: status)
+    }
+
+    /// A `404` or a `410`.
+    public func isUploadGone(status: UInt) -> Bool {
+        status == 404 || status == 410
     }
 
     /// The server says so, or it holds as many bytes as the body has.

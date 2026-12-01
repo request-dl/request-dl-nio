@@ -13,6 +13,7 @@ import Testing
 import FoundationEssentials
 #else
 import struct Foundation.Data
+import struct Foundation.Date
 #endif
 
 #if canImport(Darwin)
@@ -1425,6 +1426,582 @@ struct ResumableUploadExecutionStubTests {
 
         // Then
         await #expect(throws: UploadResumptionError(.offsetRejected(status: 200))) {
+            for try await _ in execution.response {}
+        }
+    }
+
+    // MARK: - Statuses that mean "not now", and the ones that mean "gone" (tus)
+
+    /// A server that locks an upload while another request holds it (tusd before 2.0) answers `423`
+    /// until that request ends. tus clients retry it; this one gave the `423` as the response.
+    @Test
+    func aTusPatchAnswered423_isAskedAboutAndSentAgain() async throws {
+        // Given
+        let methods = LockedValueBox<[String]>([])
+        let patches = LockedValueBox(0)
+
+        let execution = try await Self.execution(
+            dialect: TUSResumableUploadDialect(),
+            client: ScriptedClient { configuration in
+                methods.withLockedValue { $0.append(configuration.method ?? "") }
+
+                switch configuration.method {
+                case "PATCH":
+                    let count = patches.withLockedValue { value -> Int in
+                        value += 1
+                        return value
+                    }
+
+                    guard count > 1 else {
+                        return await Self.sessionTask(
+                            head: Self.head(status: 423, headers: [("Tus-Resumable", "1.0.0")])
+                        )
+                    }
+
+                    return await Self.sessionTask(head: Self.head(status: 204, headers: [("Upload-Offset", "1000")]))
+                case "HEAD":
+                    return await Self.sessionTask(
+                        head: Self.head(status: 200, headers: [("Upload-Offset", "0"), ("Upload-Length", "1000")])
+                    )
+                default:
+                    return await Self.sessionTask(head: Self.head(status: 201, headers: [("Location", "/uploads/1")]))
+                }
+            }
+        )
+
+        // When
+        execution.start()
+        let (status, _) = try await Self.response(of: execution)
+
+        // Then
+        #expect(status == 204)
+        #expect(methods.withLockedValue { $0 } == ["POST", "PATCH", "HEAD", "PATCH"])
+    }
+
+    @Test
+    func aTusHeadAnswered423_isAskedAgain() async throws {
+        // Given: a `PATCH` that is answered without saying what the server holds is asked about, and
+        // the first time the server is asked it is locked.
+        let heads = LockedValueBox(0)
+
+        let execution = try await Self.execution(
+            dialect: TUSResumableUploadDialect(),
+            client: ScriptedClient { configuration in
+                switch configuration.method {
+                case "PATCH":
+                    return await Self.sessionTask(head: Self.head(status: 204))
+                case "HEAD":
+                    let count = heads.withLockedValue { value -> Int in
+                        value += 1
+                        return value
+                    }
+
+                    guard count > 1 else {
+                        return await Self.sessionTask(head: Self.head(status: 423))
+                    }
+
+                    return await Self.sessionTask(
+                        head: Self.head(status: 200, headers: [("Upload-Offset", "1000"), ("Upload-Length", "1000")])
+                    )
+                default:
+                    return await Self.sessionTask(head: Self.head(status: 201, headers: [("Location", "/uploads/1")]))
+                }
+            }
+        )
+
+        // When
+        execution.start()
+        let (status, _) = try await Self.response(of: execution)
+
+        // Then
+        #expect(status == 200)
+        #expect(heads.withLockedValue { $0 } == 2)
+    }
+
+    @Test
+    func aTusUploadThatStaysLocked_failsAsUnavailableOnceTheBudgetIsSpent() async throws {
+        // Given
+        let execution = try await Self.execution(
+            dialect: TUSResumableUploadDialect(),
+            client: ScriptedClient { configuration in
+                switch configuration.method {
+                case "PATCH", "HEAD":
+                    return await Self.sessionTask(head: Self.head(status: 423, headers: [("Tus-Resumable", "1.0.0")]))
+                default:
+                    return await Self.sessionTask(head: Self.head(status: 201, headers: [("Location", "/uploads/1")]))
+                }
+            }
+        )
+
+        // When
+        execution.start()
+
+        // Then
+        await #expect(throws: UploadResumptionError(.serverUnavailable(status: 423))) {
+            for try await _ in execution.response {}
+        }
+    }
+
+    /// The IETF draft has no `423`: it is an answer of the application, and stays the response.
+    @Test
+    func anIETFPatchAnswered423_isTheResponse() async throws {
+        // Given
+        let patches = LockedValueBox(0)
+
+        let execution = try await Self.execution(
+            client: ScriptedClient { configuration in
+                guard configuration.method == "PATCH" else {
+                    return await Self.sessionTask(head: Self.head(status: 201, headers: [("Location", "/uploads/1")]))
+                }
+
+                patches.withLockedValue { $0 += 1 }
+                return await Self.sessionTask(head: Self.head(status: 423))
+            }
+        )
+
+        // When
+        execution.start()
+        let (status, _) = try await Self.response(of: execution)
+
+        // Then
+        #expect(status == 423)
+        #expect(patches.withLockedValue { $0 } == 1)
+    }
+
+    /// A `HEAD` answered `403` is final, as it is for the `PATCH`: tus lets a server say "not found"
+    /// that way, and a caller who matches `uploadLost` to start over has to see it.
+    @Test(arguments: [403, 404, 410] as [UInt])
+    func aTusHeadAnsweredWithAStatusOfAnUploadThatIsGone_isUploadLost(status: UInt) async throws {
+        // Given
+        let execution = try await Self.execution(
+            dialect: TUSResumableUploadDialect(),
+            client: ScriptedClient { configuration in
+                switch configuration.method {
+                case "PATCH":
+                    return await Self.sessionTask(head: Self.head(status: 503, headers: [("Tus-Resumable", "1.0.0")]))
+                case "HEAD":
+                    return await Self.sessionTask(head: Self.head(status: status))
+                default:
+                    return await Self.sessionTask(head: Self.head(status: 201, headers: [("Location", "/uploads/1")]))
+                }
+            }
+        )
+
+        // When
+        execution.start()
+
+        // Then
+        await #expect(throws: UploadResumptionError(.uploadLost(status: status))) {
+            for try await _ in execution.response {}
+        }
+    }
+
+    /// The draft lists 404 and 410 only: a `403` is a refusal, which is what it was.
+    @Test
+    func anIETFHeadAnswered403_isOffsetRejected() async throws {
+        // Given
+        let execution = try await Self.execution(
+            client: ScriptedClient { configuration in
+                switch configuration.method {
+                case "PATCH":
+                    return await Self.sessionTask(head: Self.head(status: 503))
+                case "HEAD":
+                    return await Self.sessionTask(head: Self.head(status: 403))
+                default:
+                    return await Self.sessionTask(head: Self.head(status: 201, headers: [("Location", "/uploads/1")]))
+                }
+            }
+        )
+
+        // When
+        execution.start()
+
+        // Then
+        await #expect(throws: UploadResumptionError(.offsetRejected(status: 403))) {
+            for try await _ in execution.response {}
+        }
+    }
+
+    // MARK: - Retry-After
+
+    /// What an upload waits for when its first `PATCH` is answered `status` with `headers`, the
+    /// `HEAD` that follows says the server holds nothing and the second `PATCH` succeeds.
+    private static func waits(
+        afterPatchAnswered status: UInt,
+        headers: [(String, String)],
+        delay: UInt64 = 1_000_000
+    ) async throws -> [UInt64] {
+        let patches = LockedValueBox(0)
+        let waits = LockedValueBox<[UInt64]>([])
+
+        let execution = try await execution(
+            delay: delay,
+            sleep: { wait in waits.withLockedValue { $0.append(wait) } },
+            client: ScriptedClient { configuration in
+                switch configuration.method {
+                case "PATCH":
+                    let count = patches.withLockedValue { value -> Int in
+                        value += 1
+                        return value
+                    }
+
+                    guard count > 1 else {
+                        return await sessionTask(head: head(status: status, headers: headers))
+                    }
+
+                    return await sessionTask(head: head(status: 200))
+                case "HEAD":
+                    return await sessionTask(head: head(status: 204, headers: [("Upload-Offset", "0")]))
+                default:
+                    return await sessionTask(head: head(status: 201, headers: [("Location", "/uploads/1")]))
+                }
+            }
+        )
+
+        execution.start()
+        _ = try await response(of: execution)
+
+        return waits.withLockedValue { $0 }
+    }
+
+    @Test(arguments: [(429, "5"), (503, "5"), (503, " 5 ")] as [(UInt, String)])
+    func aRetriedAnswerThatSaysHowLongToWait_isWaitedFor(status: UInt, retryAfter: String) async throws {
+        let waits = try await Self.waits(afterPatchAnswered: status, headers: [("Retry-After", retryAfter)])
+
+        #expect(waits == [5_000_000_000])
+    }
+
+    @Test
+    func aRetriedAnswerThatSaysNothing_isWaitedForTheDelay() async throws {
+        let waits = try await Self.waits(afterPatchAnswered: 503, headers: [])
+
+        #expect(waits == [1_000_000])
+    }
+
+    @Test(arguments: ["soon", "-5", "1.5", "5s"])
+    func aRetryAfterThatIsNotUnderstood_isIgnored(value: String) async throws {
+        let waits = try await Self.waits(afterPatchAnswered: 503, headers: [("Retry-After", value)])
+
+        #expect(waits == [1_000_000])
+    }
+
+    @Test
+    func aRetryAfterShorterThanTheDelay_doesNotShortenIt() async throws {
+        let waits = try await Self.waits(
+            afterPatchAnswered: 503,
+            headers: [("Retry-After", "0")],
+            delay: 2_000_000_000
+        )
+
+        #expect(waits == [2_000_000_000])
+    }
+
+    @Test
+    func aRetryAfterThatIsTooLong_isCapped() async throws {
+        let waits = try await Self.waits(afterPatchAnswered: 503, headers: [("Retry-After", "3600")])
+
+        #expect(waits == [60_000_000_000])
+    }
+
+    @Test
+    func aRetryAfterThatIsADate_isWaitedForUntilThen() async throws {
+        // Given: a date half a minute from now.
+        let date = Date().addingTimeInterval(30).toHTTPDateString()
+
+        // When
+        let waits = try await Self.waits(afterPatchAnswered: 429, headers: [("Retry-After", date)])
+
+        // Then: the date has whole seconds and the clock moved between writing and reading it.
+        // A starved runner can take several seconds, so the lower bound is loose; what matters
+        // is a wait of tens of seconds, not zero and not the 60 second cap.
+        let wait = try #require(waits.first)
+        #expect(waits.count == 1)
+        #expect((15_000_000_000...30_000_000_000).contains(wait))
+    }
+
+    @Test
+    func aRetryAfterThatIsADateInThePast_isNoWaitAtAll() async throws {
+        let date = Date().addingTimeInterval(-3_600).toHTTPDateString()
+        let waits = try await Self.waits(afterPatchAnswered: 503, headers: [("Retry-After", date)])
+
+        #expect(waits == [1_000_000])
+    }
+
+    @Test
+    func aRetryAfterOfTheOffsetQuery_isWaitedForBeforeAskingAgain() async throws {
+        // Given: the `PATCH` is answered `503`, and the first `HEAD` asks for a wait.
+        let heads = LockedValueBox(0)
+        let patches = LockedValueBox(0)
+        let waits = LockedValueBox<[UInt64]>([])
+
+        let execution = try await Self.execution(
+            sleep: { wait in waits.withLockedValue { $0.append(wait) } },
+            client: ScriptedClient { configuration in
+                switch configuration.method {
+                case "PATCH":
+                    let count = patches.withLockedValue { value -> Int in
+                        value += 1
+                        return value
+                    }
+
+                    return await Self.sessionTask(head: Self.head(status: count > 1 ? 200 : 503))
+                case "HEAD":
+                    let count = heads.withLockedValue { value -> Int in
+                        value += 1
+                        return value
+                    }
+
+                    guard count > 1 else {
+                        return await Self.sessionTask(head: Self.head(status: 503, headers: [("Retry-After", "7")]))
+                    }
+
+                    return await Self.sessionTask(head: Self.head(status: 204, headers: [("Upload-Offset", "0")]))
+                default:
+                    return await Self.sessionTask(head: Self.head(status: 201, headers: [("Location", "/uploads/1")]))
+                }
+            }
+        )
+
+        // When
+        execution.start()
+        _ = try await Self.response(of: execution)
+
+        // Then: the first wait is the delay, the second what the `HEAD` asked for.
+        #expect(waits.withLockedValue { $0 } == [1_000_000, 7_000_000_000])
+    }
+
+    // MARK: - The offset a server states
+
+    /// `+1000` is not a number that tus or the draft write. It is not taken for 1000: the server is
+    /// asked what it holds, which is what happens with an answer that says nothing.
+    @Test(arguments: ["+1000", "1000;x", "1e3", "-0", "0x3e8"])
+    func aTusPatchThatStatesAnOffsetInAnotherForm_isNotBelieved(offset: String) async throws {
+        // Given
+        let methods = LockedValueBox<[String]>([])
+
+        let execution = try await Self.execution(
+            dialect: TUSResumableUploadDialect(),
+            client: ScriptedClient { configuration in
+                methods.withLockedValue { $0.append(configuration.method ?? "") }
+
+                switch configuration.method {
+                case "PATCH":
+                    return await Self.sessionTask(head: Self.head(status: 204, headers: [("Upload-Offset", offset)]))
+                case "HEAD":
+                    return await Self.sessionTask(
+                        head: Self.head(status: 200, headers: [("Upload-Offset", "1000"), ("Upload-Length", "1000")])
+                    )
+                default:
+                    return await Self.sessionTask(head: Self.head(status: 201, headers: [("Location", "/uploads/1")]))
+                }
+            }
+        )
+
+        // When
+        execution.start()
+        _ = try await Self.response(of: execution)
+
+        // Then
+        #expect(methods.withLockedValue { $0 } == ["POST", "PATCH", "HEAD"])
+    }
+
+    @Test
+    func aTusPatchThatStatesTheOffsetAsDigits_isBelieved() async throws {
+        // Given
+        let methods = LockedValueBox<[String]>([])
+
+        let execution = try await Self.execution(
+            dialect: TUSResumableUploadDialect(),
+            client: ScriptedClient { configuration in
+                methods.withLockedValue { $0.append(configuration.method ?? "") }
+
+                guard configuration.method == "PATCH" else {
+                    return await Self.sessionTask(head: Self.head(status: 201, headers: [("Location", "/uploads/1")]))
+                }
+
+                return await Self.sessionTask(head: Self.head(status: 204, headers: [("Upload-Offset", "01000")]))
+            }
+        )
+
+        // When
+        execution.start()
+        _ = try await Self.response(of: execution)
+
+        // Then
+        #expect(methods.withLockedValue { $0 } == ["POST", "PATCH"])
+    }
+
+    @Test(arguments: ["+500", "-1", "5 5", "500;x"])
+    func anOffsetQueryThatStatesAnOffsetInAnotherForm_isRejected(offset: String) async throws {
+        // Given
+        let execution = try await Self.execution(
+            client: ScriptedClient { configuration in
+                switch configuration.method {
+                case "PATCH":
+                    return await Self.sessionTask(head: Self.head(status: 503))
+                case "HEAD":
+                    return await Self.sessionTask(head: Self.head(status: 204, headers: [("Upload-Offset", offset)]))
+                default:
+                    return await Self.sessionTask(head: Self.head(status: 201, headers: [("Location", "/uploads/1")]))
+                }
+            }
+        )
+
+        // When
+        execution.start()
+
+        // Then
+        await #expect(throws: UploadResumptionError(.offsetRejected(status: 204))) {
+            for try await _ in execution.response {}
+        }
+    }
+
+    // MARK: - An upload that is given up on
+
+    /// The draft asks the client that gives up to cancel the upload, if it can still reach it.
+    @Test
+    func anUploadThatIsGivenUpOn_isTerminatedOnTheServer() async throws {
+        // Given: a server that answers `503` to everything after the creation.
+        let methods = LockedValueBox<[String]>([])
+
+        let execution = try await Self.execution(
+            client: ScriptedClient { configuration in
+                methods.withLockedValue { $0.append(configuration.method ?? "") }
+
+                guard configuration.method == "PUT" else {
+                    return await Self.sessionTask(head: Self.head(status: 503))
+                }
+
+                return await Self.sessionTask(head: Self.head(status: 201, headers: [("Location", "/uploads/1")]))
+            }
+        )
+
+        // When
+        execution.start()
+
+        await #expect(throws: UploadResumptionError(.serverUnavailable(status: 503))) {
+            for try await _ in execution.response {}
+        }
+
+        // Then
+        try await eventually { methods.withLockedValue { $0 }.contains("DELETE") }
+        #expect(methods.withLockedValue { $0 } == ["PUT", "PATCH", "HEAD", "HEAD", "HEAD", "DELETE"])
+    }
+
+    @Test
+    func aTusUploadThatIsGivenUpOn_isTerminatedOnTheServer() async throws {
+        // Given: a server that holds more than the body has.
+        let methods = LockedValueBox<[String]>([])
+
+        let execution = try await Self.execution(
+            dialect: TUSResumableUploadDialect(),
+            client: ScriptedClient { configuration in
+                methods.withLockedValue { $0.append(configuration.method ?? "") }
+
+                switch configuration.method {
+                case "PATCH":
+                    return await Self.sessionTask(head: Self.head(status: 503, headers: [("Tus-Resumable", "1.0.0")]))
+                case "HEAD":
+                    return await Self.sessionTask(
+                        head: Self.head(status: 200, headers: [("Upload-Offset", "2000"), ("Upload-Length", "1000")])
+                    )
+                default:
+                    return await Self.sessionTask(head: Self.head(status: 201, headers: [("Location", "/uploads/1")]))
+                }
+            }
+        )
+
+        // When
+        execution.start()
+
+        await #expect(throws: UploadResumptionError.self) {
+            for try await _ in execution.response {}
+        }
+
+        // Then
+        try await eventually { methods.withLockedValue { $0 }.contains("DELETE") }
+    }
+
+    @Test
+    func anUploadThatIsGivenUpOn_isLeftOnTheServerWhenTheCallerAskedToKeepIt() async throws {
+        // Given
+        let methods = LockedValueBox<[String]>([])
+
+        let execution = try await Self.execution(
+            cancellation: .keepOnServer,
+            client: ScriptedClient { configuration in
+                methods.withLockedValue { $0.append(configuration.method ?? "") }
+
+                guard configuration.method == "PUT" else {
+                    return await Self.sessionTask(head: Self.head(status: 503))
+                }
+
+                return await Self.sessionTask(head: Self.head(status: 201, headers: [("Location", "/uploads/1")]))
+            }
+        )
+
+        // When
+        execution.start()
+
+        await #expect(throws: UploadResumptionError(.serverUnavailable(status: 503))) {
+            for try await _ in execution.response {}
+        }
+
+        // Then
+        try await _Concurrency.Task.sleep(nanoseconds: 100_000_000)
+        #expect(!methods.withLockedValue { $0 }.contains("DELETE"))
+    }
+
+    @Test
+    func anUploadTheServerNoLongerHas_isNotTerminated() async throws {
+        // Given
+        let methods = LockedValueBox<[String]>([])
+
+        let execution = try await Self.execution(
+            client: ScriptedClient { configuration in
+                methods.withLockedValue { $0.append(configuration.method ?? "") }
+
+                guard configuration.method == "PUT" else {
+                    return await Self.sessionTask(head: Self.head(status: 404))
+                }
+
+                return await Self.sessionTask(head: Self.head(status: 201, headers: [("Location", "/uploads/1")]))
+            }
+        )
+
+        // When
+        execution.start()
+
+        await #expect(throws: UploadResumptionError(.uploadLost(status: 404))) {
+            for try await _ in execution.response {}
+        }
+
+        // Then
+        try await _Concurrency.Task.sleep(nanoseconds: 100_000_000)
+        #expect(!methods.withLockedValue { $0 }.contains("DELETE"))
+    }
+
+    @Test
+    func aTerminationThatFails_doesNotChangeTheFailureOfTheUpload() async throws {
+        // Given: the `DELETE` itself cannot be sent.
+        let execution = try await Self.execution(
+            client: ScriptedClient { configuration in
+                switch configuration.method {
+                case "PUT":
+                    return await Self.sessionTask(head: Self.head(status: 201, headers: [("Location", "/uploads/1")]))
+                case "DELETE":
+                    throw StubError()
+                default:
+                    return await Self.sessionTask(head: Self.head(status: 503))
+                }
+            }
+        )
+
+        // When
+        execution.start()
+
+        // Then
+        await #expect(throws: UploadResumptionError(.serverUnavailable(status: 503))) {
             for try await _ in execution.response {}
         }
     }
