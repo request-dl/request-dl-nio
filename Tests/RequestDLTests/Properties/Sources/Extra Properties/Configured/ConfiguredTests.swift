@@ -511,6 +511,37 @@ struct ConfiguredTests {
         #expect(resolved.session.configuration.dnsOverride["example.com"] == "192.168.1.1")
     }
 
+    /// `dnsOverrides` goes through `DNSOverride`, so an entry with no address, or with a port,
+    /// fails the resolve instead of a request to a host name that does not exist.
+    @Test(arguments: [
+        ("example.com:", DNSOverrideError.Reason.emptyDestination),
+        ("example.com:127.0.0.1:8080", DNSOverrideError.Reason.destinationHasPort),
+    ])
+    @available(macOS 15.0, iOS 18.0, watchOS 11.0, tvOS 18.0, visionOS 2.0, *)
+    func dnsOverrides_whenTheAddressIsEmptyOrHasAPort_throws(
+        _ entry: String,
+        _ reason: DNSOverrideError.Reason
+    ) async throws {
+        // Given
+        let reader = ConfigReader(
+            provider: InMemoryProvider(values: [
+                "dnsOverrides": .init(.stringArray([entry]), isSecret: false)
+            ])
+        )
+
+        // When
+        let error = await #expect(throws: DNSOverrideError.self) {
+            try await resolve(
+                TestProperty {
+                    Configured(reader)
+                }
+            )
+        }
+
+        // Then
+        #expect(error?.reason == reason)
+    }
+
     @Test
     @available(macOS 15.0, iOS 18.0, watchOS 11.0, tvOS 18.0, visionOS 2.0, *)
     func urlOverrides() async throws {

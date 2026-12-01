@@ -30,7 +30,13 @@ import RequestDLInternals
 /// well.
 ///
 /// The override applies to every port of the host: the port is the one of the request's URL, so a
-/// `destination` is a host name or an address, never `host:port`.
+/// `destination` is a host name or an address, never `host:port`. An empty destination, or one with
+/// a port, makes resolving the request throw a ``DNSOverrideError`` before anything is sent.
+///
+/// > Note: The check happens when the request is built, not when the property is written, because
+/// > `init(_:from:)` does not throw. The `dnsOverrides` of ``Configured`` go through this property,
+/// > so `"example.com:"` and `"example.com:127.0.0.1:8080"` throw the same error. A cURL command
+/// > with `--resolve` is refused earlier, when it is parsed.
 ///
 /// > Warning: Misusing DNS overrides can lead to connection errors or security risks if the custom origin is incorrect or untrusted. Ensure the override is intentional and correct.
 public struct DNSOverride: Property {
@@ -41,6 +47,14 @@ public struct DNSOverride: Property {
         let destination: String
 
         func make(_ make: inout Make) async throws {
+            if Internals.DNSOverrideName.isEmptyDestination(destination) {
+                throw DNSOverrideError(.emptyDestination, destination: destination)
+            }
+
+            if Internals.DNSOverrideName.hasPort(destination) {
+                throw DNSOverrideError(.destinationHasPort, destination: destination)
+            }
+
             make.sessionConfiguration.dnsOverride[Internals.DNSOverrideName.normalizedOrigin(origin)] =
                 Internals.DNSOverrideName.normalizedDestination(destination)
         }

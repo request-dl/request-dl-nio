@@ -55,4 +55,18 @@ struct InternalsDNSOverrideNameTests {
     func hasPort_tellsAPortFromAnIPv6Literal(_ destination: String, _ expected: Bool) {
         #expect(Internals.DNSOverrideName.hasPort(destination) == expected)
     }
+
+    @Test(arguments: [
+        ("", true),
+        (" ", true),
+        ("\t\n", true),
+        ("[]", true),
+        ("127.0.0.1", false),
+        ("::1", false),
+        ("[::1]", false),
+        ("a", false),
+    ])
+    func isEmptyDestination_isTrueOnlyForNothing(_ destination: String, _ expected: Bool) {
+        #expect(Internals.DNSOverrideName.isEmptyDestination(destination) == expected)
+    }
 }
