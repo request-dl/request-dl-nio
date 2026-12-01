@@ -51,8 +51,10 @@ extension RDLWrapper where Base: UIImageView {
     /// before starting its own, so a cell that gets recycled mid-load never has a stale image
     /// land on it afterwards.
     private var loadTask: Task<Void, Never>? {
-        get { objc_getAssociatedObject(base, &rdlLoadTaskKey) as? Task<Void, Never> }
-        nonmutating set { objc_setAssociatedObject(base, &rdlLoadTaskKey, newValue, .OBJC_ASSOCIATION_RETAIN) }
+        get { (objc_getAssociatedObject(base, &rdlLoadTaskKey) as? RDLLoadHandle)?.task }
+        nonmutating set {
+            objc_setAssociatedObject(base, &rdlLoadTaskKey, newValue.map(RDLLoadHandle.init), .OBJC_ASSOCIATION_RETAIN)
+        }
     }
 
     /// The image from memory that the in-flight `setImage(id:task:)` has put on the view and not

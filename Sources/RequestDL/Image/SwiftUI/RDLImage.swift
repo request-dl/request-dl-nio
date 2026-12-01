@@ -87,9 +87,9 @@ public struct RDLImage<Content: View>: View {
 
     // MARK: - Private properties
 
-    @State private var phase: RDLImagePhase
+    @State private var shown: ShownPhase
 
-    private let id: String?
+    private let loadID: LoadID
     private let key: CacheKey?
     private let loader: RDLImageLoader
     private let scale: CGFloat
@@ -102,12 +102,39 @@ public struct RDLImage<Content: View>: View {
 
     public var body: some View {
         content(phase)
-            .task(id: id) {
+            .task(id: loadID) {
                 await runLoad()
             }
     }
 
+    /// What the view shows now. A phase belongs to the request that produced it: when the URL, the
+    /// loader or what else decides the request changed, the old phase is the old image, and the
+    /// view shows what its copy in memory gives for the new request (or nothing) until the load
+    /// that follows has its own.
+    private var phase: RDLImagePhase {
+        guard shown.loadID == loadID else {
+            return Self.plan(for: key, loader: loader, scale: scale, refreshing: refreshing).phase
+        }
+
+        return shown.phase
+    }
+
     // MARK: - Private types
+
+    /// What a request is made of: when any of it changes the image is loaded again, not only when
+    /// the URL does.
+    struct LoadID: Hashable {
+        let id: String?
+        let loader: ObjectIdentifier
+        let scale: CGFloat
+        let refreshing: Bool
+    }
+
+    /// A phase and the request it is for.
+    private struct ShownPhase {
+        let phase: RDLImagePhase
+        let loadID: LoadID
+    }
 
     /// What a copy in memory is looked up by, and what that copy means for the request.
     enum CacheKey: Equatable {
@@ -200,15 +227,25 @@ public struct RDLImage<Content: View>: View {
     ) {
         let key = url.map(CacheKey.url)
 
-        self.id = url?.absoluteString
+        let loadID = LoadID(
+            id: url.map(RDLImageLoader.key(for:)),
+            loader: ObjectIdentifier(loader),
+            scale: scale,
+            refreshing: refreshing
+        )
+
+        self.loadID = loadID
         self.key = key
         self.loader = loader
         self.scale = scale
         self.refreshing = refreshing
         self.transaction = transaction
         self.content = content
-        self._phase = State(
-            initialValue: Self.plan(for: key, loader: loader, scale: scale, refreshing: refreshing).phase
+        self._shown = State(
+            initialValue: ShownPhase(
+                phase: Self.plan(for: key, loader: loader, scale: scale, refreshing: refreshing).phase,
+                loadID: loadID
+            )
         )
 
         if let url {
@@ -241,22 +278,35 @@ public struct RDLImage<Content: View>: View {
     ) {
         let key = CacheKey.id(id)
 
-        self.id = id
+        let loadID = LoadID(id: id, loader: ObjectIdentifier(loader), scale: scale, refreshing: false)
+
+        self.loadID = loadID
         self.key = key
         self.loader = loader
         self.scale = scale
         self.refreshing = false
         self.transaction = transaction
         self.content = content
-        self._phase = State(initialValue: Self.plan(for: key, loader: loader, scale: scale).phase)
+        self._shown = State(
+            initialValue: ShownPhase(
+                phase: Self.plan(for: key, loader: loader, scale: scale).phase,
+                loadID: loadID
+            )
+        )
         self.load = { try await loader.load(id: id, task: task) }
     }
 
     // MARK: - Private methods
 
+    private func setPhase(_ phase: RDLImagePhase) {
+        withTransaction(transaction) {
+            shown = ShownPhase(phase: phase, loadID: loadID)
+        }
+    }
+
     private func runLoad() async {
         guard let load else {
-            phase = .empty
+            setPhase(.empty)
             return
         }
 
@@ -264,9 +314,7 @@ public struct RDLImage<Content: View>: View {
         // it away: it is looked up again, and what was there is only cleared when there is none.
         let plan = Self.plan(for: key, loader: loader, scale: scale, refreshing: refreshing)
 
-        withTransaction(transaction) {
-            phase = plan.phase
-        }
+        setPhase(plan.phase)
 
         guard plan.runsRequest else {
             return
@@ -276,9 +324,7 @@ public struct RDLImage<Content: View>: View {
             let image = try await load()
             try Task.checkCancellation()
 
-            withTransaction(transaction) {
-                phase = .success(Image(platformImage: image, scale: scale))
-            }
+            setPhase(.success(Image(platformImage: image, scale: scale)))
         } catch is CancellationError {
             // The view's identity changed, or it disappeared, before the load finished. Leaving
             // `phase` untouched matches SwiftUI's own `.task(id:)` semantics: a cancelled task
@@ -294,9 +340,7 @@ public struct RDLImage<Content: View>: View {
                 return
             }
 
-            withTransaction(transaction) {
-                phase = .failure(error)
-            }
+            setPhase(.failure(error))
         }
     }
 }
