@@ -56,7 +56,8 @@ extension Internals {
         package struct Transfer: Sendable, Hashable {
             /// Bytes since the previous delivery.
             package let bytes: Int
-            /// Bytes since the request started.
+            /// Bytes since the request started; for the upload, since the body was last sent
+            /// from its start (see ``didStartHop()``).
             package let total: Int
             /// What `total` is expected to reach, when known.
             package let expected: Int?
@@ -144,6 +145,16 @@ extension Internals {
             schedule {
                 _uploadTotal += bytes
                 _uploadPending += bytes
+            }
+        }
+
+        /// A redirect is followed. A `307` or `308` sends the body again from its start, so the
+        /// upload `total` starts over; what the hop before sent and was not delivered yet is
+        /// delivered first, with the total it had.
+        package func didStartHop() {
+            schedule {
+                flushProgress()
+                _uploadTotal = .zero
             }
         }
 

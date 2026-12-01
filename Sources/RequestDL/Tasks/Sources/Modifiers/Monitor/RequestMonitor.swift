@@ -57,7 +57,8 @@ public protocol RequestMonitor: Sendable {
     /// - Parameters:
     ///   - execution: The execution this is about.
     ///   - bytes: Bytes sent since the previous call.
-    ///   - total: Bytes sent since the request started.
+    ///   - total: Bytes of the body sent so far. A redirect that sends the body again (`307`,
+    ///   `308`) starts it over from zero.
     ///   - expected: The size of the request body, when it is known.
     func request(_ execution: RequestExecution, didUpload bytes: Int, total: Int, of expected: Int?)
 

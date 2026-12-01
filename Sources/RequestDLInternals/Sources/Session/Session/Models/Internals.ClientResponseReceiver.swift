@@ -71,6 +71,11 @@ extension Internals {
         /// Set by the head: the response is one that cannot have a body.
         private var _isBodyless = false
 
+        /// Bytes of the body sent on the current hop, and bytes reported on `upload` over every
+        /// hop: see `didSendRequestPart(task:_:)`.
+        private var _hopSentBytes = 0
+        private var _reportedSentBytes = 0
+
         /// The URL of the first request AsyncHTTPClient reported a response to.
         private var _firstVisitedURL: String?
 
@@ -114,19 +119,39 @@ extension Internals {
         // MARK: - Internal methods
 
         package func didSendRequestPart(task: HTTPClient.Task<Response>, _ part: IOData) {
+            let readableBytes = part.readableBytes
+
+            // Before the guard: AsyncHTTPClient goes on sending the body after a head under `300`
+            // came in, and those bytes are activity for the idle deadline and progress for a
+            // monitor, though `upload` is closed by then.
+            transferControl?.observer?.didSend(readableBytes)
+
             decide {
                 guard [.idle, .uploading].contains(_state) && _phase == .upload else {
                     return []
                 }
 
                 _state = .uploading
-                _reference = .upload
 
-                let readableBytes = part.readableBytes
-                return [
-                    { self.transferControl?.observer?.didSend(readableBytes) },
-                    { self.upload.append(.success(readableBytes)) },
-                ]
+                // Never lowered: after a `307` or `308` that came once the body was all sent,
+                // `didSendRequest` set it to `.head` and closed `upload`, and a failure while the
+                // body is sent again must reach `head`.
+                if _reference < .upload {
+                    _reference = .upload
+                }
+
+                // A body sent again after a `307` or `308` is counted from its start, and only
+                // what goes past the furthest point a hop reached is reported, so the steps never
+                // go back and never pass the size of the body.
+                _hopSentBytes += readableBytes
+                let increment = _hopSentBytes - _reportedSentBytes
+
+                guard increment > .zero else {
+                    return []
+                }
+
+                _reportedSentBytes += increment
+                return [{ self.upload.append(.success(increment)) }]
             }
         }
 
@@ -188,8 +213,11 @@ extension Internals {
         /// AsyncHTTPClient only strips across origins: within one origin it is the very header the
         /// first request sent, without what the redirect itself set and with what it deleted.
         package func willFollowRedirect(request: inout HTTPClient.Request) {
-            // The hop is over before the next one asks for the body.
+            // The hop is over before the next one asks for the body, which a `307` or `308`
+            // sends again from its start.
             uploadExchange?.endHop()
+            lock.withLock { _hopSentBytes = .zero }
+            transferControl?.observer?.didStartHop()
 
             guard let cookies, cookies.managesHeader else {
                 return
