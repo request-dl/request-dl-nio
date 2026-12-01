@@ -74,6 +74,27 @@ import struct Foundation.URL
 /// device is on: it asks for the system's proxy settings, which are the ones a background download
 /// uses, and it is not looked up (no PAC script is fetched for it).
 ///
+/// ## What is not read
+///
+/// ``result()`` reads the request, the redirect markers, the cookie jar and proxy it refuses, the
+/// trust and client certificate settings, and the decompression settings. It reads nothing else
+/// from `content`'s session, and does not say so when something else is there. These have no
+/// effect on a background download:
+///
+/// - ``DNSOverride``. The download goes to whatever DNS answers for the host, with its headers,
+///   instead of to the address the override names. Use ``DownloadTask`` when the destination
+///   matters.
+/// - ``Session/httpVersion(_:)`` with `.http1Only`, and ``Session/requiredExecutor(_:)``,
+///   ``Session/preferredExecutor(_:)`` and ``Session/enableNetworkFramework(_:)``. The system's own
+///   process makes the connection, and it negotiates HTTP/2 or HTTP/3 as it sees fit.
+/// - The TLS version range of ``SecureConnection`` (`version(minimum:)`, `version(maximum:)`) and
+///   its cipher suites. A download that asked for TLS 1.3 only goes out with the system's default
+///   range. App Transport Security still decides the floor.
+/// - ``SecureConnection/trustDecisionObserver(_:)``, which is never called.
+/// - The timeouts, ``Session/waitsForConnectivity(_:)``, ``Session/allowsCellularAccess(_:)``,
+///   the other connectivity settings, ``Session/maximumConcurrentConnections(_:)``, the tracer and
+///   the metrics factory. The system schedules a background transfer by its own rules.
+///
 /// ## Request body
 ///
 /// The request body is not sent. A background download is handed to the system as a download
