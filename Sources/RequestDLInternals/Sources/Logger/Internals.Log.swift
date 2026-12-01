@@ -163,16 +163,16 @@ extension Internals.Log {
     /// left silent. Only the origin and path of the script are reported: its query and any
     /// credentials in it stay out of the log.
     package static func proxyAutoConfigurationFailedWentDirect(
-        scriptURL: URL,
+        scriptURL: URL?,
         failure: Internals.PACEvaluationFailure
     ) -> Internals.Log {
-        var components = URLComponents(url: scriptURL, resolvingAgainstBaseURL: false)
+        var components = scriptURL.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }
         components?.user = nil
         components?.password = nil
         components?.query = nil
         components?.fragment = nil
 
-        let script = components?.string ?? "?"
+        let script = components?.string ?? (scriptURL == nil ? "none" : "?")
         let reason: String
 
         switch failure.reason {
@@ -185,8 +185,8 @@ extension Internals.Log {
 
         return Internals.Log(
             """
-            The proxy auto-configuration (PAC) script could not be evaluated, so the request \
-            was sent directly, around any proxy the script would have chosen.
+            The proxy auto-configuration (PAC) script could not be evaluated, or named no proxy \
+            that can be used, so the request was sent directly, around any proxy the script would have chosen.
 
             To fail the request instead, declare SystemProxy(onPACFailure: .fail); to use the \
             last answer the script gave, SystemProxy(onPACFailure: .lastKnown(orElse: .direct)).
@@ -269,17 +269,17 @@ extension Internals.Log {
     /// The answer can be out of date, which is why it is reported. Only the origin and path of the
     /// script are, as in ``proxyAutoConfigurationFailedWentDirect(scriptURL:failure:)``.
     package static func proxyAutoConfigurationFailedUsedLastAnswer(
-        scriptURL: URL,
+        scriptURL: URL?,
         failure: Internals.PACEvaluationFailure,
         ageNanoseconds: UInt64
     ) -> Internals.Log {
-        var components = URLComponents(url: scriptURL, resolvingAgainstBaseURL: false)
+        var components = scriptURL.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }
         components?.user = nil
         components?.password = nil
         components?.query = nil
         components?.fragment = nil
 
-        let script = components?.string ?? "?"
+        let script = components?.string ?? (scriptURL == nil ? "none" : "?")
         let seconds = ageNanoseconds / 1_000_000_000
 
         let reason: String
@@ -294,8 +294,8 @@ extension Internals.Log {
 
         return Internals.Log(
             """
-            The proxy auto-configuration (PAC) script could not be evaluated, so the request \
-            used the last answer the script gave, which may be out of date.
+            The proxy auto-configuration (PAC) script could not be evaluated, or named no proxy \
+            that can be used, so the request used the last answer the script gave, which may be out of date.
             """,
             metadata: [
                 "script": .string(script),

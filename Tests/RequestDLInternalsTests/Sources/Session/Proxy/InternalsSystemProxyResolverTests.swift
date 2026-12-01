@@ -199,12 +199,80 @@ struct InternalsSystemProxyResolverTests {
         #expect(resolution == .autoConfiguration(scriptURL))
     }
 
+    // MARK: - What a list that names nothing usable comes to
+
     @Test
-    func firstUsableProxy_whenAutoConfigurationURLEntry_isNil() async throws {
-        // Given: `firstUsableProxy(in:)` is `Internals.PACEvaluator`'s own entry point, parsing
-        // an *already evaluated* PAC result, which CFNetwork guarantees never itself contains an
-        // auto-configuration entry. Defensively treated the same as "nothing this package
-        // recognizes" rather than recursing.
+    func firstResolution_whenEveryEntryIsOfATypeItDoesNotKnow_isUnusableAndNotDirect() async throws {
+        // Given
+        let proxies: [[String: Any]] = [
+            [
+                kCFProxyTypeKey as String: "SomethingNew",
+                kCFProxyHostNameKey as String: "proxy.example.com",
+                kCFProxyPortNumberKey as String: 8_080,
+            ]
+        ]
+
+        // When
+        let resolution = Internals.SystemProxyResolver.firstResolution(in: proxies)
+
+        // Then
+        #expect(resolution == .unusable(Internals.SystemProxyResolver.noUsableProxyDetails))
+    }
+
+    /// CFNetwork answers a PAC script's `HTTPS`, `SOCKS5`, `SOCKS4` and unknown tokens with an
+    /// empty list, which is not the same as `DIRECT` (`[kCFProxyTypeNone]`).
+    @Test
+    func scriptAnswer_whenTheListIsEmpty_isAFailureAndNotDirect() async throws {
+        // When / Then
+        let error = #expect(throws: Internals.PACEvaluator.Error.self) {
+            try Internals.SystemProxyResolver.scriptAnswer(in: [])
+        }
+
+        guard case .executionFailed(let details)? = error else {
+            Issue.record("Expected executionFailed, got \(String(describing: error))")
+            return
+        }
+
+        #expect(details == "the script named no proxy this system understands")
+    }
+
+    @Test
+    func scriptAnswer_whenTheEntriesAreAllUnusable_isAFailureAndNotDirect() async throws {
+        // Given
+        let proxies: [[String: Any]] = [
+            [
+                kCFProxyTypeKey as String: kCFProxyTypeHTTP,
+                kCFProxyHostNameKey as String: "proxy.example.com",
+            ]
+        ]
+
+        // When / Then
+        #expect(throws: Internals.PACEvaluator.Error.self) {
+            try Internals.SystemProxyResolver.scriptAnswer(in: proxies)
+        }
+    }
+
+    @Test
+    func scriptAnswer_whenAnUnusableEntryIsFollowedByDirect_isDirect() async throws {
+        // Given: `SOCKS5 a:1080; DIRECT`, which CFNetwork gives as `[kCFProxyTypeNone]`, and a
+        // list where the entry it keeps comes second.
+        let proxies: [[String: Any]] = [
+            [
+                kCFProxyTypeKey as String: kCFProxyTypeHTTP,
+                kCFProxyHostNameKey as String: "proxy.example.com",
+                kCFProxyPortNumberKey as String: 99_999,
+            ],
+            [kCFProxyTypeKey as String: kCFProxyTypeNone],
+        ]
+
+        // When / Then
+        #expect(try Internals.SystemProxyResolver.scriptAnswer(in: proxies) == nil)
+    }
+
+    @Test
+    func scriptAnswer_whenAutoConfigurationURLEntry_isAFailure() async throws {
+        // Given: CFNetwork guarantees an evaluated PAC result never contains an auto-configuration
+        // entry, so one is not an answer, and not "direct" either.
         let scriptURL = try #require(URL(string: "https://example.com/proxy.pac"))
         let proxies: [[String: Any]] = [
             [
@@ -214,21 +282,23 @@ struct InternalsSystemProxyResolverTests {
         ]
 
         // When / Then
-        #expect(Internals.SystemProxyResolver.firstUsableProxy(in: proxies) == nil)
+        #expect(throws: Internals.PACEvaluator.Error.self) {
+            try Internals.SystemProxyResolver.scriptAnswer(in: proxies)
+        }
     }
 
     @Test
-    func firstUsableProxy_whenDirect_isNil() async throws {
+    func scriptAnswer_whenDirect_isNil() async throws {
         // Given / When / Then
         #expect(
-            Internals.SystemProxyResolver.firstUsableProxy(
+            try Internals.SystemProxyResolver.scriptAnswer(
                 in: [[kCFProxyTypeKey as String: kCFProxyTypeNone]]
             ) == nil
         )
     }
 
     @Test
-    func firstUsableProxy_whenProxyEntry_returnsIt() async throws {
+    func scriptAnswer_whenProxyEntry_returnsIt() async throws {
         // Given
         let proxies: [[String: Any]] = [
             [
@@ -239,10 +309,88 @@ struct InternalsSystemProxyResolverTests {
         ]
 
         // When
-        let proxy = Internals.SystemProxyResolver.firstUsableProxy(in: proxies)
+        let proxy = try Internals.SystemProxyResolver.scriptAnswer(in: proxies)
 
         // Then
         #expect(proxy?.host == "proxy.example.com")
+    }
+
+    /// An inline script is what the settings ask for, and this package cannot evaluate it. The
+    /// entry after it (CFNetwork adds `kCFProxyTypeNone`) is not the script's answer.
+    @Test
+    func firstResolution_whenAnInlineScriptComesFirst_isUnusableAndNotTheDirectAfterIt() async throws {
+        // Given
+        let proxies: [[String: Any]] = [
+            [kCFProxyTypeKey as String: kCFProxyTypeAutoConfigurationJavaScript],
+            [kCFProxyTypeKey as String: kCFProxyTypeNone],
+        ]
+
+        // When
+        let resolution = Internals.SystemProxyResolver.firstResolution(in: proxies)
+
+        // Then
+        #expect(resolution == .unusable(Internals.SystemProxyResolver.inlineScriptDetails))
+    }
+
+    // MARK: - Ports
+
+    @Test(arguments: [0, -1, 65_536, 99_999, 1_000_000])
+    func firstResolution_whenThePortCannotBeConnectedTo_skipsTheEntry(_ port: Int) async throws {
+        // Given
+        let proxies: [[String: Any]] = [
+            [
+                kCFProxyTypeKey as String: kCFProxyTypeHTTP,
+                kCFProxyHostNameKey as String: "proxy.example.com",
+                kCFProxyPortNumberKey as String: port,
+            ]
+        ]
+
+        // When
+        let resolution = Internals.SystemProxyResolver.firstResolution(in: proxies)
+
+        // Then
+        #expect(resolution == .unusable(Internals.SystemProxyResolver.noUsableProxyDetails))
+    }
+
+    @Test(arguments: [1, 8_080, 65_535])
+    func firstResolution_whenThePortIsInRange_keepsTheEntry(_ port: Int) async throws {
+        // Given
+        let proxies: [[String: Any]] = [
+            [
+                kCFProxyTypeKey as String: kCFProxyTypeSOCKS,
+                kCFProxyHostNameKey as String: "proxy.example.com",
+                kCFProxyPortNumberKey as String: port,
+            ]
+        ]
+
+        // When
+        let resolution = Internals.SystemProxyResolver.firstResolution(in: proxies)
+
+        // Then
+        guard case .proxy(let proxy) = resolution else {
+            Issue.record("Expected .proxy, got \(String(describing: resolution))")
+            return
+        }
+
+        #expect(proxy.port == port)
+    }
+
+    @Test
+    func firstResolution_whenTheHostIsEmpty_skipsTheEntry() async throws {
+        // Given
+        let proxies: [[String: Any]] = [
+            [
+                kCFProxyTypeKey as String: kCFProxyTypeHTTP,
+                kCFProxyHostNameKey as String: "",
+                kCFProxyPortNumberKey as String: 8_080,
+            ]
+        ]
+
+        // When
+        let resolution = Internals.SystemProxyResolver.firstResolution(in: proxies)
+
+        // Then
+        #expect(resolution == .unusable(Internals.SystemProxyResolver.noUsableProxyDetails))
     }
 }
 

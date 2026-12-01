@@ -60,9 +60,10 @@ extension Internals {
 
         /// Fetches `scriptURL`'s contents, evaluates it as a PAC script against `targetURL`, and
         /// returns the first directly-usable proxy the script resolves to (`nil` for an explicit
-        /// direct connection, or for a script that resolves to nothing this package recognizes).
+        /// direct connection). A script whose answer names nothing this package can use is
+        /// ``Error/executionFailed(_:)``, not a direct connection.
         ///
-        /// Parsed via `Internals.SystemProxyResolver.firstUsableProxy(in:)`, the exact same
+        /// Parsed via `Internals.SystemProxyResolver.scriptAnswer(in:)`, on the same
         /// dictionary-shape parsing the non-PAC path already does, since
         /// `CFNetworkExecuteProxyAutoConfigurationURL`'s result uses the identical shape
         /// `CFNetworkCopyProxiesForURL` does (minus any `kCFProxyTypeAutoConfigurationURL` entry,
@@ -261,9 +262,11 @@ private final class PACContinuationBox: @unchecked Sendable {
 
         CFRunLoopAddSource(runLoop, source, .defaultMode)
         defer {
-            // Invalidated, not only removed: that is what tells CFNetwork to stop an evaluation
-            // still under way after a timeout or a cancellation, so its callback cannot arrive
-            // once this box is gone.
+            // Invalidated, not only removed, so that the callback cannot arrive once this box is
+            // gone. It does not stop the work: the fetch and the script run in CFNetwork's own
+            // process, which has no public call to end an evaluation, and a script that loops keeps
+            // running there after this returns. How often one is started is what
+            // `Internals.PACProxyCache` bounds.
             CFRunLoopSourceInvalidate(source)
             CFRunLoopRemoveSource(runLoop, source, .defaultMode)
         }
@@ -341,7 +344,12 @@ private func pacEvaluationCallback(
         )
     } else {
         let proxies = (proxyList as? [[String: Any]]) ?? []
-        box.resume(returning: Internals.SystemProxyResolver.firstUsableProxy(in: proxies))
+
+        do {
+            box.resume(returning: try Internals.SystemProxyResolver.scriptAnswer(in: proxies))
+        } catch {
+            box.resume(throwing: error)
+        }
     }
 }
 

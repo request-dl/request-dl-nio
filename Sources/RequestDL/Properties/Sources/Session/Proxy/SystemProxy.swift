@@ -68,7 +68,17 @@ import RequestDLInternals
 /// (`shExpMatch(url, "http://host/api/*")`) will not match. Routing on the host or the port is
 /// unaffected. A PAC script that's unreachable, or fails to evaluate, resolves to a
 /// direct connection and a warning in the log by default, which on a network that requires a
-/// proxy sends the request around it. Declare ``PACFailurePolicy/fail`` to fail the request
+/// proxy sends the request around it.
+///
+/// A script that answers with a proxy this system cannot use is a failure too, and not a direct
+/// connection: `HTTPS host:port`, `SOCKS4` and `SOCKS5` are such answers (the system understands
+/// `PROXY`, `SOCKS` and `DIRECT`), and so is a proxy port that is not from 1 to 65535. Only a script
+/// that says `DIRECT`, or lists it after the ones that cannot be used (`SOCKS5 gw:1080; DIRECT`),
+/// goes direct. The same holds when the system's own settings name nothing but such a proxy, and
+/// when they give the script inline instead of as a URL, which is not supported: ``PACFailurePolicy``
+/// decides what each of these does. A script that keeps timing out is asked less and less often
+/// (after the first timeout it is left alone for the failure lifetime, then twice as long, up to five
+/// minutes), because the system cannot stop one that loops and leaves it running. Declare ``PACFailurePolicy/fail`` to fail the request
 /// instead, with a ``ProxyAutoConfigurationError``, or use the last answer the script gave:
 ///
 /// ```swift

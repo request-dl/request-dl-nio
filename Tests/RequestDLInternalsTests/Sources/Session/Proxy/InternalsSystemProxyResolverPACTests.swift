@@ -2,9 +2,12 @@
 // See LICENSE for this package's licensing information.
 //
 
+import Logging
+import SwiftAsyncStream
 import Testing
 
 @testable import RequestDLInternals
+@testable import RequestDLTestSupport
 
 #if canImport(Darwin) && canImport(CFNetwork)
 
@@ -56,6 +59,90 @@ struct InternalsSystemProxyResolverPACTests {
 
         // Then
         #expect(resolved == proxy)
+    }
+
+    /// A list that names a proxy this package cannot speak to is not "no proxy": under `.fail` the
+    /// request must not leave around it.
+    @Test
+    func resolve_whenTheSystemListNamesOnlyAnUnusableProxy_failsUnderFail() async throws {
+        // Given: a port that does not fit in 16 bits.
+        let list: [[String: Any]] = [
+            [
+                kCFProxyTypeKey as String: kCFProxyTypeHTTP,
+                kCFProxyHostNameKey as String: "secret-proxy.example.com",
+                kCFProxyPortNumberKey as String: 99_999,
+            ]
+        ]
+
+        // When / Then
+        let failure = await #expect(throws: Internals.PACEvaluationFailure.self) {
+            try await Internals.SystemProxyResolver.resolve(
+                target,
+                among: list,
+                pac: .init(onFailure: .fail),
+                logger: nil,
+                cache: cache { _, _, _ in nil }
+            )
+        }
+
+        #expect(failure?.reason == .failed)
+        #expect(failure?.details == Internals.SystemProxyResolver.noUsableProxyDetails)
+    }
+
+    @Test
+    func resolve_whenTheSystemListNamesAnInlineScript_failsUnderFailEvenWithADirectAfterIt() async throws {
+        // Given
+        let list: [[String: Any]] = [
+            [kCFProxyTypeKey as String: kCFProxyTypeAutoConfigurationJavaScript],
+            [kCFProxyTypeKey as String: kCFProxyTypeNone],
+        ]
+
+        // When / Then
+        let failure = await #expect(throws: Internals.PACEvaluationFailure.self) {
+            try await Internals.SystemProxyResolver.resolve(
+                target,
+                among: list,
+                pac: .init(onFailure: .fail),
+                logger: nil,
+                cache: cache { _, _, _ in nil }
+            )
+        }
+
+        #expect(failure?.details == Internals.SystemProxyResolver.inlineScriptDetails)
+    }
+
+    @Test
+    func resolve_whenTheSystemListNamesOnlyAnUnusableProxy_goesDirectAndSaysSoUnderDirect() async throws {
+        // Given
+        let records = PACLogRecords()
+        let list: [[String: Any]] = [
+            [
+                kCFProxyTypeKey as String: kCFProxyTypeHTTP,
+                kCFProxyHostNameKey as String: "secret-proxy.example.com",
+                kCFProxyPortNumberKey as String: 99_999,
+            ]
+        ]
+
+        // When
+        let resolved = try await Logger.withTestHandler(recorded: records.append) { logger in
+            try await Internals.SystemProxyResolver.resolve(
+                target,
+                among: list,
+                pac: .init(onFailure: .direct),
+                logger: logger,
+                cache: cache { _, _, _ in nil }
+            )
+        }
+
+        // Then: the log names the problem and not the value.
+        #expect(resolved == nil)
+        #expect(records.all.count == 1)
+        #expect(records.all.first?.level == .warning)
+        #expect(records.all.first?.metadata["details"] == .string(Internals.SystemProxyResolver.noUsableProxyDetails))
+
+        let everything = records.all.map(\.description).joined()
+        #expect(!everything.contains("secret-proxy"))
+        #expect(!everything.contains("99999"))
     }
 
     @Test
@@ -340,6 +427,20 @@ private final class Steps: @unchecked Sendable {
         case .fail:
             throw InternalsSystemProxyResolverPACTests.EvaluationFailed()
         }
+    }
+}
+
+private final class PACLogRecords: @unchecked Sendable {
+
+    private let lock = Lock()
+    private var records: [TestLogHandler.LogRecord] = []
+
+    var all: [TestLogHandler.LogRecord] {
+        lock.withLock { records }
+    }
+
+    var append: @Sendable (TestLogHandler.LogRecord) -> Void {
+        { record in self.lock.withLock { self.records.append(record) } }
     }
 }
 
