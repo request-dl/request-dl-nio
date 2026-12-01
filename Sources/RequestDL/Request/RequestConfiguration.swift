@@ -254,10 +254,16 @@ public struct RequestConfiguration: Sendable {
 
     #if canImport(NIOCore)
     /// - Parameter eventLoop: Hosts the task that streams the body, when there is one. See
-    /// ``RequestBody/connect(writer:body:eventLoop:gate:)``.
+    /// ``RequestBody/connect(writer:body:eventLoop:gate:exchange:)``.
     /// - Parameter uploadGate: Pauses the body between chunks while shut: an
     /// `Internals.TransferControl`'s `gate`. `nil` never pauses.
-    func build(eventLoop: EventLoop, uploadGate: Internals.FlowControlWindow? = nil) throws -> HTTPClient.Request {
+    /// - Parameter uploadExchange: Ends the task that streams the body with the exchange; see
+    /// ``RequestBody/build(eventLoop:gate:exchange:)``.
+    func build(
+        eventLoop: EventLoop,
+        uploadGate: Internals.FlowControlWindow? = nil,
+        uploadExchange: Internals.UploadExchange? = nil
+    ) throws -> HTTPClient.Request {
         // AsyncHTTPClient turns a method it does not know into `.RAW(value:)` and writes it on the
         // request line as it is, so a `\r\n` in it starts a request of the caller's own.
         if let method {
@@ -275,7 +281,7 @@ public struct RequestConfiguration: Sendable {
             url: url,
             method: method.map { .init(rawValue: $0) } ?? .GET,
             headers: headers.build(),
-            body: body?.build(eventLoop: eventLoop, gate: uploadGate)
+            body: body?.build(eventLoop: eventLoop, gate: uploadGate, exchange: uploadExchange)
         )
     }
     #endif

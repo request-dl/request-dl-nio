@@ -223,16 +223,23 @@ public struct RequestBody: Sendable {
 
     #if canImport(NIOCore)
     /// - Parameter eventLoop: Hosts the task that streams the body, when there is one. See
-    /// ``connect(writer:body:eventLoop:gate:)``.
+    /// ``connect(writer:body:eventLoop:gate:exchange:)``.
     /// - Parameter gate: Pauses the upload between chunks while shut: an
     /// `Internals.TransferControl`'s `gate`. `nil` never pauses.
-    func build(eventLoop: EventLoop, gate: Internals.FlowControlWindow? = nil) -> HTTPClient.Body {
+    /// - Parameter exchange: Ends the task that streams the body once the exchange it streams it
+    /// on is over, whether or not its last write completed. `nil` waits on each write alone.
+    func build(
+        eventLoop: EventLoop,
+        gate: Internals.FlowControlWindow? = nil,
+        exchange: Internals.UploadExchange? = nil
+    ) -> HTTPClient.Body {
         .stream(length: knownWireSize) {
             Self.connect(
                 writer: $0,
                 body: self,
                 eventLoop: eventLoop,
-                gate: gate
+                gate: gate,
+                exchange: exchange
             )
         }
     }
@@ -262,14 +269,26 @@ public struct RequestBody: Sendable {
     ///
     /// Both call sites already hold a group, so the loop is simply handed over.
     ///
+    /// ## Why each write is awaited through `exchange`
+    ///
+    /// The future a write returns is pending while the connection is not writable, and
+    /// AsyncHTTPClient 1.42.5 drops it without completing it when the exchange fails, is
+    /// cancelled or is redirected meanwhile. Awaited alone, it kept this task, and the body it
+    /// holds, alive for the life of the process. `exchange` ends the wait when the hop the body
+    /// started on is over. The hop is read here, when AsyncHTTPClient asks for the body, so a body
+    /// sent again after a `307` or `308` is not stopped by the hop before it.
+    ///
     /// - Note: An empty body produces no iterations, so it needs no special case.
     private static func connect(
         writer: HTTPClient.Body.StreamWriter,
         body: RequestBody,
         eventLoop: EventLoop,
-        gate: Internals.FlowControlWindow?
+        gate: Internals.FlowControlWindow?,
+        exchange: Internals.UploadExchange?
     ) -> EventLoopFuture<Void> {
-        eventLoop.makeFutureWithTask {
+        let hop = exchange?.currentHop()
+
+        return eventLoop.makeFutureWithTask {
             var iterator = Internals.StreamWriterSequence(
                 writer: writer,
                 body: body.bytesSequence,
@@ -277,7 +296,11 @@ public struct RequestBody: Sendable {
             ).makeAsyncIterator()
 
             while let next = try await iterator.next() {
-                try await next.get()
+                if let exchange, let hop {
+                    try await exchange.wait(for: next, hop: hop)
+                } else {
+                    try await next.get()
+                }
             }
         }
     }
@@ -310,8 +333,7 @@ extension RequestBody: AsyncSequence {
         /// - Note: `.noCopy`, not the default `.automatic`: `asData(byteTransferStrategy:)`'s
         /// `.automatic` heuristic (`NIOCore.ByteBuffer.getData`'s own) copies any chunk at or
         /// under 256 KiB, which is every chunk `Internals.BodySequence`/`CompressingByteSequence`
-        /// ever produce in practice (`BodySequence`'s own chunk size tops out at 1 MiB only for
-        /// bodies large enough that `.automatic` would already skip the copy anyway). Each chunk
+        /// ever produce (`BodySequence` caps a chunk at 256 KiB). Each chunk
         /// here is already its own right-sized buffer, not a slice of a larger one `.noCopy`
         /// would keep needlessly resident, so there is no downside to sharing it as is: the
         /// underlying `ByteBuffer`'s own copy-on-write still protects correctness the moment

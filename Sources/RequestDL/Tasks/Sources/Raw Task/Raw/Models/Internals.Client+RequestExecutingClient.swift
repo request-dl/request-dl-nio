@@ -23,12 +23,15 @@ extension Internals.Client: RequestExecutingClient {
         logger: Internals.TaskLogger?,
         transferControl: Internals.TransferControl?
     ) async throws -> SessionTask {
-        try await execute(
+        let uploadExchange = configuration.body == nil ? nil : Internals.UploadExchange()
+
+        return try await execute(
             request: try announcingAcceptEncoding(
                 in: configuration
             ).build(
                 eventLoop: eventLoopGroup.any(),
-                uploadGate: transferControl?.uploadGate
+                uploadGate: transferControl?.uploadGate,
+                uploadExchange: uploadExchange
             ),
             url: configuration.url,
             readingMode: configuration.readingMode,
@@ -37,7 +40,8 @@ extension Internals.Client: RequestExecutingClient {
             cache: cache,
             logger: logger,
             transferControl: transferControl,
-            cookies: configuration.cookies
+            cookies: configuration.cookies,
+            uploadExchange: uploadExchange
         )
     }
 

@@ -62,6 +62,11 @@ import class Foundation.JSONSerialization
 /// the `async-http-client` fork 1.42.5 does, which this package requires. Before it, an answer with
 /// no body left the connection held, and before 1.42.4 so did one with a body.
 ///
+/// A `307` or `308` sends the body again from its start. A ``RequestMonitor`` counts it again from
+/// zero. The ``UploadStep`` values never go back: they report the furthest point any hop reached,
+/// so when the whole body went out before the redirect came, they stay at the total while it is
+/// sent again. To check the last hop under `.nio` and `.nioTransportServices`, use the monitor.
+///
 /// ## Topics
 ///
 /// ### Sending raw bytes

@@ -123,6 +123,7 @@ let package = Package(
                     condition: .when(traits: ["NIOTransport"])
                 ),
                 .product(name: "NIOHTTP1", package: "swift-nio", condition: .when(traits: ["NIOTransport"])),
+                .product(name: "NIOHTTP2", package: "swift-nio-http2", condition: .when(traits: ["NIOTransport"])),
                 .product(name: "NIOPosix", package: "swift-nio", condition: .when(traits: ["NIOTransport"])),
                 .product(name: "NIOEmbedded", package: "swift-nio", condition: .when(traits: ["NIOTransport"])),
                 .product(name: "_NIOFileSystem", package: "swift-nio", condition: .when(traits: ["NIOTransport"])),
