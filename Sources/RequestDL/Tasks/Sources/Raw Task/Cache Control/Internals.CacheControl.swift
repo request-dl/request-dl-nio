@@ -212,9 +212,7 @@ extension Internals {
                 return false
             }
 
-            let responseHeaders = RequestDL.HTTPHeaders(
-                cachedResponse.response.headers.map { ($0.name, $0.value) }
-            )
+            let responseHeaders = cachedResponse.headers
 
             switch varyFields(of: responseHeaders) {
             case .none:
@@ -825,7 +823,7 @@ extension Internals {
                 return nil
             }
 
-            let response = cachedData.response.headers
+            let response = cachedData.cachedResponse.headers
             var headers: [(name: String, value: String)] = []
 
             // A weak entity tag is as good as a strong one for `If-None-Match` (RFC 9110 §13.1.2),
@@ -1033,7 +1031,7 @@ extension Internals {
             // Nothing to confirm it with: the answer to a `HEAD` can only be "a response", and one
             // that has neither validator is never accepted below. The request that follows is the
             // same either way, so this one is not sent.
-            guard hasValidator(cachedData.response.headers) else {
+            guard hasValidator(cachedData.cachedResponse.headers) else {
                 logger?.log(level: .info, "Cache not validated - the entry has no ETag or Last-Modified to send")
                 return nil
             }
@@ -1054,13 +1052,13 @@ extension Internals {
             setConditionalHeader(
                 &requestConfiguration.headers,
                 named: "If-None-Match",
-                from: cachedData.response.headers["ETag"]
+                from: cachedData.cachedResponse.headers["ETag"]
             )
 
             setConditionalHeader(
                 &requestConfiguration.headers,
                 named: "If-Modified-Since",
-                from: cachedData.response.headers["Last-Modified"]
+                from: cachedData.cachedResponse.headers["Last-Modified"]
             )
 
             guard
@@ -1113,7 +1111,7 @@ extension Internals {
 
             for name in ["Last-Modified", "ETag"] {
                 let fresh = head.headerValues(named: name)
-                let cached = cachedData.response.headers[name] ?? []
+                let cached = cachedData.cachedResponse.headers[name] ?? []
 
                 guard fresh == cached else {
                     logger?.log(
@@ -1130,7 +1128,7 @@ extension Internals {
 
             // A `HEAD` that matches the validators and reports another size than the stored one is
             // not the same representation (RFC 9111 §4.3.5): the stored body is not served.
-            let storedLength = cachedData.response.headers["Content-Length"] ?? []
+            let storedLength = cachedData.cachedResponse.headers["Content-Length"] ?? []
             let freshLength = head.headerValues(named: "Content-Length")
 
             if !storedLength.isEmpty, !freshLength.isEmpty, storedLength != freshLength {
@@ -1594,7 +1592,7 @@ extension Internals {
 
         /// Whether the stored body is the one the response says it has.
         private func isBodyConsistent(_ cachedData: CachedData) -> Bool {
-            let headers = cachedData.response.headers
+            let headers = cachedData.cachedResponse.headers
 
             // The cached byte count is only checked against `Content-Length` when that check can
             // mean something. `Content-Length` is absent entirely for chunked transfer and most
@@ -1628,7 +1626,7 @@ extension Internals {
         /// ``isHeuristicallyFresh(_:)``. An entry that carries `no-cache` is never fresh: it is
         /// there for its validators, and can only be used after the origin confirmed it.
         private func isFresh(_ cachedData: CachedData) -> Bool {
-            let headers = cachedData.response.headers
+            let headers = cachedData.cachedResponse.headers
 
             if containsNoCache(headers: headers["Cache-Control"] ?? []) {
                 return false
@@ -1702,11 +1700,11 @@ extension Internals {
         /// for how long, so that a `404` for something not created yet does not outlive its
         /// creation, which nothing in the response would tell the cache about.
         private func isHeuristicallyFresh(_ cachedData: CachedData) -> Bool {
-            guard cachedData.response.status.code < 400 else {
+            guard cachedData.cachedResponse.response.status.code < 400 else {
                 return false
             }
 
-            let headers = cachedData.response.headers
+            let headers = cachedData.cachedResponse.headers
 
             guard
                 let modified = (headers["Last-Modified"] ?? []).first
@@ -1736,7 +1734,7 @@ extension Internals {
         /// Whether a response that is stale may not be used before the origin has confirmed it:
         /// `must-revalidate` (RFC 9111 §5.2.2.2), or `no-cache`, which is that on every use.
         private func requiresValidationWhenStale(_ cachedData: CachedData) -> Bool {
-            directives(cachedData.response.headers["Cache-Control"] ?? []).contains {
+            directives(cachedData.cachedResponse.headers["Cache-Control"] ?? []).contains {
                 let directive = $0.lowercased()
                 return directive == "must-revalidate" || directive == "no-cache" || directive.hasPrefix("no-cache=")
             }

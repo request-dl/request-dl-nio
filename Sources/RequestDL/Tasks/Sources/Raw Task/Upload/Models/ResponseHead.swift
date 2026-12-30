@@ -153,11 +153,16 @@ public struct ResponseHead: Sendable, Hashable {
     }
 
     init(_ head: Internals.ResponseHead) {
+        self.init(head, headers: HTTPHeaders(head.headers.map { ($0.name, $0.value) }))
+    }
+
+    /// `head`, with its headers already parsed: what `HTTPHeaders(head.headers...)` would make.
+    init(_ head: Internals.ResponseHead, headers: HTTPHeaders) {
         self.init(
             url: .init(string: head.url),
             status: .init(head.status),
             version: .init(head.version),
-            headers: HTTPHeaders(head.headers.map { ($0.name, $0.value) }),
+            headers: headers,
             isKeepAlive: head.isKeepAlive
         )
     }
