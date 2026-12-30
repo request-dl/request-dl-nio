@@ -203,6 +203,74 @@ struct InternalsURLSessionClientBackPressureTests {
         }
     }
 
+    // MARK: - How far ahead the connection gets (pinned)
+
+    /// The tight form of `readAheadAllowance`, from what was measured on macOS 27 over loopback: a
+    /// stopped reader left the server 4.5 to 5 MiB past what it took (the window, and CFNetwork's
+    /// read-ahead behind `URLSession.AsyncBytes`, which follows the socket's receive ceiling).
+    /// `readAheadAllowance` allows three times the ceiling and would not notice a change to the
+    /// pump that doubled it; this does.
+    private static let measuredReadAhead = window.high + windowOvershoot + receiveBufferCeiling + 1_048_576
+
+    /// Pins the stall distance for both shapes of reading mode the pump has (a boundary to flush
+    /// on, and none), with the delegate queue free and held up, and again after the reader has
+    /// resumed for a while and stopped a second time.
+    @Test(arguments: [
+        (Internals.DownloadStep.ReadingMode.length(65_536), false),
+        (.length(65_536), true),
+        (.passthrough, false),
+        (.passthrough, true),
+    ])
+    func stoppedReader_stallsTheConnectionWithinTheMeasuredReadAhead(
+        readingMode: Internals.DownloadStep.ReadingMode,
+        holdsDelegateQueue: Bool
+    ) async throws {
+        try await withRawStreamingServer(totalBytes: Self.largeBody) { server in
+            // Given
+            let (task, step) = try await startDownload(server, readingMode: readingMode) { client in
+                if holdsDelegateQueue {
+                    client.delegateQueueForTesting.addOperation {
+                        usleep(200_000)
+                    }
+                }
+            }
+            let window = try #require(step.bytes.flowControlWindowForTesting)
+
+            var iterator = step.bytes.makeAsyncIterator()
+            var verifier = BodyVerifier()
+
+            verifier.consume(try #require(try await iterator.next()))
+
+            // When: the reader stops right away.
+            let firstStall = try await server.settledBytesWritten()
+
+            // Then
+            #expect(firstStall - verifier.position <= Self.measuredReadAhead)
+            #expect(window.waitingCountForTesting == 1)
+
+            // When: it reads another 16 MiB and stops again.
+            while verifier.position < 16 * 1_048_576, let chunk = try await iterator.next() {
+                verifier.consume(chunk)
+            }
+
+            let secondStall = try await server.settledBytesWritten()
+
+            // Then
+            #expect(secondStall - verifier.position <= Self.measuredReadAhead)
+            #expect(secondStall < Self.largeBody)
+            #expect(window.peakBufferedBytesForTesting <= Self.window.high + Self.windowOvershoot)
+
+            while let chunk = try await iterator.next() {
+                verifier.consume(chunk)
+            }
+
+            #expect(verifier.isIntact)
+            #expect(verifier.position == Self.largeBody)
+
+            withExtendedLifetime(task) {}
+        }
+    }
+
     /// A `.length(n)` chunk bigger than the whole window can only complete with more input. The
     /// bytes waiting for it are credited back as they enter `Internals.DownloadBuffer`'s
     /// accumulator; counting them instead would pause the pump with nothing the reader could ever

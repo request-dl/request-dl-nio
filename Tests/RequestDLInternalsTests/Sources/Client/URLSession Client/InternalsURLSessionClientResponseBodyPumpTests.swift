@@ -198,9 +198,117 @@ struct InternalsURLSessionClientResponseBodyPumpTests {
         #expect(received.isIntact)
         #expect(received.count == totalBytes)
     }
+
+    // MARK: - Block edges
+
+    /// The pump gathers bytes in small blocks and cuts at boundaries that fall anywhere in them, so
+    /// a body may end, and a chunk may be due, at every offset of a block and of its buffer.
+    /// Whatever the size, the reader gets the chunks the reading mode asks for and nothing else.
+    @Test(arguments: [
+        Internals.DownloadStep.ReadingMode.length(3),
+        .length(8),
+        .length(100),
+        .length(65_536),
+        .length(100_000),
+        .separator([250]),
+        .separator([249, 250]),
+    ])
+    func everyBodySize_reachesTheReaderCutTheWayTheReadingModeSays(
+        readingMode: Internals.DownloadStep.ReadingMode
+    ) async throws {
+        for totalBytes in [1, 7, 8, 9, 65, 65_535, 65_536, 65_537, 131_075] {
+            try await withPacedServer(totalBytes: totalBytes, initialBytes: totalBytes) { server in
+                // Given
+                let (task, step) = try await startDownload(server, readingMode: readingMode)
+
+                // When
+                let chunks = try await completing(within: 30) {
+                    var chunks: [Data] = []
+
+                    for try await chunk in step.bytes {
+                        chunks.append(chunk)
+                    }
+
+                    return chunks
+                }
+
+                // Then
+                #expect(
+                    chunks == expectedChunks(ofBodyWith: totalBytes, readingMode: readingMode),
+                    "\(totalBytes) bytes"
+                )
+
+                withExtendedLifetime(task) {}
+            }
+        }
+    }
+
+    /// A connection lost with bytes still held back: every one of them was received, so every one
+    /// is handed over and counted before the failure. A continuation of the download asks for what
+    /// comes after that count.
+    @Test(arguments: [1, 7, 8, 9, 100, 65_537])
+    func connectionLostWithBytesHeldBack_countsEveryByteReceived(received: Int) async throws {
+        try await withPacedServer(totalBytes: 1_048_576, initialBytes: received) { server in
+            // Given
+            let session = URLSession(configuration: .ephemeral)
+            defer { session.invalidateAndCancel() }
+
+            let url = try #require(URL(string: "http://127.0.0.1:\(server.port)/"))
+            let (bytes, _) = try await session.bytes(from: url)
+
+            try await eventually { server.bytesWritten == received }
+
+            let downloadBuffer = await Internals.DownloadBuffer(readingMode: .length(1_048_576))
+            var deliveredBytes: Int64 = 1_000
+
+            // When
+            server.stop()
+
+            // Then
+            await #expect(throws: URLError.self) {
+                try await Internals.URLSessionClient.pumpResponseBody(
+                    bytes,
+                    // No boundary before the end of the body: only the failure hands these over.
+                    readingMode: .length(1_048_576),
+                    into: downloadBuffer,
+                    flowControl: Internals.FlowControlWindow(),
+                    deliveredBytes: &deliveredBytes
+                )
+            }
+
+            #expect(deliveredBytes == Int64(1_000 + received))
+        }
+    }
 }
 
 // MARK: - Helpers
+
+/// The body of `totalBytes`, cut one byte at a time.
+private func expectedChunks(
+    ofBodyWith totalBytes: Int,
+    readingMode: Internals.DownloadStep.ReadingMode
+) -> [Data] {
+    var chunks: [Data] = []
+    var pending: [UInt8] = []
+
+    for position in 0..<totalBytes {
+        pending.append(UInt8(truncatingIfNeeded: position % 251))
+
+        let isComplete =
+            switch readingMode {
+            case .length(let length): pending.count == length
+            case .separator(let separator, _): pending.suffix(separator.count).elementsEqual(separator)
+            case .passthrough: false
+            }
+
+        if isComplete {
+            chunks.append(Data(pending))
+            pending.removeAll()
+        }
+    }
+
+    return pending.isEmpty ? chunks : chunks + [Data(pending)]
+}
 
 private func startDownload(
     _ server: PacedServer,

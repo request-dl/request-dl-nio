@@ -50,10 +50,11 @@ extension Internals.URLSessionClient {
     ///
     /// ## Cost
     ///
-    /// Every byte is an `async` call, hence one tight loop per reading mode below, writing into
-    /// raw storage, rather than a general-purpose accumulator. Over loopback a bare
-    /// `for try await _ in bytes` tops out around 1.5-3 GB/s optimized but only ~22 MiB/s in a
-    /// Debug build; this loop alone manages ~400 MiB/s and ~35 MiB/s respectively.
+    /// Every byte is an `await`, but not a call: `AsyncBytes.Iterator.next()` is inlined, and is a
+    /// load and a pointer increment until the buffer behind it runs out. What costs is what this
+    /// function does with the byte, which is why it goes through `pull(from:into:count:upTo:)` and
+    /// one loop per reading mode, rather than a general-purpose accumulator. Over loopback that
+    /// moves about 1,100 MiB/s in a Release build, against 440 MiB/s with a write per byte.
     ///
     /// ## Liveness
     ///
@@ -78,7 +79,10 @@ extension Internals.URLSessionClient {
         flowControl: Internals.FlowControlWindow,
         deliveredBytes: inout Int64
     ) async throws {
-        let storage = UnsafeMutablePointer<UInt8>.allocate(capacity: Self.maximumPendingBytes)
+        let storage = UnsafeMutableRawPointer.allocate(
+            byteCount: Self.maximumPendingBytes,
+            alignment: MemoryLayout<UInt64>.alignment
+        )
         defer { storage.deallocate() }
 
         var iterator = bytes.makeAsyncIterator()
@@ -108,17 +112,15 @@ extension Internals.URLSessionClient {
                 // Counted across flushes: a boundary can fall anywhere relative to `capacity`.
                 var untilBoundary = length
 
-                while let byte = try await iterator.next() {
-                    storage[count] = byte
-                    count &+= 1
-                    untilBoundary &-= 1
+                while true {
+                    let run = min(untilBoundary, capacity)
 
-                    if untilBoundary == .zero {
-                        untilBoundary = length
-                        await flush()
-                    } else if count == capacity {
-                        await flush()
+                    guard try await pull(from: &iterator, into: storage, count: &count, upTo: run) else {
+                        break
                     }
+
+                    untilBoundary = untilBoundary == run ? length : untilBoundary - run
+                    await flush()
                 }
 
             case .separator(let separator, _) where !separator.isEmpty:
@@ -126,13 +128,14 @@ extension Internals.URLSessionClient {
                 // worth flushing on; `Internals.DownloadBuffer` decides whether it actually did.
                 let terminator = separator[separator.count - 1]
 
-                while let byte = try await iterator.next() {
-                    storage[count] = byte
-                    count &+= 1
-
-                    if byte == terminator || count == capacity {
-                        await flush()
-                    }
+                while try await pull(
+                    from: &iterator,
+                    into: storage,
+                    count: &count,
+                    upTo: capacity,
+                    orThrough: terminator
+                ) {
+                    await flush()
                 }
 
             case .passthrough:
@@ -180,15 +183,8 @@ extension Internals.URLSessionClient {
                         }
                     }
 
-                    let limit = count &+ run
-
-                    while count < limit {
-                        guard let byte = try await iterator.next() else {
-                            break streaming
-                        }
-
-                        storage[count] = byte
-                        count &+= 1
+                    guard try await pull(from: &iterator, into: storage, count: &count, upTo: count + run) else {
+                        break streaming
                     }
 
                     pulled &+= Int64(run)
@@ -201,13 +197,8 @@ extension Internals.URLSessionClient {
             default:
                 // A degenerate reading mode (`.length` <= 0, empty `.separator`): no boundary to
                 // flush on, only the capacity.
-                while let byte = try await iterator.next() {
-                    storage[count] = byte
-                    count &+= 1
-
-                    if count == capacity {
-                        await flush()
-                    }
+                while try await pull(from: &iterator, into: storage, count: &count, upTo: capacity) {
+                    await flush()
                 }
             }
         } catch {
@@ -223,6 +214,61 @@ extension Internals.URLSessionClient {
         if count > .zero {
             await flush()
         }
+    }
+
+    /// Pulls bytes from `iterator` into `storage`, after the `count` it already holds, until it
+    /// holds `limit` of them or has just stored `terminator`.
+    ///
+    /// Eight bytes are gathered in a register for every write to `storage`. With a write per byte
+    /// the compiler reads the iterator's position back from memory after each one, right after
+    /// having stored it there, and the loop runs at 440 MiB/s instead of 1,100. The shape was chosen
+    /// by measuring: the same eight bytes gathered in the caller's own loop gain nothing, so
+    /// measure again (Release, a large body) after changing this.
+    ///
+    /// `count` is right however this ends, including by throwing: it covers every byte pulled.
+    ///
+    /// - Returns: `false` if the body ended first.
+    @inline(__always)
+    private static func pull(
+        from iterator: inout URLSession.AsyncBytes.Iterator,
+        into storage: UnsafeMutableRawPointer,
+        count: inout Int,
+        upTo limit: Int,
+        orThrough terminator: UInt8? = nil
+    ) async throws -> Bool {
+        while count < limit {
+            var word: UInt64 = .zero
+            var gathered = 0
+            let wanted = min(limit &- count, MemoryLayout<UInt64>.size)
+
+            // Whatever was gathered is stored on every way out of this pass.
+            defer {
+                if gathered == MemoryLayout<UInt64>.size {
+                    storage.storeBytes(of: word.littleEndian, toByteOffset: count, as: UInt64.self)
+                } else {
+                    withUnsafeBytes(of: word.littleEndian) {
+                        (storage + count).copyMemory(from: $0.baseAddress!, byteCount: gathered)
+                    }
+                }
+
+                count &+= gathered
+            }
+
+            while gathered < wanted {
+                guard let byte = try await iterator.next() else {
+                    return false
+                }
+
+                word |= UInt64(byte) &<< UInt64(truncatingIfNeeded: gathered &* 8)
+                gathered &+= 1
+
+                if let terminator, byte == terminator {
+                    return true
+                }
+            }
+        }
+
+        return true
     }
 
     /// The most bytes `pumpResponseBody` holds back before a flush regardless of `readingMode`.
