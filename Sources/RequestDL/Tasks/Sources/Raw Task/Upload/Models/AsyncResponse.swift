@@ -101,6 +101,10 @@ public struct AsyncResponse: Sendable, AsyncSequence {
                 let error = UnsupportedContentEncodingError(value: error.value)
                 onResponseHead?(.failure(error))
                 throw error
+            } catch let error as Internals.DecompressionError {
+                let error = DecompressionError(error)
+                onResponseHead?(.failure(error))
+                throw error
             } catch let error as Internals.DownloadResumptionMismatchError {
                 let error = DownloadResumptionError(error)
                 onResponseHead?(.failure(error))

@@ -179,7 +179,7 @@ extension Internals {
 
             // See `Internals.ClientResponseReceiver.didReceiveError(task:_:)`.
             let error = Internals.SOCKSAuthenticationRejectedError.translating(
-                Internals.RedirectError.translating(error)
+                Internals.RedirectError.translating(Internals.DecompressionError.translating(error))
             )
 
             reconnection.observer?.didChange(.failed(error))

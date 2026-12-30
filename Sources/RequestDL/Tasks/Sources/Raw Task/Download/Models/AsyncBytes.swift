@@ -45,6 +45,8 @@ public struct AsyncBytes: Sendable, AsyncSequence, Hashable {
                 throw ReadTimeoutError()
             } catch is AsyncBytesReadError {
                 throw ResponseBodyUnreadableError()
+            } catch let error as Internals.DecompressionError {
+                throw DecompressionError(error)
             } catch let error as Internals.DownloadResumptionMismatchError {
                 throw DownloadResumptionError(error)
             } catch let error as Internals.ReadingModeItemTooLargeError {

@@ -71,12 +71,16 @@ extension Internals.URLSessionClient {
     /// starts from the count in `deliveredBytes`, which has to match what the reader got.
     ///
     /// - Parameter deliveredBytes: Incremented by every byte handed to `downloadBuffer`.
+    /// - Parameter decodedSizeLimit: The most bytes of this body to hand over, for a body the system
+    ///   decoded: past it the task is cancelled and this fails with
+    ///   `Internals.DecompressionError(.limit)`. See `DecodedSizeBound`.
     static func pumpResponseBody(
         _ bytes: URLSession.AsyncBytes,
         readingMode: Internals.DownloadStep.ReadingMode,
         into downloadBuffer: Internals.DownloadBuffer,
         flowControl: Internals.FlowControlWindow,
-        deliveredBytes: inout Int64
+        deliveredBytes: inout Int64,
+        decodedSizeLimit: Int64? = nil
     ) async throws {
         let storage = UnsafeMutablePointer<UInt8>.allocate(capacity: Self.maximumPendingBytes)
         defer { storage.deallocate() }
@@ -84,7 +88,26 @@ extension Internals.URLSessionClient {
         var iterator = bytes.makeAsyncIterator()
         var count = 0
 
+        // `decodedSizeLimit`: the bytes still allowed, and whether the body went past it. Counted
+        // here, where bytes leave, so that the loops below stay as they are: past the limit the
+        // task is cancelled, the next pull fails, and the check after the `do` turns that into the
+        // limit error. See `DecodedSizeBound`.
+        var allowance = max(decodedSizeLimit ?? .max, .zero)
+        var isOverLimit = false
+
         func handOver() {
+            if Int64(count) > allowance {
+                count = Int(allowance)
+                isOverLimit = true
+                bytes.task.cancel()
+            }
+
+            allowance &-= Int64(count)
+
+            guard count > .zero else {
+                return
+            }
+
             downloadBuffer.append(Internals.Chunk(Data(bytes: storage, count: count)))
             deliveredBytes += Int64(count)
             count = .zero
@@ -217,11 +240,15 @@ extension Internals.URLSessionClient {
                 handOver()
             }
 
-            throw error
+            throw isOverLimit ? Internals.DecompressionError(.limit) : error
         }
 
         if count > .zero {
             await flush()
+        }
+
+        if isOverLimit {
+            throw Internals.DecompressionError(.limit)
         }
     }
 
