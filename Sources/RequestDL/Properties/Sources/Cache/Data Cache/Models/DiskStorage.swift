@@ -194,7 +194,20 @@ struct DiskStorage: Sendable {
         }
 
         static func getKeyAndDate(_ url: URL) -> (String, Date)? {
-            var components = url.deletingPathExtension().lastPathComponent.split(separator: ".")
+            getKeyAndDate(named: url.lastPathComponent)
+        }
+
+        /// The key and the date a record directory's `name` encodes, or `nil` if it is not the name
+        /// of one.
+        ///
+        /// A string parse: no `URL` is built, so a listing of the whole directory can be read
+        /// without paying for one per entry, and nothing is asked of the file system.
+        static func getKeyAndDate(named name: String) -> (String, Date)? {
+            let suffix = ".\(pathExtension)"
+
+            guard name.hasSuffix(suffix) else { return nil }
+
+            var components = name.dropLast(suffix.count).split(separator: ".")
             guard let bitPattern = components.first.flatMap({ UInt64($0, radix: 36) }) else { return nil }
             components.removeFirst()
             return (
@@ -460,7 +473,113 @@ struct DiskStorage: Sendable {
                 locationsByKey = [:]
                 lastUsedByKey = [:]
                 unverifiedKeys = []
+
+                // What is left on disk is not known any more: a write that is going on keeps its
+                // directory, and the next listing finds it.
+                directoriesByKey = [:]
+                lastListingStart = nil
             }
+        }
+
+        // MARK: - Record directories
+
+        /// A record directory that is on disk, by name.
+        struct KnownDirectory: Sendable {
+            let name: String
+            let date: Date
+        }
+
+        /// Every record directory of this cache directory that is known to exist, by key, the one
+        /// `locationsByKey` points at included.
+        ///
+        /// It is what finishing a write reads to find the directories the write replaces, so that
+        /// the cache directory is not listed for it. It is filled by the directories this value
+        /// creates, at the moment it creates them, and by a listing of the directory (see
+        /// ``listingIsDue()``) for the ones that were already there or that another process wrote.
+        /// A directory that is removed is dropped from it by whoever removed it.
+        ///
+        /// An entry that is not on disk any more (something else removed it) costs a removal that
+        /// finds nothing, once, and is dropped then.
+        private var directoriesByKey: [String: [KnownDirectory]] = [:]
+
+        /// When the last listing of the directory started.
+        private var lastListingStart: UInt64?
+        private var lastListingDuration: UInt64 = 0
+
+        /// Records that the directory called `name` exists for `key`.
+        func noteDirectory(_ key: String, named name: String, date: Date) {
+            lock.withLock {
+                insert(KnownDirectory(name: name, date: date), for: key)
+            }
+        }
+
+        /// Records that the directory called `name` is gone.
+        func forgetDirectory(_ key: String, named name: String) {
+            lock.withLock {
+                guard var known = directoriesByKey[key] else {
+                    return
+                }
+
+                known.removeAll { $0.name == name }
+                directoriesByKey[key] = known.isEmpty ? nil : known
+            }
+        }
+
+        /// Records that the directory at `url` is gone.
+        func forgetDirectory(_ key: String, _ url: URL) {
+            forgetDirectory(key, named: url.lastPathComponent)
+        }
+
+        /// The directories known for `key` that are dated before `date`.
+        func directories(of key: String, olderThan date: Date) -> [KnownDirectory] {
+            lock.withLock {
+                (directoriesByKey[key] ?? []).filter { $0.date < date }
+            }
+        }
+
+        /// Whether the directory has to be listed to see what is in it.
+        ///
+        /// It does when it never was, and again when the last listing is older than the interval a
+        /// miss waits for a rescan (see `init(minimumRescanInterval:now:)`), so that a directory
+        /// another process wrote into is looked at again. That interval is stretched to ten times
+        /// what the last listing took, so that a cache with very many entries, which takes long to
+        /// list, spends a tenth of the time at most on it.
+        func listingIsDue() -> Bool {
+            lock.withLock {
+                guard let lastListingStart else {
+                    return true
+                }
+
+                let wait = max(minimumRescanInterval, lastListingDuration &* 10)
+                return now() &- lastListingStart >= wait
+            }
+        }
+
+        /// The moment to give ``merge(_:startedAt:)`` for a listing that starts now.
+        func beginListing() -> UInt64 {
+            now()
+        }
+
+        /// Adds what a listing that started at `start` found. Nothing is dropped from what is
+        /// known: a directory this value created after the listing started is not in it, and one
+        /// it removed after may still be.
+        func merge(_ listed: [(key: String, directory: KnownDirectory)], startedAt start: UInt64) {
+            lock.withLock {
+                for (key, directory) in listed {
+                    insert(directory, for: key)
+                }
+
+                lastListingStart = start
+                lastListingDuration = now() &- start
+            }
+        }
+
+        private func insert(_ directory: KnownDirectory, for key: String) {
+            if directoriesByKey[key]?.contains(where: { $0.name == directory.name }) == true {
+                return
+            }
+
+            directoriesByKey[key, default: []].append(directory)
         }
     }
 
@@ -469,6 +588,7 @@ struct DiskStorage: Sendable {
     private let index: Index
     private let orphanAge: Double
     private let measuring = SingleFlight<Measurement>()
+    private let listing = SingleFlight<Void>()
 
     /// Reads of an encrypted body that came out empty after waiting for content that might have
     /// been a stat that missed, exposed for tests. An entry known to be empty is not waited on.
@@ -525,6 +645,20 @@ struct DiskStorage: Sendable {
     /// Directory scans the lookup index has started, exposed for tests.
     var scanCount: Int {
         index.scanCount
+    }
+
+    /// Times the names of the cache directory were read, for any purpose, exposed for tests. A read
+    /// is as long as the cache is big, which is why a write must not make one of its own.
+    var directoryReadCount: Int {
+        directoryReads.value
+    }
+
+    private let directoryReads = RetryCounter()
+
+    /// The names in the cache directory.
+    private func directoryEntryNames() async throws -> [String] {
+        directoryReads.increment()
+        return try await Internals.directoryEntryNames(atPath: directory.filePath.string)
     }
 
     // MARK: - Internal methods
@@ -846,7 +980,7 @@ struct DiskStorage: Sendable {
         let name = entryName(for: key)
 
         for directory in await directories(forKey: name) {
-            await Self.removeItem(at: directory.url.filePath)
+            await removeDirectory(at: directory.url, key: name)
             index.remove(name, ifLocation: directory.url)
         }
     }
@@ -873,7 +1007,7 @@ struct DiskStorage: Sendable {
                 continue
             }
 
-            await Self.removeItem(at: directory.url.filePath)
+            await removeDirectory(at: directory.url, key: name)
             index.remove(name, ifLocation: directory.url)
         }
     }
@@ -885,6 +1019,12 @@ struct DiskStorage: Sendable {
     /// untouched. The directories of the same key that are older than this one are removed here
     /// and not when the write starts, so a write that fails leaves the entry it was going to
     /// replace in place.
+    ///
+    /// Which directories those are comes from what `index` knows of the key, not from a listing
+    /// of the cache directory: a listing is the size of the cache, and it was made for every write.
+    /// The directory is listed when it never was, and again once the rescan interval has passed
+    /// (see ``refreshDirectoryListing()``), which is how a directory that was there before this
+    /// value, or that another process wrote, is found.
     func finishRecord(at url: URL) async {
         guard let (key, date) = Record.getKeyAndDate(url) else {
             return
@@ -892,9 +1032,49 @@ struct DiskStorage: Sendable {
 
         await Self.removeItem(at: url.appendingPathComponent(Record.unfinishedPath).filePath)
 
-        for directory in await directories(forKey: key) where directory.date < date {
-            await Self.removeItem(at: directory.url.filePath)
-            index.remove(key, ifLocation: directory.url)
+        await refreshDirectoryListing()
+
+        for directory in index.directories(of: key, olderThan: date) {
+            let older = recordURL(named: directory.name)
+            await removeDirectory(at: older, key: key)
+            index.remove(key, ifLocation: older)
+        }
+    }
+
+    /// Reads the names of the cache directory into what `index` knows of the record directories,
+    /// when it has not done so, or not within the rescan interval.
+    ///
+    /// Only the names are read, and parsed as strings, so what this costs is the size of the
+    /// directory and nothing is asked of the file system for any of its entries. Callers that
+    /// arrive while a listing is running share it.
+    private func refreshDirectoryListing() async {
+        guard index.listingIsDue() else {
+            return
+        }
+
+        await listing.run { [self] in
+            // Another caller may have listed while this one was waiting for its turn.
+            guard index.listingIsDue() else {
+                return
+            }
+
+            let start = index.beginListing()
+
+            guard let names = try? await directoryEntryNames() else {
+                return
+            }
+
+            var found: [(key: String, directory: Index.KnownDirectory)] = []
+
+            for name in names {
+                guard let (key, date) = Record.getKeyAndDate(named: name) else {
+                    continue
+                }
+
+                found.append((key, .init(name: name, date: date)))
+            }
+
+            index.merge(found, startedAt: start)
         }
     }
 
@@ -905,7 +1085,7 @@ struct DiskStorage: Sendable {
     func removeAll(since date: Date) async {
         let recordsToCheck = await records()
         for record in recordsToCheck where record.date <= date {
-            await Self.removeItem(at: record.url.filePath)
+            await removeDirectory(at: record.url, key: record.key)
             index.remove(record.key, ifLocation: record.url)
         }
     }
@@ -986,12 +1166,12 @@ struct DiskStorage: Sendable {
             // landed during the awaits above owns the key now, and what was moved here is the
             // body of a record it replaced.
             if index.replace(name, ifLocation: record.url, with: newRecord.url) {
-                await Self.removeItem(at: record.url.filePath)
+                await removeDirectory(at: record.url, key: name)
                 return spaceChange
             }
         } catch {}
 
-        await Self.removeItem(at: newRecord.url.filePath)
+        await removeDirectory(at: newRecord.url, key: name)
         index.remove(name, ifLocation: newRecord.url)
 
         // The body never left `record`, or something else took it: either way there is nothing of
@@ -1005,7 +1185,7 @@ struct DiskStorage: Sendable {
         // The body was moved and the entry could not be completed, so there is nothing left on
         // disk for this key. See the comment on `Record.init(directory:key:at:)` for why a failed
         // revalidation loses the entry outright rather than leaving `record`'s directory in place.
-        await Self.removeItem(at: record.url.filePath)
+        await removeDirectory(at: record.url, key: name)
         index.remove(name, ifLocation: record.url)
 
         return .zero
@@ -1108,6 +1288,7 @@ struct DiskStorage: Sendable {
         // key would go to a directory that is gone and spend its whole retry budget (up to 15s)
         // on an answer that is simply "no entry".
         if let (key, _) = Record.getKeyAndDate(url) {
+            index.forgetDirectory(key, url)
             index.remove(key, ifLocation: url)
         }
     }
@@ -1151,6 +1332,8 @@ struct DiskStorage: Sendable {
                 await Self.removeItem(at: entry.url.filePath)
             }
 
+            // Forgets the record directories along with the locations, and has the next write
+            // finished list what is left.
             index.removeAll()
             return .zero
         }
@@ -1176,7 +1359,7 @@ struct DiskStorage: Sendable {
         // are evicted with the rest. With no key nothing is swept, whatever the names.
         if encryptionKey != nil {
             for entry in entries where !entry.record.key.hasPrefix(Self.hiddenNamePrefix) {
-                await Self.removeItem(at: entry.record.url.filePath)
+                await removeDirectory(at: entry.record.url, key: entry.record.key)
                 index.remove(entry.record.key, ifLocation: entry.record.url)
             }
 
@@ -1193,7 +1376,7 @@ struct DiskStorage: Sendable {
             if totalSize <= maximumCapacity {
                 break
             }
-            await Self.removeItem(at: entry.url.filePath)
+            await removeDirectory(at: entry.url, key: entry.key)
             index.remove(entry.key, ifLocation: entry.url)
             totalSize -= size
         }
@@ -1208,6 +1391,22 @@ struct DiskStorage: Sendable {
     /// while the index and the size already counted it as gone.
     private static func removeItem(at path: FilePath) async {
         _ = try? await Internals.uncancellable { try await Internals.fileSystem.removeItem(at: path) }
+    }
+
+    /// Removes the record directory at `url` of `key`, and drops it from what `index` knows of the
+    /// directories on disk.
+    private func removeDirectory(at url: URL, key: String) async {
+        await Self.removeItem(at: url.filePath)
+        index.forgetDirectory(key, url)
+    }
+
+    /// The URL of the record directory called `name` in the cache directory.
+    ///
+    /// Said to be a directory, which is what `appendingPathComponent(_:)` otherwise finds out by
+    /// asking the file system, once for every name it is given. A listing of the cache directory
+    /// made one such call per entry.
+    func recordURL(named name: String) -> URL {
+        directory.appendingPathComponent(name, isDirectory: true)
     }
 
     private func lastUsed(of record: Record) -> Date {
@@ -1378,7 +1577,12 @@ struct DiskStorage: Sendable {
         case .none:
             return await record(forKey: key)
         case .some(let date):
-            return await Record(directory: directory, key: key, at: date)
+            let record = await Record(directory: directory, key: key, at: date)
+
+            // From the moment it exists, so that a write of the same key that finishes before
+            // this one is found does not leave it behind.
+            index.noteDirectory(key, named: record.url.lastPathComponent, date: date)
+            return record
         }
     }
 
@@ -1452,19 +1656,19 @@ struct DiskStorage: Sendable {
     /// Several directories for one key (a write that lost a race, a revalidation) are not
     /// ambiguous: the newest wins.
     private func scannedLocations(for targetKey: String) async -> [(key: String, url: URL, isVerified: Bool)] {
-        guard let names = try? await Internals.directoryEntryNames(atPath: directory.filePath.string) else {
+        guard let names = try? await directoryEntryNames() else {
             return []
         }
 
         var newest: [String: (url: URL, date: Date)] = [:]
         var candidates: [(url: URL, date: Date)] = []
 
-        for name in names where name.hasSuffix(".\(Record.pathExtension)") {
-            let url = directory.appendingPathComponent(name)
-
-            guard let (key, date) = Record.getKeyAndDate(url) else {
+        for name in names {
+            guard let (key, date) = Record.getKeyAndDate(named: name) else {
                 continue
             }
+
+            let url = recordURL(named: name)
 
             if key == targetKey {
                 candidates.append((url, date))
@@ -1516,22 +1720,16 @@ struct DiskStorage: Sendable {
 
     /// Every directory of `key`, by name alone, whatever its state.
     func directories(forKey key: String) async -> [(url: URL, date: Date)] {
-        guard let names = try? await Internals.directoryEntryNames(atPath: directory.filePath.string) else {
+        guard let names = try? await directoryEntryNames() else {
             return []
         }
 
         return names.compactMap { name -> (url: URL, date: Date)? in
-            guard name.hasSuffix(".\(Record.pathExtension)") else {
+            guard let (found, date) = Record.getKeyAndDate(named: name), found == key else {
                 return nil
             }
 
-            let url = directory.appendingPathComponent(name)
-
-            guard let (found, date) = Record.getKeyAndDate(url), found == key else {
-                return nil
-            }
-
-            return (url, date)
+            return (recordURL(named: name), date)
         }
     }
 
@@ -1568,14 +1766,14 @@ struct DiskStorage: Sendable {
     /// The entries of the directory, whole ones as records and the others, the incomplete ones,
     /// as their URLs. Names that are not a record directory's are left out of both.
     private func scan() async -> (whole: [Record], incomplete: [URL]) {
-        guard let names = try? await Internals.directoryEntryNames(atPath: directory.filePath.string) else {
+        guard let names = try? await directoryEntryNames() else {
             return ([], [])
         }
 
         let urls =
             names
             .filter { $0.hasSuffix(".\(Record.pathExtension)") }
-            .map { directory.appendingPathComponent($0) }
+            .map { recordURL(named: $0) }
 
         let checked = await Self.mapConcurrently(urls) { (url: $0, record: await Record($0, retryOnMiss: false)) }
 
