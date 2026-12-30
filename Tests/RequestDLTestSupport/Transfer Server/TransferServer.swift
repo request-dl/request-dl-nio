@@ -162,6 +162,14 @@ package final class TransferServer: @unchecked Sendable {
         set { lock.withLock { _holdsDownloadAt = newValue } }
     }
 
+    /// How many bytes of the resource the server writes at a time, 16 KiB unless set. A hold
+    /// (``holdsDownloadAt``) is checked between writes, so a smaller piece lets a test stop the
+    /// body in the middle of what a reader would call a kilobyte.
+    package var downloadPieceSize: Int {
+        get { lock.withLock { _downloadPieceSize } }
+        set { lock.withLock { _downloadPieceSize = max(1, newValue) } }
+    }
+
     /// Microseconds to wait after every read of an upload body: a server slower than loopback,
     /// so an upload is still mostly unsent (rather than sitting whole in socket buffers) when a
     /// test suspends it.
@@ -371,6 +379,7 @@ package final class TransferServer: @unchecked Sendable {
     private var _uploadDropPlan: [Int?] = []
     private var _stallTimeout: Double?
     private var _holdsDownloadAt: Int?
+    private var _downloadPieceSize = 16_384
     private var _uploadReadDelay: UInt32 = .zero
     private var _onUploadProgress: (@Sendable (Int) -> Void)?
     private var _redirectsFirstUpload = false
@@ -752,7 +761,7 @@ package final class TransferServer: @unchecked Sendable {
             // A chunk is framed for its full size even when a scripted drop cuts it short, so a
             // drop lands mid-chunk (where a client can tell the body is truncated) unless it falls
             // exactly on a chunk boundary.
-            let piece = min(16_384, count - sent)
+            let piece = min(lock.withLock { _downloadPieceSize }, count - sent)
             let taken = min(piece, limit - sent)
             let bytes = Array(Self.body(from: start + sent, count: taken, seed: resource.seed))
 

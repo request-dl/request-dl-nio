@@ -11,6 +11,10 @@ import struct Foundation.Data
 #endif
 
 /// A struct representing the reading mode used for reading data.
+///
+/// Without one, a ``DownloadTask`` yields the body in the pieces the client received, as they
+/// arrive. Set `ReadingMode(length:)` when you need pieces of an exact size; it is also what
+/// kept pieces of 1 KiB, the default up to 4.6.
 public struct ReadingMode: Property {
 
     private struct Node: PropertyNode {
