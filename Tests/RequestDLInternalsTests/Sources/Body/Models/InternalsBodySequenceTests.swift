@@ -448,6 +448,54 @@ extension InternalsBodySequenceTests {
         #expect(chunks.reduce(Data(), +) == data)
     }
 
+    private static let kibibyte = 1_024
+    private static let mebibyte = 1_048_576
+
+    /// Body size, then the chunk size it gets.
+    private static let defaultChunkSizes: [(Int, Int)] = [
+        (1, 1),
+        (10, 10),
+        (16 * kibibyte, 16 * kibibyte),
+        (mebibyte, 16 * kibibyte),
+        (2 * mebibyte, 32 * kibibyte),
+        (4 * mebibyte, 64 * kibibyte),
+        (16 * mebibyte, 256 * kibibyte),
+        (64 * mebibyte, 256 * kibibyte),
+        (256 * mebibyte, 256 * kibibyte),
+        (Int.max, 256 * kibibyte),
+    ]
+
+    /// Without `payloadChunkSize(_:)`, a body is aimed at 64 chunks between 16 KiB and 256 KiB.
+    ///
+    /// Aimed at 10,000 chunks before 4.7.0: every body under 160 MB went out in chunks of 16 KiB
+    /// (4 MiB, 16 MiB and 64 MiB alike) and 256 MiB in chunks of 26,843 bytes. Each chunk is one
+    /// write, and on the `.nio` executors a write has a fixed cost, so those bodies moved at a
+    /// fraction of the speed of the link.
+    @Test(arguments: defaultChunkSizes)
+    func defaultChunkSize_isTheBodyOverSixtyFourBetweenTheBounds(_ totalSize: Int, _ expected: Int) {
+        #expect(Internals.BodySequence.defaultChunkSize(totalSize: totalSize) == expected)
+    }
+
+    /// The count a 16 MiB upload pays for: 64 writes, where it made 1,024 before 4.7.0.
+    @Test
+    func bodySequence_whenSixteenMebibytesWithNilSize_isSixtyFourChunksOfTheCeiling() async throws {
+        // Given
+        let ceiling = Internals.BodySequence.maximumChunkSize
+        let data = Data(repeating: 0x2A, count: 16 * 1_048_576)
+        let bodySequence = await makeBodySequence([Internals.DataBuffer(data)])
+
+        // When
+        var sizes: [Int] = []
+        for try await chunk in bodySequence {
+            sizes.append(chunk.readableBytes)
+        }
+
+        // Then
+        #expect(bodySequence.chunkSize == ceiling)
+        #expect(sizes.count == 64)
+        #expect(sizes.allSatisfy { $0 == ceiling })
+    }
+
     func makeBodySequence(
         chunkSize: Int? = nil,
         _ buffers: [Internals.AnyBuffer]
