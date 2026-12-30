@@ -25,8 +25,12 @@ import NIOHTTP1
 ///   `/reset-mid-body`.
 /// - `/redirect-after-body/sink`: the same, to `/sink`.
 /// - `/reset-mid-body`: closes the connection once it has read a MiB.
-/// - `/early-head`: answers `200` and its headers at once, reads the body 16 KiB every 10 ms,
-///   and sends its own two byte body once it has the whole request.
+/// - `/early-head`: answers `200` and its headers at once, reads the body 16 KiB every 5 ms for
+///   4.5 seconds (3.3 MB/s), then reads the rest as fast as it comes, and sends its own two byte
+///   body once it has the whole request. The pace is set by time and not by the size of the body,
+///   so what the client's send buffer holds does not change how long the slow part lasts: the
+///   client is still writing at its end as long as the body is bigger than what the buffers hold
+///   and the server read in the slow part together.
 package final class UploadScenarioServer: Sendable {
 
     // MARK: - Package properties
@@ -47,6 +51,11 @@ package final class UploadScenarioServer: Sendable {
     package var earlyHeadBytes: Int {
         counters.withLockedValue { $0.earlyHeadBytes }
     }
+
+    // MARK: - Package constants
+
+    /// How long `/early-head` reads at a slow pace, in milliseconds.
+    package static let earlyHeadSlowReadMilliseconds = 4_500
 
     // MARK: - Private types
 
@@ -164,12 +173,25 @@ package final class UploadScenarioServer: Sendable {
                 context.writeAndFlush(wrapOutboundOut(.head(head)), promise: nil)
                 context.channel.setOption(.autoRead, value: false).whenFailure { _ in }
 
-                let loopBound = NIOLoopBound(context, eventLoop: context.eventLoop)
+                let loopBound = NIOLoopBound((context, self), eventLoop: context.eventLoop)
+                let slowFor = TimeAmount.milliseconds(Int64(UploadScenarioServer.earlyHeadSlowReadMilliseconds))
+                let slowUntil = NIODeadline.now() + slowFor
+
                 pacing = context.eventLoop.scheduleRepeatedTask(
-                    initialDelay: .milliseconds(10),
-                    delay: .milliseconds(10)
-                ) { _ in
-                    loopBound.value.read()
+                    initialDelay: .milliseconds(5),
+                    delay: .milliseconds(5)
+                ) { task in
+                    let (context, handler) = loopBound.value
+
+                    guard NIODeadline.now() < slowUntil else {
+                        task.cancel()
+                        handler.pacing = nil
+                        context.channel.setOption(.autoRead, value: true).whenFailure { _ in }
+                        context.read()
+                        return
+                    }
+
+                    context.read()
                 }
 
             default:

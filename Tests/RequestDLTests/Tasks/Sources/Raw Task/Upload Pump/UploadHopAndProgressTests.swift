@@ -4,6 +4,7 @@
 
 #if canImport(NIOCore)
 
+import Dispatch
 import Testing
 
 @testable import RequestDL
@@ -22,9 +23,12 @@ struct UploadHopAndProgressTests {
 
     private static let bodySize = 4 * 1_024 * 1_024
 
-    /// Read at 1.6 MB/s by the server, so the upload outlasts the read timeout of two seconds
-    /// more than twice.
-    private static let slowBodySize = 8 * 1_024 * 1_024
+    /// The server reads this at 3.3 MB/s for 4.5 seconds, which is more than twice the read
+    /// timeout of two seconds, and the rest at once. What the kernel buffers of the two sockets
+    /// hold (up to about 4 MiB on the sending side on Linux) is sent without the server reading
+    /// it, so the body is much bigger than the 15 MB the server reads slowly: the client is still
+    /// writing when the slow part ends, on any buffer size up to about 17 MB.
+    private static let slowBodySize = 32 * 1_024 * 1_024
 
     static let executors = TransferTestExecutor.allCases.filter(\.isNIO)
 
@@ -52,9 +56,9 @@ struct UploadHopAndProgressTests {
 
     // MARK: - An answer that comes before the body is all sent
 
-    /// The server answers `200` and its headers at once and reads the body slowly, a write every
-    /// 10 ms. What goes out after the head is activity: the read timeout must not end an upload
-    /// that is moving.
+    /// The server answers `200` and its headers at once and reads the body slowly, 16 KiB every
+    /// 5 ms, for longer than twice the read timeout. What goes out after the head is activity:
+    /// the read timeout must not end an upload that is moving.
     @Test(.timeLimit(.minutes(1)), arguments: executors)
     func whenTheHeadComesFirstAndTheBodyIsReadSlowly_theUploadIsNotTimedOut(
         executor: TransferTestExecutor
@@ -62,6 +66,7 @@ struct UploadHopAndProgressTests {
         try await withServer { server in
             // Given
             let monitor = RecordingMonitor()
+            let start = DispatchTime.now().uptimeNanoseconds
 
             // When
             let result = try await UploadTask {
@@ -76,10 +81,13 @@ struct UploadHopAndProgressTests {
             .collectData()
             .result()
 
+            let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000_000
+
             try await eventually(timeout: 10) { monitor.hasEnded }
 
             // Then
             #expect(result.head.status.code == 200)
+            #expect(elapsed >= 4, "the slow read ended after \(elapsed) s, before twice the read timeout")
             #expect(server.earlyHeadBytes == Self.slowBodySize)
             #expect(monitor.uploads.last?.total == Self.slowBodySize)
         }
