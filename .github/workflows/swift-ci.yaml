@@ -64,7 +64,7 @@ jobs:
       # Step 4 – Apple
       enable-apple-tests: true
       package-name: "request-dl"
-      xcode-version: '27.2'
+      xcode-version: '27.3'
       apple-coverage-enabled: true
       # Xcode's compilation cache for the Apple tests (request-dl/.github#121). Pull requests only
       # restore it; a push to main saves it, so the first run after this lands on main fills it.
