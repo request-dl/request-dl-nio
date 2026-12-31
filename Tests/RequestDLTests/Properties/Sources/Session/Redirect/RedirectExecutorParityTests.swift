@@ -134,6 +134,40 @@ struct RedirectExecutorParityTests {
         }
     }
 
+    /// AsyncHTTPClient does not read a redirect response with more than 3 KB of body: it sends the
+    /// next request and cancels the exchange. Before 1.44.1 of the fork that cancellation reached the
+    /// next request too, and the task failed with `HTTPClientError.cancelled`.
+    @Test(arguments: TransferTestExecutor.allCases, [Mode.standard, .follow, .strategy])
+    func dataTask_whenTheRedirectResponseHasALargeBody_followsTheRedirect(
+        executor: TransferTestExecutor,
+        mode: Mode
+    ) async throws {
+        // Given
+        let body = String(repeating: "x", count: 8 * 1_024)
+        let server = try await ScriptedServer { received in
+            received.uri == "/start"
+                ? ScriptedServer.Reply(status: 302, headers: [("Location", "/next")], body: body)
+                : .ok()
+        }
+
+        // When
+        let result = try await DataTask {
+            BaseURL(.http, host: "127.0.0.1:\(server.port)")
+            Path("/start")
+
+            mode.apply(to: executor.pinnedSession)
+        }
+        .result()
+
+        let requests = server.requests
+        await server.shutdown()
+
+        // Then
+        #expect(result.head.status.code == 200)
+        #expect(result.payload == Data("reached".utf8))
+        #expect(requests.map(\.uri) == ["/start", "/next"])
+    }
+
     /// A `Location` with a port that does not fit in 16 bits used to end the process on `.nio` and
     /// `.nioTransportServices`, inside AsyncHTTPClient (NIOCore's `in_port_t(port)` traps), and
     /// `URLSession` followed it and failed with its own connection error. Now the request fails
