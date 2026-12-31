@@ -511,10 +511,17 @@ private final class ImageServer: Sendable {
             }
 
             let buffer = ByteBuffer(repeating: 0, count: chunk)
+            let eventLoop = context.eventLoop
+            let loopBoundContext = NIOLoopBound(context, eventLoop: eventLoop)
 
             context.writeAndFlush(wrapOutboundOut(.body(.byteBuffer(buffer)))).whenSuccess { [self] in
-                context.eventLoop.scheduleTask(in: every) { [self] in
-                    stream(context: context, chunk: chunk, every: every, remaining: remaining - 1)
+                eventLoop.scheduleTask(in: every) { [self] in
+                    stream(
+                        context: loopBoundContext.value,
+                        chunk: chunk,
+                        every: every,
+                        remaining: remaining - 1
+                    )
                 }
             }
         }
