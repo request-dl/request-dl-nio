@@ -264,6 +264,24 @@ public struct RequestConfiguration: Sendable {
         uploadGate: Internals.FlowControlWindow? = nil,
         uploadExchange: Internals.UploadExchange? = nil
     ) throws -> HTTPClient.Request {
+        try build(
+            url: url,
+            eventLoop: eventLoop,
+            uploadGate: uploadGate,
+            uploadExchange: uploadExchange
+        )
+    }
+
+    /// ``build(eventLoop:uploadGate:uploadExchange:)`` for a caller that has ``url`` already, which
+    /// is built from the string pieces every time it is read.
+    ///
+    /// - Parameter url: This configuration's ``url``.
+    func build(
+        url: String,
+        eventLoop: EventLoop,
+        uploadGate: Internals.FlowControlWindow? = nil,
+        uploadExchange: Internals.UploadExchange? = nil
+    ) throws -> HTTPClient.Request {
         // AsyncHTTPClient turns a method it does not know into `.RAW(value:)` and writes it on the
         // request line as it is, so a `\r\n` in it starts a request of the caller's own.
         if let method {
@@ -275,7 +293,7 @@ public struct RequestConfiguration: Sendable {
 
         // A port that does not fit in 16 bits is not an error for `HTTPClient.Request`: NIOCore
         // traps on it when the connection target is made, and the process ends.
-        try validatePort()
+        try validatePort(url: url)
 
         return try HTTPClient.Request(
             url: url,
@@ -295,7 +313,7 @@ extension RequestConfiguration {
     /// `Location` of a resumable upload) meets the rule, when the request is built and not when it
     /// is resolved. What the error carries of the URL is in
     /// ``describing(url:)``.
-    fileprivate func validatePort() throws {
+    fileprivate func validatePort(url: String) throws {
         guard Internals.URLPortValidation.isValid(url: url) else {
             throw FlexibleURLError(context: .invalidURL, url: Self.describing(url: url))
         }
@@ -425,7 +443,8 @@ extension RequestConfiguration {
         //
         // `URLSession` answers a port that does not fit with a connection error: the same one the
         // other executor gives is thrown here.
-        try validatePort()
+        let url = url
+        try validatePort(url: url)
 
         guard let requestURL = URL(string: url) else {
             throw InvalidRequestURLError(url: Self.describing(url: url))
@@ -509,6 +528,6 @@ extension String {
     /// get mangled: `http://[::1]` coming back as `http://[::1`. Naming what is actually being
     /// removed (whitespace and slashes) is both correct and impossible to get wrong the same way.
     func trimmingURLBoundaryCharacters() -> String {
-        trimming { $0 == "/" || $0.isWhitespace }
+        trimmingWhitespace(includingSlashes: true)
     }
 }

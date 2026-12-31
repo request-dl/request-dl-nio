@@ -25,15 +25,19 @@ extension Internals.Client: RequestExecutingClient {
     ) async throws -> SessionTask {
         let uploadExchange = configuration.body == nil ? nil : Internals.UploadExchange()
 
+        // Built from its pieces on every read: once here, for the request and for the task.
+        let url = configuration.url
+
         return try await execute(
             request: try announcingAcceptEncoding(
                 in: configuration
             ).build(
+                url: url,
                 eventLoop: eventLoopGroup.any(),
                 uploadGate: transferControl?.uploadGate,
                 uploadExchange: uploadExchange
             ),
-            url: configuration.url,
+            url: url,
             readingMode: configuration.readingMode,
             uploadingBytes: configuration.body?.totalSize ?? .zero,
             decompression: decompression,

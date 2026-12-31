@@ -439,7 +439,7 @@ public struct HTTPHeaders: Sendable, Sequence, Codable, Hashable, ExpressibleByD
     /// could otherwise end the field line early and splice extra header lines, or content, into
     /// the request.
     private func trimming(_ value: String) -> String {
-        Self.strippingCRLF(value).trimming(where: \.isWhitespace)
+        Self.strippingCRLF(value).trimmingWhitespace()
     }
 
     /// Drops every CR/LF `Unicode.Scalar` from `value`, walking scalars rather than
