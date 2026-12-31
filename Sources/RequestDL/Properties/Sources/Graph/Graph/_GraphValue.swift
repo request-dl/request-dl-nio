@@ -10,7 +10,7 @@ public struct _GraphValue<Content: Property>: Sendable {
     let pathway: Int
 
     func assertPathway() {
-        _identified.assertPathway()
+        Identified.assertPathway(id: id, previousValue: previousValue)
     }
 
     // MARK: - Private properties
@@ -64,6 +64,16 @@ public struct _GraphValue<Content: Property>: Sendable {
 
     func pointer() -> Content {
         content
+    }
+
+    /// The value `next` picks out of this one, one step down the graph.
+    ///
+    /// What `property.member` does through `subscript(dynamicMember:)`, with a closure where
+    /// that has a key path. A key path written in a generic context is built again by the runtime
+    /// (`swift_getKeyPath`) each time the line runs, which is every property of every request;
+    /// a closure that captures nothing is not built at all.
+    func child<Next: Property>(_ next: (Content) -> Next) -> _GraphValue<Next> {
+        access(id: .type(Next.self), next: next)
     }
 
     // MARK: - Private methods

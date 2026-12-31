@@ -59,8 +59,8 @@ public struct Query<Value: Sendable>: Property {
         property.assertPathway()
         return .leaf(
             QueryNode(
-                name: property.name,
-                value: property.value,
+                name: property.pointer().name,
+                value: property.pointer().value,
                 urlEncoder: inputs.environment.urlEncoder
             )
         )

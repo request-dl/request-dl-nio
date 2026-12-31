@@ -53,7 +53,7 @@ public struct PropertyGroup<Content: Property>: Property {
         property.assertPathway()
 
         return try await Content._makeProperty(
-            property: property.content,
+            property: property.child { $0.content },
             inputs: inputs
         )
     }

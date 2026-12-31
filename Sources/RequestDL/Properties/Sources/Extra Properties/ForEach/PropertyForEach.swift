@@ -135,9 +135,11 @@ where Data: Sequence & Sendable, ID: Hashable & Sendable, Content: Property {
         // visit order, not a per-element concern.
         let turn = inputs.seedFactory(inputs.namespaceID)
 
-        for element in property.data {
-            let id = property.id(element)
-            let content = property.content(element)
+        let source = property.pointer()
+
+        for element in source.data {
+            let id = source.id(element)
+            let content = source.content(element)
 
             var elementInputs = inputs
             // Scopes every `@StoredObject` this element's `content` declares to a namespace keyed

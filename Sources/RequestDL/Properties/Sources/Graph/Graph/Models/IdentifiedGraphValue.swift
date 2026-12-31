@@ -31,6 +31,12 @@ extension IdentifiedGraphValue {
     }
 
     func assertPathway() {
+        Self.assertPathway(id: id, previousValue: previousValue)
+    }
+
+    /// `assertPathway()` for a value that is not built yet, so that checking it does not mean
+    /// building the box an `IdentifiedGraphValue` is. Every property of every request is checked.
+    static func assertPathway(id: GraphID, previousValue: IdentifiedGraphValue?) {
         guard let previousValue else {
             return
         }

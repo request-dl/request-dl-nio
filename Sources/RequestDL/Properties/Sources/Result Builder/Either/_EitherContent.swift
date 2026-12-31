@@ -41,7 +41,7 @@ public struct _EitherContent<First: Property, Second: Property>: Property {
     ) async throws -> _PropertyOutputs {
         property.assertPathway()
 
-        switch property.source {
+        switch property.pointer().source {
         case .first(let first):
             return try await First._makeProperty(
                 property: property.detach(next: first),
