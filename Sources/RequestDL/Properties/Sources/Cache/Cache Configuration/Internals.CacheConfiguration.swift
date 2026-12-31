@@ -46,18 +46,16 @@ extension Internals {
         /// ?? .zero` would leave the floor as dead code and, with both capacities unset, silently
         /// disable caching.
         func build(logger: Logger?) -> DataCache {
-            let directoryURL: URL
+            let dataCache: DataCache
 
             switch directory ?? .main {
             case .main:
-                directoryURL = DataCache.mainTemporaryURL()
+                dataCache = DataCache.main(logger: logger)
             case .custom(let suiteName):
-                directoryURL = DataCache.temporaryURL(suiteName: suiteName)
+                dataCache = DataCache(url: DataCache.temporaryURL(suiteName: suiteName), logger: logger)
             case .url(let url):
-                directoryURL = url
+                dataCache = DataCache(url: url, logger: logger)
             }
-
-            let dataCache = DataCache(url: directoryURL, logger: logger)
 
             dataCache.memoryCapacity = Self.resolve(memoryCapacity, default: dataCache.memoryCapacity)
             dataCache.diskCapacity = Self.resolve(diskCapacity, default: dataCache.diskCapacity)

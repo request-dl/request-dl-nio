@@ -57,14 +57,14 @@ public struct PropertyReader<Source: Property, Content: Property>: Property {
         // sibling that independently starts counting from the same defaults. See `Resolve.init`'s
         // own doc comment.
         let (source, make) = try await Resolve(
-            root: property.source,
+            root: property.pointer().source,
             environment: inputs.environment,
             namespaceID: inputs.namespaceID,
             seedFactory: inputs.seedFactory
         ).partiallyBuild()
 
         let context = PropertyContext(make)
-        let content = property.content(context)
+        let content = property.pointer().content(context)
 
         return try await _makeChildren(
             source: source,

@@ -60,7 +60,7 @@ extension Property {
         operation(&inputs)
 
         return try await Body._makeProperty(
-            property: property.body,
+            property: property.child { $0.body },
             inputs: inputs
         )
     }

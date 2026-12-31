@@ -3,6 +3,7 @@
 //
 
 import RequestDLInternals
+import SwiftAsyncStream
 
 #if canImport(FoundationEssentials)
 import FoundationEssentials
@@ -37,6 +38,27 @@ struct CachedResponse: Sendable, Codable, Hashable {
     /// new response for the key has one of its own. `nil` for an entry stored without it, which
     /// is told apart by its validators instead.
     let entryID: UUID?
+
+    /// ``response``'s headers as the public type, parsed the first time they are asked for.
+    ///
+    /// Reading an entry means asking about its headers many times (does it vary, is it fresh, is
+    /// its body the length it says, may it be served stale), and each time they were parsed again,
+    /// every name and value validated and trimmed. A copy of this value shares the one result, so
+    /// an entry in the memory tier is parsed once however many requests it answers.
+    var headers: HTTPHeaders {
+        parsedHeaders.headers(of: response)
+    }
+
+    private let parsedHeaders = ParsedHeaders()
+
+    /// How many times ``headers`` was parsed, for the tests: one however often it is read.
+    var headersParseCount: Int {
+        parsedHeaders.parseCount
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case response, policy, date, varyRequestHeaders, entryID
+    }
 
     // MARK: - Inits
 
@@ -115,5 +137,54 @@ struct CachedResponse: Sendable, Codable, Hashable {
             .filter { names.contains($0.name.lowercased()) }
             .map { $0.name.lowercased() + "\u{0}" + $0.value }
             .sorted()
+    }
+}
+
+// MARK: - ParsedHeaders
+
+extension CachedResponse {
+
+    /// The parsed headers of one stored response, made once.
+    ///
+    /// Not part of what a `CachedResponse` is: every one equals every other, hashes to nothing and
+    /// is not encoded, so what was stored and what was compared before is unchanged.
+    fileprivate final class ParsedHeaders: @unchecked Sendable, Hashable {
+
+        // MARK: - Private properties
+
+        private let lock = Lock()
+        private var parsed: HTTPHeaders?
+        private var parses = 0
+
+        var parseCount: Int {
+            lock.withLock { parses }
+        }
+
+        // MARK: - Inits
+
+        init() {}
+
+        // MARK: - Internal static methods
+
+        static func == (_ lhs: ParsedHeaders, _ rhs: ParsedHeaders) -> Bool {
+            true
+        }
+
+        // MARK: - Internal methods
+
+        func headers(of response: Internals.ResponseHead) -> HTTPHeaders {
+            lock.withLock {
+                if let parsed {
+                    return parsed
+                }
+
+                let headers = HTTPHeaders(response.headers.map { ($0.name, $0.value) })
+                parsed = headers
+                parses += 1
+                return headers
+            }
+        }
+
+        func hash(into hasher: inout Hasher) {}
     }
 }

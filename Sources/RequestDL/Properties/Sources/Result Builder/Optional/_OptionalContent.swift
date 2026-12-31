@@ -36,12 +36,12 @@ public struct _OptionalContent<Content: Property>: Property {
     ) async throws -> _PropertyOutputs {
         property.assertPathway()
 
-        switch property.source {
+        switch property.pointer().source {
         case .none:
             return .empty
         case .some:
             return try await Content._makeProperty(
-                property: property.content,
+                property: property.child { $0.content },
                 inputs: inputs
             )
         }

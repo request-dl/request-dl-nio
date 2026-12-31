@@ -58,7 +58,7 @@ public struct FormGroup<Content: Property>: Property {
         property.assertPathway()
 
         let outputs = try await Content._makeProperty(
-            property: property.content,
+            property: property.child { $0.content },
             inputs: inputs
         )
 

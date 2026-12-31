@@ -47,7 +47,7 @@ public struct QueryGroup<Content: Property>: Property {
         property.assertPathway()
 
         let output = try await Content._makeProperty(
-            property: property.content,
+            property: property.child { $0.content },
             inputs: inputs
         )
 

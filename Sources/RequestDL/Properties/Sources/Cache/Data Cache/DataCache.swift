@@ -650,12 +650,23 @@ public struct DataCache: Sendable, Equatable {
     }
 
     init(url: URL, logger: Logger? = nil) {
-        let url =
-            url
-            .deletingLastPathComponent()
-            .appendingPathComponent(url.lastPathComponent, isDirectory: true)
+        self.storage = Manager.shared.storage(Self.directory(of: url))
+        self.logger = logger
+    }
 
-        self.storage = Manager.shared.storage(url)
+    /// A handle on the storage of ``mainTemporaryURL()``, the one ``shared`` and every request
+    /// without a cache directory of its own use.
+    ///
+    /// `init(url:logger:)` for the main directory, without the URL work and the lookup in the
+    /// table of storages that it does each time: the directory is the same for the life of the
+    /// process, and a storage, once made, is never replaced, so it is found once. A request builds
+    /// one of these whether it uses the cache or not.
+    static func main(logger: Logger? = nil) -> DataCache {
+        DataCache(storage: mainStorage, logger: logger)
+    }
+
+    private init(storage: Storage, logger: Logger?) {
+        self.storage = storage
         self.logger = logger
     }
 
@@ -695,8 +706,27 @@ public struct DataCache: Sendable, Equatable {
             )
     }
 
+    /// The directory of the application's own cache.
+    ///
+    /// - Note: Resolved once. The answer is a lookup of the caches directory in the file system
+    /// (`FileManager` on Apple platforms, the environment on Linux) and a few URL operations, and
+    /// every request asked for it: about 5% of the CPU of a small request. `DataCache.shared` was
+    /// already fixed to the first answer.
     static func mainTemporaryURL() -> URL {
-        temporaryURL(suiteName: ProcessInfo.processInfo.applicationIdentifier)
+        mainTemporaryURLOnce
+    }
+
+    private static let mainTemporaryURLOnce: URL = temporaryURL(
+        suiteName: ProcessInfo.processInfo.applicationIdentifier
+    )
+
+    private static let mainStorage: Storage = Manager.shared.storage(directory(of: mainTemporaryURL()))
+
+    /// `url` as a directory, which is how the table of storages names one.
+    private static func directory(of url: URL) -> URL {
+        url
+            .deletingLastPathComponent()
+            .appendingPathComponent(url.lastPathComponent, isDirectory: true)
     }
 
     // MARK: - Private static methods

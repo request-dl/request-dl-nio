@@ -25,18 +25,18 @@ public struct _PartialContent<Accumulated: Property, Next: Property>: Property {
         property.assertPathway()
 
         let accumulated = try await Accumulated._makeProperty(
-            property: property.accumulated,
+            property: property.child { $0.accumulated },
             inputs: inputs
         )
 
         let next = try await Next._makeProperty(
-            property: property.next,
+            property: property.child { $0.next },
             inputs: inputs
         )
 
         var children = ChildrenNode()
 
-        children.append(accumulated.node, grouping: property.accumulated.isPartialContent)
+        children.append(accumulated.node, grouping: property.pointer().accumulated.isPartialContent)
         children.append(next.node)
 
         return .children(children)

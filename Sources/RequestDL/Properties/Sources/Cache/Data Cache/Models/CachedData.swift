@@ -21,7 +21,7 @@ public struct CachedData: Sendable {
     /// The response head associated with the cached data.
     ///
     public var response: ResponseHead {
-        .init(cachedResponse.response)
+        .init(cachedResponse.response, headers: cachedResponse.headers)
     }
 
     ///
