@@ -10,6 +10,8 @@ import Testing
 
 #if canImport(Darwin)
 import Foundation
+#else
+import FoundationEssentials
 #endif
 
 #if canImport(NIOCore)
