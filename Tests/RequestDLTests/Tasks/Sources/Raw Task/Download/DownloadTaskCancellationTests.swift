@@ -3,6 +3,7 @@
 //
 
 import RequestDLInternals
+import SwiftAsyncStream
 import Testing
 
 @testable import RequestDL
@@ -36,6 +37,7 @@ struct DownloadTaskCancellationTests {
         executor: TransferTestExecutor,
         server: TransferServer
     ) async -> Outcome {
+        let cancelled = AsyncSignal()
         let reading = _Concurrency.Task { () -> Outcome in
             var total = 0
 
@@ -52,6 +54,7 @@ struct DownloadTaskCancellationTests {
 
                     if total > 0 {
                         withUnsafeCurrentTask { $0?.cancel() }
+                        cancelled.signal()
                     }
                 }
 
@@ -61,13 +64,21 @@ struct DownloadTaskCancellationTests {
             }
         }
 
-        // The server holds the body back for good, so a read that does not end when it is
-        // cancelled would wait for as long as the test lets it.
+        // The server holds the body back, so a read that does not end when it is cancelled
+        // waits until the server gives up, two minutes later. The limit is counted from the
+        // cancellation: a full run can leave this test waiting its turn for longer than the
+        // read itself takes.
         let outcome = await withTaskGroup(of: Outcome?.self) { group in
             group.addTask { await reading.value }
 
             group.addTask {
-                try? await _Concurrency.Task.sleep(nanoseconds: 20_000_000_000)
+                // Throws when the read ended without ever being cancelled, and there is then
+                // nothing to time.
+                guard (try? await cancelled.wait()) != nil else {
+                    return nil
+                }
+
+                try? await _Concurrency.Task.sleep(nanoseconds: 60_000_000_000)
                 return nil
             }
 
