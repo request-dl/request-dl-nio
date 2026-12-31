@@ -1704,19 +1704,31 @@ struct ResumableUploadExecutionStubTests {
     }
 
     @Test
-    func aRetryAfterThatIsADate_isWaitedForUntilThen() async throws {
-        // Given: a date half a minute from now.
-        let date = Date().addingTimeInterval(30).toHTTPDateString()
+    func aRetryAfterThatIsADate_isTheTimeUntilIt() {
+        // Given: a date half a minute from a fixed now, so that how long the test takes to run
+        // is not part of the answer.
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        var headers = HTTPHeaders()
+        headers.set(name: "Retry-After", value: now.addingTimeInterval(30).toHTTPDateString())
+
+        // When
+        let wait = ResumableUploadTransientResponse.retryAfter(in: headers, now: now)
+
+        // Then
+        #expect(wait == 30_000_000_000)
+    }
+
+    @Test
+    func aRetryAfterThatIsADate_isObeyed() async throws {
+        // Given: a date far beyond the cap. The execution reads the real clock, and a slow runner
+        // can put many seconds between writing the date and reading it.
+        let date = Date().addingTimeInterval(3_600).toHTTPDateString()
 
         // When
         let waits = try await Self.waits(afterPatchAnswered: 429, headers: [("Retry-After", date)])
 
-        // Then: the date has whole seconds and the clock moved between writing and reading it.
-        // A starved runner can take several seconds, so the lower bound is loose; what matters
-        // is a wait of tens of seconds, not zero and not the 60 second cap.
-        let wait = try #require(waits.first)
-        #expect(waits.count == 1)
-        #expect((15_000_000_000...30_000_000_000).contains(wait))
+        // Then
+        #expect(waits == [60_000_000_000])
     }
 
     @Test
