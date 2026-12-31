@@ -41,31 +41,31 @@ let package = Package(
         ),
         .package(
             url: "https://github.com/apple/swift-nio",
-            from: "2.105.0"
+            from: "2.106.1"
         ),
         .package(
             url: "https://github.com/request-dl/swift-nio-extras",
-            from: "1.35.6"
+            from: "1.36.0"
         ),
         .package(
             url: "https://github.com/apple/swift-nio-http2",
-            from: "1.46.0"
+            from: "1.47.0"
         ),
         .package(
             url: "https://github.com/apple/swift-nio-ssl",
-            from: "2.37.6"
+            from: "2.39.1"
         ),
         .package(
             url: "https://github.com/apple/swift-nio-transport-services",
-            from: "1.28.0"
+            from: "1.28.1"
         ),
         .package(
             url: "https://github.com/apple/swift-log",
-            from: "1.17.0"
+            from: "1.18.0"
         ),
         .package(
             url: "https://github.com/apple/swift-collections",
-            from: "1.7.6"
+            from: "1.7.8"
         ),
         .package(
             url: "https://github.com/o-nnerb/swift-async-stream",
@@ -77,28 +77,28 @@ let package = Package(
         ),
         .package(
             url: "https://github.com/apple/swift-system",
-            from: "1.8.1"
+            from: "1.9.1"
         ),
         .package(
             url: "https://github.com/apple/swift-distributed-tracing",
-            from: "1.7.4"
+            from: "1.8.0"
         ),
         .package(
             url: "https://github.com/apple/swift-metrics",
-            from: "2.13.0"
+            from: "2.13.1"
         ),
         .package(
             url: "https://github.com/apple/swift-configuration",
-            from: "1.5.0",
+            from: "1.6.0",
             traits: []
         ),
         .package(
             url: "https://github.com/apple/swift-crypto.git",
-            from: "5.1.1"
+            from: "5.4.0"
         ),
         .package(
             url: "https://github.com/apple/swift-certificates.git",
-            from: "1.21.1"
+            from: "1.23.1"
         ),
     ],
     targets: [
