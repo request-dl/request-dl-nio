@@ -934,7 +934,7 @@ public struct DataCache: Sendable, Equatable {
             // As in ``remove(forKey:)``: a promotion that began while the disk was being
             // emptied has read the entry that went, and may have installed it by now.
             storage.invalidatePromotion(key: key)
-            storage.withMemoryStorage { $0.remove(key, ifDated: date) }
+            storage.withMemoryStorage { _ = $0.remove(key, ifDated: date) }
         }
     }
 
