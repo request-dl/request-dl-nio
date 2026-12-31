@@ -80,7 +80,9 @@ The continuation asks with `If-Range`, so a resource that changed in the meantim
 
 ``DownloadResumptionPolicy`` controls the budget:
 
-- `maximumAttemptsWithoutProgress` is how many reconnection attempts in a row may fail without a single new byte before the download fails for good. Any progress starts the count over, so a long download over a flaky network is not capped.
+- On the `.urlSession` executor, the system may make a plain upload resumable by itself, with no help from `resumingUploads`: it adds `Upload-Complete` and `Upload-Draft-Interop-Version` to an upload task that has none, and if the server answers the IETF draft with a `104` and the connection is lost, it asks where the upload stands and sends the rest. The `.nio` executors do not do this. The system waits for nothing between its attempts, has no limit on them except the request's timeout, and never retries a `5xx`, so use `resumingUploads` when the upload has to behave the same on both executors.
+
+`maximumAttemptsWithoutProgress` is how many reconnection attempts in a row may fail without a single new byte before the download fails for good. Any progress starts the count over, so a long download over a flaky network is not capped.
 - `delay` is how many seconds to wait before each attempt.
 - ``DownloadResumptionPolicy/disabled`` turns it off.
 
@@ -179,6 +181,8 @@ What happens:
 2. The body is sent to the upload.
 3. When the connection is lost, or the server answers "not now" (a `5xx`, `408`, `425` or `429`) to the request that sends the body or to the one that asks how much of it holds, the request waits while a ``RequestController`` it is attached to is suspended, waits `delay` seconds, asks the server how much it holds, and sends the rest.
 
+   A tus server that locks an upload while another request holds it (tusd before 2.0) answers `423`, which is "not now" too. An answer with `Retry-After`, in seconds or as a date, is waited for when that is longer than `delay`, up to a minute.
+
    A server that disagrees about where to continue from is believed. Any other `4xx` that answers the body (a `413`, say) is the response of the upload: the server has said no, and sending the same bytes again would not change it.
 
    The answer to the request that completes an upload can be an error of the application, after the server stored everything (a `500` with a JSON error, say). It is the response of the upload, and is not retried, when the server says so itself:
@@ -189,6 +193,8 @@ What happens:
    A "not now" without that, such as a page of a gateway or a load balancer, is not the answer of the server and is never handed over: the server is asked what it holds, and the upload goes on or ends with what the server says.
 
 `maximumAttemptsWithoutProgress` is how many attempts after a loss may end without the server holding a single new byte before the upload fails for good, with the failure of the last one: ``UploadResumptionError/Reason/serverUnavailable(status:)`` for a server that kept answering "not now". Any progress starts the count over, so a long upload over a flaky network is not capped.
+
+When the attempts run out, the server is told that the upload is abandoned, as it is when the task is cancelled (see ``UploadCancellation``), unless it said that it no longer has the upload or could not be reached.
 
 What to know:
 
