@@ -934,11 +934,13 @@ struct RawTask<Content: Property>: RequestTask {
 
         span.attributes["http.request.method"] = SpanAttribute.string(method)
 
-        if let redactedURL = redactedURL(configuration.url) {
+        let url = configuration.url
+
+        if let redactedURL = redactedURL(url) {
             span.attributes["url.full"] = SpanAttribute.string(redactedURL)
         }
 
-        setURLAttributes(on: span, url: configuration.url)
+        setURLAttributes(on: span, url: url)
 
         if let body = configuration.body {
             span.attributes["http.request.body.size"] = SpanAttribute.int64(Int64(body.totalSize))
