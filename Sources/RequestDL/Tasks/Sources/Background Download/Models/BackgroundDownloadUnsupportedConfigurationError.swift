@@ -17,8 +17,10 @@ import protocol Foundation.LocalizedError
 /// algorithms in a combination it can't decode (see
 /// ``Reason/nativeAlgorithmNextToCustomAlgorithm`` and
 /// ``Reason/customAlgorithmNamedLikeSystemEncoding``), asks for a header to be removed from a
-/// redirect (see ``Reason/hiddenOnRedirectHeaders``), or declares a cookie jar or a proxy that
-/// the system's process would not use (see ``Reason/cookieJar`` and ``Reason/proxy``).
+/// redirect (see ``Reason/hiddenOnRedirectHeaders``), declares a cookie jar or a proxy that
+/// the system's process would not use (see ``Reason/cookieJar`` and ``Reason/proxy``), or
+/// declares a DNS override, a TLS version range or cipher suites that it would not apply either
+/// (see ``Reason/dnsOverride``, ``Reason/tlsVersionRange`` and ``Reason/cipherSuites``).
 ///
 /// A background download can outlive the process that started it: the delegate answering a
 /// challenge after the app relaunches has no `Property` tree left to resolve
@@ -92,6 +94,26 @@ public struct BackgroundDownloadUnsupportedConfigurationError: Error, Sendable {
         /// task uses it. ``SystemProxy`` is not refused: the system's settings are what it asks
         /// for, and what a background download uses.
         case proxy
+
+        /// A ``DNSOverride`` was declared. A background download runs in the system's own process,
+        /// which asks the system's DNS for the host and does not take an address from the
+        /// request, so the request, headers included, would go to the address DNS gives instead
+        /// of the one the override names. It is refused when it is scheduled instead of ignoring
+        /// the override. A foreground task uses it.
+        case dnsOverride
+
+        /// ``SecureConnection/version(minimum:)`` or ``SecureConnection/version(maximum:)`` (or
+        /// one of the other `version` forms of ``SecureConnection``) was declared. The
+        /// system's own process connects with its default range, so a download that asked for
+        /// TLS 1.3 only could go out over TLS 1.2. It is refused when it is scheduled instead of
+        /// ignoring the range. A foreground task uses it.
+        case tlsVersionRange
+
+        /// Cipher suites were declared with ``SecureConnection``. The system's own process
+        /// negotiates with its default list, so the connection would not be restricted to the
+        /// suites that were asked for. It is refused when it is scheduled instead of ignoring the
+        /// list. A foreground task on a NIO executor uses it.
+        case cipherSuites
 
         /// A ``Decompressor`` of your own declares `gzip`, `x-gzip`, `deflate`, `br`, `identity` or
         /// `*` as its encoding, in ``Session/decompressionAlgorithms(_:limit:)``. The system
@@ -174,6 +196,10 @@ extension BackgroundDownloadUnsupportedConfigurationError: CustomStringConvertib
             return "BackgroundDownloadTask can't use this cookie configuration: \(reason.description)"
         case .proxy:
             return "BackgroundDownloadTask can't use this proxy configuration: \(reason.description)"
+        case .dnsOverride:
+            return "BackgroundDownloadTask can't use this DNS configuration: \(reason.description)"
+        case .tlsVersionRange, .cipherSuites:
+            return "BackgroundDownloadTask can't use this TLS configuration: \(reason.description)"
         }
     }
 }
@@ -232,6 +258,31 @@ extension BackgroundDownloadUnsupportedConfigurationError.Reason: CustomStringCo
                 system's own process, which connects the way the system is configured to and does \
                 not take a proxy from the request, so the download would not go through the one \
                 declared. Remove the proxy, or use DownloadTask in the foreground.
+                """
+        case .dnsOverride:
+            return
+                """
+                DNSOverride can't be used here -- a background download runs in the system's own \
+                process, which asks the system's DNS for the host and does not take an address \
+                from the request, so the request would go to the address DNS gives and not to the \
+                one declared. Remove the DNSOverride, or use DownloadTask in the foreground.
+                """
+        case .tlsVersionRange:
+            return
+                """
+                a TLS version range can't be used here -- a background download runs in the \
+                system's own process, which connects with its default range and does not take one \
+                from the request, so the download would not be held to the versions declared. \
+                Remove version(minimum:) and version(maximum:) from SecureConnection, or use \
+                DownloadTask in the foreground.
+                """
+        case .cipherSuites:
+            return
+                """
+                cipher suites can't be used here -- a background download runs in the system's own \
+                process, which negotiates with its default list and does not take one from the \
+                request, so the download would not be held to the suites declared. Remove \
+                cipherSuites(_:) from SecureConnection, or use DownloadTask in the foreground.
                 """
         case .customAlgorithmNamedLikeSystemEncoding:
             return
