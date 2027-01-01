@@ -8,6 +8,7 @@ on:
       - 'Sources/**'
       - 'Tests/**'
       - '.swift-format'
+      - '.swiftlint.yml'
       - '.github/workflows/swift-ci.yaml'
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
@@ -17,6 +18,7 @@ on:
       - 'Sources/**'
       - 'Tests/**'
       - '.swift-format'
+      - '.swiftlint.yml'
       - '.github/workflows/swift-ci.yaml'
   workflow_dispatch: {}
 
@@ -55,6 +57,10 @@ jobs:
       # Step 2
       enable-format: true
       format-swift-version: '6.4'
+
+      # Lint and DocC
+      enable-lint: true
+      enable-docc: true
 
       # Step 3
       # Off until swift package diagnose-api-breaking-changes works on the xcode-27 image.

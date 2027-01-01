@@ -75,22 +75,33 @@ import struct Foundation.URL
 /// device is on: it asks for the system's proxy settings, which are the ones a background download
 /// uses, and it is not looked up (no PAC script is fetched for it).
 ///
+/// ## DNS overrides and TLS settings
+///
+/// The same process resolves the host and negotiates TLS by its own rules. A ``DNSOverride``, a TLS
+/// version range (`version(minimum:)`, `version(maximum:)`) or cipher suites of ``SecureConnection``
+/// can't be honored, so ``result()`` refuses them with
+/// ``BackgroundDownloadUnsupportedConfigurationError``
+/// (``BackgroundDownloadUnsupportedConfigurationError/Reason/dnsOverride``,
+/// ``BackgroundDownloadUnsupportedConfigurationError/Reason/tlsVersionRange`` and
+/// ``BackgroundDownloadUnsupportedConfigurationError/Reason/cipherSuites``) instead of ignoring
+/// them. Ignoring the override would send the request, with its headers, to the address DNS gives
+/// and not to the one declared, and ignoring the range would let a download that asked for TLS 1.3
+/// go out over TLS 1.2. App Transport Security still decides the floor of what is left.
+///
+/// An app that builds one session for its foreground and its background downloads has to take
+/// these settings out of what the background download receives, and keep them on the foreground
+/// tasks.
+///
 /// ## What is not read
 ///
-/// ``result()`` reads the request, the redirect markers, the cookie jar and proxy it refuses, the
-/// trust and client certificate settings, and the decompression settings. It reads nothing else
-/// from `content`'s session, and does not say so when something else is there. These have no
-/// effect on a background download:
+/// ``result()`` reads the request, the redirect markers, the settings it refuses above, the trust
+/// and client certificate settings, and the decompression settings. It reads nothing else from
+/// `content`'s session, and does not say so when something else is there. These have no effect on a
+/// background download:
 ///
-/// - ``DNSOverride``. The download goes to whatever DNS answers for the host, with its headers,
-///   instead of to the address the override names. Use ``DownloadTask`` when the destination
-///   matters.
 /// - ``Session/httpVersion(_:)`` with `.http1Only`, and ``Session/requiredExecutor(_:)``,
 ///   ``Session/preferredExecutor(_:)`` and ``Session/enableNetworkFramework(_:)``. The system's own
 ///   process makes the connection, and it negotiates HTTP/2 or HTTP/3 as it sees fit.
-/// - The TLS version range of ``SecureConnection`` (`version(minimum:)`, `version(maximum:)`) and
-///   its cipher suites. A download that asked for TLS 1.3 only goes out with the system's default
-///   range. App Transport Security still decides the floor.
 /// - ``SecureConnection/trustDecisionObserver(_:)``, which is never called.
 /// - The timeouts, ``Session/waitsForConnectivity(_:)``, ``Session/allowsCellularAccess(_:)``,
 ///   the other connectivity settings, ``Session/maximumConcurrentConnections(_:)``, the tracer and
@@ -255,10 +266,11 @@ public struct BackgroundDownloadTask<Content: Property> {
     ///   ``BackgroundDownloadUnsupportedConfigurationError`` if `content` configures a
     ///   client certificate or SPKI pin this executor can't rebuild after a relaunch, lists a
     ///   system-decoded algorithm next to one of your own, marks a header with
-    ///   `hiddenOnRedirect(_:)`, or declares a ``CookieJar`` or a ``Proxy`` (see its own
-    ///   documentation for the specific cases). Any error `content` itself throws while being
-    ///   resolved into a request (an invalid URL, a certificate file that can't be read, etc.),
-    ///   the same errors any other task can throw at this stage.
+    ///   `hiddenOnRedirect(_:)`, declares a ``CookieJar``, a ``Proxy``, a ``DNSOverride``, a TLS
+    ///   version range or cipher suites (see its own documentation for the specific cases). Any
+    ///   error `content` itself throws while being resolved into a request (an invalid URL, a
+    ///   certificate file that can't be read, etc.), the same errors any other task can throw at
+    ///   this stage.
     public func result() async throws {
         // The downloaded file is moved here from the delegate, possibly in a later launch, and
         // only a file URL says where. Refused now, since by then the download would be done and
@@ -294,6 +306,24 @@ public struct BackgroundDownloadTask<Content: Property> {
 
         guard resolved.session.configuration.proxy == nil else {
             throw BackgroundDownloadUnsupportedConfigurationError(reason: .proxy)
+        }
+
+        // The same process makes the connection, resolves the name and negotiates TLS by its own
+        // rules. A DNS override, a TLS version range or cipher suites would be ignored, and the
+        // request would go to another address or over a connection less restricted than declared.
+        // Refused rather than ignored.
+        guard resolved.session.configuration.dnsOverride.isEmpty else {
+            throw BackgroundDownloadUnsupportedConfigurationError(reason: .dnsOverride)
+        }
+
+        let secureConnection = resolved.session.configuration.secureConnection
+
+        guard secureConnection?.minimumTLSVersion == nil, secureConnection?.maximumTLSVersion == nil else {
+            throw BackgroundDownloadUnsupportedConfigurationError(reason: .tlsVersionRange)
+        }
+
+        guard secureConnection?.cipherSuites == nil, secureConnection?.cipherSuiteValues == nil else {
+            throw BackgroundDownloadUnsupportedConfigurationError(reason: .cipherSuites)
         }
 
         let serverTrust: Internals.ServerTrustPolicy.Descriptor?
