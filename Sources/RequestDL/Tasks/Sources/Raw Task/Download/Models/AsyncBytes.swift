@@ -132,10 +132,12 @@ extension AsyncBytes {
     // `deadline` deliberately left out: it's incidental race metadata, not part of what
     // identifies one `AsyncBytes` stream, the same way it was identified by `seed`/`bytes` alone
     // before `.resource` timeouts existed.
+    /// Returns whether both values refer to the same stream of bytes.
     public static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.seed == rhs.seed && lhs.bytes == rhs.bytes
     }
 
+    /// Hashes the identity of the stream of bytes.
     public func hash(into hasher: inout Hasher) {
         hasher.combine(seed)
         hasher.combine(bytes)

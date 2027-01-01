@@ -319,6 +319,7 @@ extension Internals.FlowControlWindow {
         lock.withLock { _waiters.count }
     }
 
+    /// Whether the window was already released.
     public var isReleasedForTesting: Bool {
         lock.withLock { _isReleased }
     }
