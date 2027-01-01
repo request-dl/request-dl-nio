@@ -9,6 +9,7 @@ on:
       - 'Tests/**'
       - '.swift-format'
       - '.swiftlint.yml'
+      - '.github/workflows/swift-ci.yaml'
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
     branches: [main]
