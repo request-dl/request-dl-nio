@@ -279,6 +279,43 @@ struct InternalsURLSessionClientResponseBodyPumpTests {
             #expect(deliveredBytes == Int64(1_000 + received))
         }
     }
+
+    /// A reading mode with no boundary to cut at (a length of zero, an empty separator) still hands
+    /// over and counts the whole body.
+    @Test(arguments: [Internals.DownloadStep.ReadingMode.length(0), .separator([])])
+    func aReadingModeWithoutABoundary_deliversTheWholeBody(
+        readingMode: Internals.DownloadStep.ReadingMode
+    ) async throws {
+        let totalBytes = 70_000
+
+        try await withPacedServer(totalBytes: totalBytes, initialBytes: totalBytes) { server in
+            // Given
+            let session = URLSession(configuration: .ephemeral)
+            defer { session.invalidateAndCancel() }
+
+            let url = try #require(URL(string: "http://127.0.0.1:\(server.port)/"))
+            let (bytes, _) = try await session.bytes(from: url)
+            let downloadBuffer = await Internals.DownloadBuffer(readingMode: .length(1_048_576))
+
+            // When
+            let deliveredBytes = try await completing(within: 30) {
+                var deliveredBytes: Int64 = .zero
+
+                try await Internals.URLSessionClient.pumpResponseBody(
+                    bytes,
+                    readingMode: readingMode,
+                    into: downloadBuffer,
+                    flowControl: Internals.FlowControlWindow(),
+                    deliveredBytes: &deliveredBytes
+                )
+
+                return deliveredBytes
+            }
+
+            // Then
+            #expect(deliveredBytes == Int64(totalBytes))
+        }
+    }
 }
 
 // MARK: - Helpers
