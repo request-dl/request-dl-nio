@@ -104,10 +104,12 @@ public struct ProxyAuthorizationError: Error, Sendable, Hashable {
 
 extension ProxyAuthorizationError {
 
+    /// Returns whether two errors have the same reason.
     public static func == (lhs: ProxyAuthorizationError, rhs: ProxyAuthorizationError) -> Bool {
         lhs.reason == rhs.reason
     }
 
+    /// Hashes the reason of the error.
     public func hash(into hasher: inout Hasher) {
         hasher.combine(reason)
     }

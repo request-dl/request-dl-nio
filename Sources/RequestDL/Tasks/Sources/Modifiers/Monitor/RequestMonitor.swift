@@ -102,11 +102,15 @@ public protocol RequestMonitor: Sendable {
 
 extension RequestMonitor {
 
+    /// Ignores upload progress by default.
     public func request(_ execution: RequestExecution, didUpload bytes: Int, total: Int, of expected: Int?) {}
 
+    /// Ignores download progress by default.
     public func request(_ execution: RequestExecution, didDownload bytes: Int, total: Int, of expected: Int?) {}
 
+    /// Ignores state changes by default.
     public func request(_ execution: RequestExecution, didChange state: RequestState) {}
 
+    /// Ignores transaction metrics by default.
     public func request(_ execution: RequestExecution, didCollect transaction: RequestMetrics.Transaction) {}
 }
