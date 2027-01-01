@@ -103,8 +103,10 @@ extension RequestEnvironment: DynamicEnvironment {
 
 // MARK: - Deprecated aliases
 
+/// The former name of ``RequestEnvironment``, for values read by a property.
 @available(*, deprecated, renamed: "RequestEnvironment")
 public typealias PropertyEnvironment<Value: Sendable> = RequestEnvironment<Value>
 
+/// The former name of ``RequestEnvironment``, for values read by a task.
 @available(*, deprecated, renamed: "RequestEnvironment")
 public typealias TaskEnvironment<Value: Sendable> = RequestEnvironment<Value>
