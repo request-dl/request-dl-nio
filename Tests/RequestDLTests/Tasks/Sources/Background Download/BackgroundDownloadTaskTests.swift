@@ -191,6 +191,127 @@ struct BackgroundDownloadTaskTests {
         }
     }
 
+    /// The system's process asks its own DNS for the host, so the request would go to the address
+    /// DNS gives, headers included, and not to the one the override names.
+    @Test
+    func result_whenADNSOverrideIsDeclared_throwsUnsupportedConfigurationError() async throws {
+        let task = BackgroundDownloadTask(
+            id: "episode-42",
+            destination: URL(fileURLWithPath: "/tmp/episode-42.mp3")
+        ) {
+            BaseURL("localhost")
+
+            DNSOverride("10.0.0.1", from: "localhost")
+        }
+
+        let reason = await refusal(of: task)
+
+        #expect(reason == .dnsOverride)
+        #expect(reason?.description.contains("DNSOverride") == true)
+    }
+
+    /// A download that asked for TLS 1.3 only must not go out with the system's default range.
+    @Test(arguments: [
+        TLSRange.minimum,
+        .maximum,
+        .both,
+        .halfOpenRange,
+        .closedRange,
+    ])
+    func result_whenATLSVersionRangeIsDeclared_throwsUnsupportedConfigurationError(
+        range: TLSRange
+    ) async throws {
+        let task = BackgroundDownloadTask(
+            id: "episode-42",
+            destination: URL(fileURLWithPath: "/tmp/episode-42.mp3")
+        ) {
+            BaseURL("localhost")
+
+            SecureConnection()
+                .applying(range)
+        }
+
+        let reason = await refusal(of: task)
+
+        #expect(reason == .tlsVersionRange)
+        #expect(reason?.description.contains("TLS version range") == true)
+    }
+
+    #if canImport(NIOCore)
+    /// Cipher suites are only declared in a build that has NIO, and only a NIO executor applies
+    /// them.
+    @Test
+    func result_whenCipherSuitesAreDeclared_throwsUnsupportedConfigurationError() async throws {
+        let asStrings = BackgroundDownloadTask(
+            id: "episode-42",
+            destination: URL(fileURLWithPath: "/tmp/episode-42.mp3")
+        ) {
+            BaseURL("localhost")
+
+            SecureConnection()
+                .cipherSuites("ECDHE-RSA-AES256-GCM-SHA384")
+        }
+
+        let asValues = BackgroundDownloadTask(
+            id: "episode-42",
+            destination: URL(fileURLWithPath: "/tmp/episode-42.mp3")
+        ) {
+            BaseURL("localhost")
+
+            SecureConnection()
+                .cipherSuites(.TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384)
+        }
+
+        for task in [asStrings, asValues] {
+            let reason = await refusal(of: task)
+
+            #expect(reason == .cipherSuites)
+            #expect(reason?.description.contains("cipher suites") == true)
+        }
+    }
+    #endif
+
+    /// A session that declares none of the three still gets past their guards: the SPKI pin below
+    /// is what refuses it, and it is checked after them. Proves the guards do not look at the
+    /// secure connection as a whole, or at the trust settings.
+    @Test
+    func result_whenASecureConnectionHasNoVersionRangeNorCipherSuites_isNotRefusedForThem() async throws {
+        let dummyDigest = Data(repeating: 0, count: Insecure.SHA1.Digest.byteCount)
+
+        let task = BackgroundDownloadTask(
+            id: "episode-42",
+            destination: URL(fileURLWithPath: "/tmp/episode-42.mp3")
+        ) {
+            BaseURL("localhost")
+
+            SecureConnection {
+                SPKIPinning {
+                    SPKIHash(dummyDigest, algorithm: Insecure.SHA1.self)
+                }
+            }
+        }
+
+        let reason = await refusal(of: task)
+
+        #expect(reason == .spkiPinningAlgorithmNotSupported)
+    }
+
+    private func refusal<Content: Property>(
+        of task: BackgroundDownloadTask<Content>
+    ) async -> BackgroundDownloadUnsupportedConfigurationError.Reason? {
+        do {
+            try await task.result()
+            Issue.record("Expected BackgroundDownloadUnsupportedConfigurationError")
+        } catch let error as BackgroundDownloadUnsupportedConfigurationError {
+            #expect((error as any Error).localizedDescription == error.description)
+            return error.reason
+        } catch {
+            Issue.record("Expected BackgroundDownloadUnsupportedConfigurationError, got \(error)")
+        }
+
+        return nil
+    }
+
     /// A system that has a proxy (a corporate network, Proxyman) must not change what the same code
     /// does: the download is not asked about it, and so is not refused for it. The jar is what ends
     /// this one (it is checked before a proxy is), so `.cookieJar` shows whatever happens to the
@@ -380,6 +501,30 @@ struct BackgroundDownloadTaskTests {
             // A pin is a server trust setting, not a client certificate.
             #expect(error.description.contains("server trust configuration"))
             #expect(!error.description.contains("client certificate"))
+        }
+    }
+}
+
+// MARK: - Helpers
+
+/// The ways a TLS version range is declared on a ``SecureConnection``.
+enum TLSRange: Sendable {
+    case minimum
+    case maximum
+    case both
+    case halfOpenRange
+    case closedRange
+}
+
+extension SecureConnection {
+
+    fileprivate func applying(_ range: TLSRange) -> Self {
+        switch range {
+        case .minimum: version(minimum: .v1_3)
+        case .maximum: version(maximum: .v1_2)
+        case .both: version(minimum: .v1_2, maximum: .v1_3)
+        case .halfOpenRange: version(TLSVersion.v1_2..<TLSVersion.v1_3)
+        case .closedRange: version(TLSVersion.v1_2...TLSVersion.v1_3)
         }
     }
 }

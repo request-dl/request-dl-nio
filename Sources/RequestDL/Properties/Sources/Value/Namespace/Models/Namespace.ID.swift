@@ -50,10 +50,12 @@ extension PropertyNamespace.ID {
     // Sound because the excluded field is a pure function of an included one: equal `base`
     // always means equal `baseName`, so omitting it changes no outcome. Note this is the
     // opposite of hashing more than you compare, which does break the `Hashable` contract.
+    /// Returns whether two identifiers refer to the same property in a namespace.
     public static func == (_ lhs: Self, _ rhs: Self) -> Bool {
         lhs.base == rhs.base && lhs.namespace == rhs.namespace
     }
 
+    /// Hashes the components that identify the property.
     public func hash(into hasher: inout Hasher) {
         hasher.combine(base)
         hasher.combine(namespace)

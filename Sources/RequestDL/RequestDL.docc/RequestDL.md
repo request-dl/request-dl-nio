@@ -128,3 +128,10 @@ We are excited to expand this list with many other features. Start by making you
 - <doc:Downloading-in-the-Background>
 - <doc:Suspending-and-Resuming-Requests>
 - <doc:Disabling-the-NIOTransport-Trait>
+
+### Cookies
+
+- ``CookieJar``
+- ``CookieJarError``
+- ``PublicSuffixList``
+- ``PublicSuffixListError``
