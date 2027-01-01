@@ -12,6 +12,7 @@ private struct LoggerRequestEnvironmentKey: RequestEnvironmentKey {
 
 extension RequestEnvironmentValues {
 
+    /// The logger of the request, or `nil` when none was set.
     public internal(set) var logger: Logger? {
         get { self[LoggerRequestEnvironmentKey.self] }
         set { self[LoggerRequestEnvironmentKey.self] = newValue }
