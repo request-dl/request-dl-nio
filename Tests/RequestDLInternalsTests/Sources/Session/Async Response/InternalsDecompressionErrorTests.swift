@@ -22,6 +22,21 @@ struct InternalsDecompressionErrorTests {
         (Internals.DecompressionError.translating(error) as? Internals.DecompressionError)?.reason
     }
 
+    // MARK: - Descriptions
+
+    @Test(arguments: [
+        (Internals.DecompressionError.Reason.limit, "expanded past the limit"),
+        (.malformed, "compressed data is damaged"),
+        (.truncated, "ended before its compressed data did"),
+        (.trailingData, "bytes follow the end"),
+    ])
+    func theDescription_saysWhatHappened(
+        _ reason: Internals.DecompressionError.Reason,
+        _ expected: String
+    ) {
+        #expect(Internals.DecompressionError(reason).description.contains(expected))
+    }
+
     // MARK: - The fork's errors
 
     @Test
