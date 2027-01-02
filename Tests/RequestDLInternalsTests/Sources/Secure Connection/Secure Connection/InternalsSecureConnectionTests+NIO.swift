@@ -205,6 +205,44 @@ extension InternalsSecureConnectionTests {
         #expect(sut.tlsConfiguration.maximumTLSVersion == maximumVersion.build())
     }
 
+    /// Under `.none` BoringSSL calls an installed verification callback and drops its answer, so
+    /// installing one only tells a `trustDecisionObserver` about refusals that never happen.
+    /// Network.framework, which still enforces pins under `.none`, keeps its evaluator.
+    @Test
+    func secureConnection_whenVerificationIsNoneWithPinsAndObserver_installsNoNIOSSLCallback() async throws {
+        // Given
+        var secureConnection = Internals.SecureConnection()
+        secureConnection.certificateVerification = Internals.CertificateVerification.none
+        secureConnection.tlsPins = [
+            .init(source: .rawData(Data(repeating: 0x1, count: 32)), algorithm: SHA256.self)
+        ]
+        secureConnection.trustDecisionObserver = NoOpTrustDecisionObserver()
+
+        // When
+        let sut = try secureConnection.build()
+
+        // Then
+        #expect(sut.tlsCustomVerification == nil)
+        #if canImport(Darwin)
+        #expect(sut.tlsCustomVerificationNetworkFramework != nil)
+        #endif
+    }
+
+    @Test
+    func secureConnection_whenFullVerificationWithPins_installsTheNIOSSLCallback() async throws {
+        // Given
+        var secureConnection = Internals.SecureConnection()
+        secureConnection.tlsPins = [
+            .init(source: .rawData(Data(repeating: 0x1, count: 32)), algorithm: SHA256.self)
+        ]
+
+        // When
+        let sut = try secureConnection.build()
+
+        // Then
+        #expect(sut.tlsCustomVerification != nil)
+    }
+
     @Test
     func secureConnection_withoutAMinimumTLSVersion_refusesTLS10And11() async throws {
         // Given
@@ -560,6 +598,10 @@ extension InternalsSecureConnectionTests {
         #expect(sut.tlsConfiguration.certificateChain.isEmpty)
         #expect(sut.tlsConfiguration.privateKey == nil)
     }
+}
+
+private final class NoOpTrustDecisionObserver: TrustDecisionObserver {
+    func callAsFunction(_ decision: TrustDecision) {}
 }
 
 #endif

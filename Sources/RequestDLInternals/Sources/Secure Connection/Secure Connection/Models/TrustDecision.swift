@@ -7,8 +7,12 @@
 /// informational, produced *after* the accept/reject decision it describes has already been made.
 public struct TrustDecision: Sendable, Equatable {
 
-    /// Whether the peer's certificate chain was ultimately trusted: the same accept/reject
-    /// outcome the connection itself acts on.
+    /// Whether RequestDL's evaluation trusted the peer's certificate chain.
+    ///
+    /// On `.urlSession`, and on `.nioTransportServices` without a proxy, it is the outcome the
+    /// connection acts on. On `.nio` it covers the chain, the revocation status and the pins, but not the host name,
+    /// which NIOSSL checks afterwards: a `true` there can still end in a refused connection. See
+    /// ``TrustDecisionObserver``.
     public let isTrusted: Bool
 
     /// Whether SPKI pinning was configured for this connection and, if so, whether the presented

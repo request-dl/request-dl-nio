@@ -26,14 +26,19 @@ import RequestDLInternals
 /// either policy.
 ///
 /// - Warning: Combined with ``SecureConnection/verification(_:)`` set to ``CertificateVerification/none``,
-/// the pins are enforced by Network.framework (``Session/enableNetworkFramework(_:)``) and **not** by
-/// `.nio` or `.urlSession`, so the same request can be accepted by one executor and rejected by
-/// another. `.none` opts out of trust evaluation, and on those two the pin check is part of it: BoringSSL
-/// does not call the verification callback when verification is off, and the `URLSession` trust policy
-/// returns before looking at the pins. Network.framework's custom verification runs before that opt-out
-/// is looked at, so it still applies them. This is how each executor behaves, and RequestDL does not
-/// change it: it logs a warning when it sees the combination. Remove `.verification(.none)` to have the
-/// pins enforced everywhere.
+/// the pins are enforced on ``Session/Executor/nioTransportServices`` and **not** on `.nio` or
+/// `.urlSession`, so the same request can be accepted by one executor and refused by another.
+///
+/// On `.nio` and `.urlSession`, `.none` turns trust evaluation off, and the pin check is part of it:
+/// RequestDL installs no verification callback in NIOSSL, and the `URLSession` trust policy accepts the
+/// server before it looks at the pins.
+///
+/// On `.nioTransportServices`, RequestDL's evaluator runs before `.none` is looked at, and it checks
+/// everything, not only the pins: the chain against the trust roots, the host name and the pins. A
+/// self-signed or unknown-root server is refused there even when its key matches a pin.
+///
+/// RequestDL logs a warning when it sees the combination. Remove `.verification(.none)` to have the
+/// pins enforced the same way everywhere.
 ///
 /// - Note: Without `.verification(.none)`, pinning is enforced by every executor, including
 /// Network.framework, which gets the same pin check through a custom trust evaluation.

@@ -345,6 +345,10 @@ public struct SecureConnection<Content: Property>: Property {
     /// - Important: Unavailable in a build without NIO. See
     /// ``signingSignatureAlgorithms(_:)``.
     ///
+    /// - Note: A server whose certificate has an Ed25519 key fails the handshake on every executor
+    /// by default. `.nio` accepts it when this list includes ``SignatureAlgorithm/ed25519``;
+    /// Network.framework and `URLSession` do not support such a certificate at all.
+    ///
     /// - Parameter algorithm: The signature algorithms to use for verification.
     /// - Returns: A modified `SecureConnection` with the verify signature algorithms set.
     public func verifySignatureAlgorithms(_ algorithm: SignatureAlgorithm...) -> Self {
@@ -360,10 +364,12 @@ public struct SecureConnection<Content: Property>: Property {
     ///
     /// - Warning: ``CertificateVerification/none`` also turns off ``SPKIPinning`` under
     /// ``Session/Executor/nio`` and ``Session/Executor/urlSession``: a connection to a server with
-    /// any certificate, whatever its key, is accepted there, while Network.framework still
-    /// enforces the pins. To pin a key and skip the certificate authorities, there is no
-    /// combination that every executor honors; keep verification on and trust your own authority
-    /// with ``TrustRoots``.
+    /// any certificate, whatever its key, is accepted there. With pins configured,
+    /// Network.framework still runs the whole evaluation, chain and host name included, not only
+    /// the pins.
+    ///
+    /// To pin a key and skip the certificate authorities, there is no combination that every
+    /// executor honors; keep verification on and trust your own authority with ``TrustRoots``.
     ///
     /// - Parameter verification: The certificate verification setting.
     /// - Returns: A modified `SecureConnection` with the certificate verification setting set.

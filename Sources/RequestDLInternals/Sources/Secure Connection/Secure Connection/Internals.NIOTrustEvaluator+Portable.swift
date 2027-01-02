@@ -286,12 +286,12 @@ extension Internals.NIOTrustEvaluator {
     }
     #else
     /// A minimal version of NIOSSL's own `LinuxCABundle.swift`/`FreeBSDCABundle.swift` search
-    /// heuristics (file-based paths only), kept in sync with NIOSSL's own lists so pinning on
-    /// top of the system default trust store resolves the same roots NIOSSL's default path would
-    /// have used. Windows and WASI have no entry here because NIOSSL's own
-    /// `platformDefaultConfiguration` doesn't load a default trust store on either platform
-    /// either, so there's no NIOSSL-native behavior left to mirror.
-    private static let systemCABundleFileSearchPaths = [
+    /// heuristics, kept in sync with NIOSSL's own lists so pinning on top of the system default
+    /// trust store resolves the same roots NIOSSL's default path would have used. Windows and
+    /// WASI have no entry here because NIOSSL's own `platformDefaultConfiguration` doesn't load a
+    /// default trust store on either platform either, so there's no NIOSSL-native behavior left
+    /// to mirror.
+    static let systemCABundleFileSearchPaths = [
         "/etc/ssl/certs/ca-certificates.crt",  // Ubuntu, Debian, Arch, Alpine (Linux)
         "/etc/pki/tls/certs/ca-bundle.crt",  // Fedora (Linux)
         "/usr/local/etc/ssl/cert.pem",  // openssl / ca_root_nss (FreeBSD)
@@ -299,22 +299,62 @@ extension Internals.NIOTrustEvaluator {
         "/usr/local/share/certs/ca-root-nss.crt",  // ca_root_nss port bundle (FreeBSD)
     ]
 
+    /// NIOSSL also loads a directory of certificates when it finds one, next to the bundle file
+    /// or instead of it. A system with only the directory still verifies public hosts through
+    /// NIOSSL, so the evaluator must not find it empty.
+    static let systemCABundleDirectorySearchPaths = [
+        "/etc/ssl/certs"  // Ubuntu, Debian, Arch, Alpine (Linux)
+    ]
+
     private static func systemDefaultCertificates() throws -> [Certificate] {
-        var certificates: [Certificate] = []
+        try systemDefaultCertificates(
+            fileSearchPaths: systemCABundleFileSearchPaths,
+            directorySearchPaths: systemCABundleDirectorySearchPaths
+        )
+    }
 
-        guard
-            let path = systemCABundleFileSearchPaths.first(where: { FileManager.default.fileExists(atPath: $0) })
-        else {
-            return certificates
-        }
-
-        for certificate in try NIOSSLCertificate.fromPEMFile(path) {
-            if let x509Certificate = try? Certificate(derEncoded: certificate.toDERBytes()) {
-                certificates.append(x509Certificate)
+    /// The certificates of the first bundle file found in `fileSearchPaths`, or, when there is
+    /// none, of every PEM file in the first directory found in `directorySearchPaths`. A file in
+    /// the directory that is not PEM is skipped, and a certificate reached through several names
+    /// (the hashed links next to the files) is kept once.
+    static func systemDefaultCertificates(
+        fileSearchPaths: [String],
+        directorySearchPaths: [String]
+    ) throws -> [Certificate] {
+        if let path = fileSearchPaths.first(where: { FileManager.default.fileExists(atPath: $0) }) {
+            return try NIOSSLCertificate.fromPEMFile(path).compactMap {
+                try? Certificate(derEncoded: $0.toDERBytes())
             }
         }
 
-        return certificates
+        for directory in directorySearchPaths {
+            guard let entries = try? FileManager.default.contentsOfDirectory(atPath: directory) else {
+                continue
+            }
+
+            var certificates: [Certificate] = []
+            var seen = Set<[UInt8]>()
+
+            for entry in entries.sorted() {
+                guard let pemCertificates = try? NIOSSLCertificate.fromPEMFile(directory + "/" + entry) else {
+                    continue
+                }
+
+                for certificate in pemCertificates {
+                    guard
+                        let der = try? certificate.toDERBytes(),
+                        seen.insert(der).inserted,
+                        let x509Certificate = try? Certificate(derEncoded: der)
+                    else { continue }
+
+                    certificates.append(x509Certificate)
+                }
+            }
+
+            return certificates
+        }
+
+        return []
     }
     #endif
 }

@@ -227,6 +227,8 @@ let package = Package(
                     condition: .when(traits: ["NIOTransport"])
                 ),
                 .product(name: "Logging", package: "swift-log"),
+                .product(name: "Crypto", package: "swift-crypto"),
+                .product(name: "X509", package: "swift-certificates"),
             ],
             path: "Tests/RequestDLTestSupport",
             swiftSettings: [.defaultIsolation(nil)],

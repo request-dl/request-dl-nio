@@ -234,7 +234,7 @@ extension Internals {
                 isCompatibleWithNetworkFramework: isCompatibleWithNetworkFramework
             )
 
-            tlsConfiguration.minimumTLSVersion = (minimumTLSVersion ?? defaultMinimumTLSVersion).build()
+            tlsConfiguration.minimumTLSVersion = resolvedMinimumTLSVersion.build()
 
             if let maximumTLSVersion {
                 tlsConfiguration.maximumTLSVersion = maximumTLSVersion.build()
@@ -315,8 +315,15 @@ extension Internals {
             // here. `revocationPolicy` and `trustDecisionObserver` have no NIOSSL/BoringSSL
             // counterpart at all, unlike Network.framework below, which always gets the evaluator
             // whenever `resolve(from:)` built one. See this type's own doc comment.
+            //
+            // Under `.verification(.none)` BoringSSL still calls an installed callback but drops
+            // its answer, so the connection goes on whatever it says, while a
+            // `trustDecisionObserver` would be told about a refusal that never happened. NIOSSL
+            // gets no callback then, as `.urlSession` answers such a challenge without evaluating
+            // it. Network.framework still enforces pins under `.none` (see `NIOTrustEvaluator`).
             let needsNIOSSLCustomVerification =
-                !(tlsPins ?? []).isEmpty || revocationPolicy != nil || trustDecisionObserver != nil
+                certificateVerification != Internals.CertificateVerification.none
+                && (!(tlsPins ?? []).isEmpty || revocationPolicy != nil || trustDecisionObserver != nil)
 
             #if canImport(Darwin)
             return .init(
@@ -339,17 +346,6 @@ extension Internals {
         }
 
         // MARK: - Private methods
-
-        /// TLS 1.2, which NIOSSL's own default (TLS 1.0) is below. A caller that caps the maximum under
-        /// 1.2 asked for a legacy protocol, so the cap is the floor instead of a configuration that
-        /// no handshake can satisfy.
-        private var defaultMinimumTLSVersion: Internals.TLSVersion {
-            if let maximumTLSVersion, maximumTLSVersion == .tlsv1 || maximumTLSVersion == .tlsv11 {
-                return maximumTLSVersion
-            }
-
-            return .tlsv12
-        }
 
         /// - Parameter isCompatibleWithNetworkFramework: See `build(isCompatibleWithNetworkFramework:)`'s
         /// own doc comment. When `true`, `certificateChain`/`privateKey` are deliberately left off
@@ -556,3 +552,27 @@ extension Internals.SecureConnection {
     }
 }
 #endif
+
+extension Internals.SecureConnection {
+
+    /// The lowest TLS version every executor accepts: the configured minimum, or
+    /// ``defaultMinimumTLSVersion`` adjusted to the maximum.
+    package var resolvedMinimumTLSVersion: Internals.TLSVersion {
+        minimumTLSVersion ?? defaultMinimumTLSVersion
+    }
+
+    /// The floor when nothing is configured: TLS 1.2. NIOSSL's own default is TLS 1.0, and
+    /// `URLSessionConfiguration`'s depends on the system.
+    package static let baselineMinimumTLSVersion: Internals.TLSVersion = .tlsv12
+
+    /// ``baselineMinimumTLSVersion``, unless the maximum is capped under it. A caller that caps
+    /// the maximum under 1.2 asked for a legacy protocol, so the cap is the floor instead of a
+    /// configuration that no handshake can satisfy.
+    private var defaultMinimumTLSVersion: Internals.TLSVersion {
+        if let maximumTLSVersion, maximumTLSVersion == .tlsv1 || maximumTLSVersion == .tlsv11 {
+            return maximumTLSVersion
+        }
+
+        return Self.baselineMinimumTLSVersion
+    }
+}

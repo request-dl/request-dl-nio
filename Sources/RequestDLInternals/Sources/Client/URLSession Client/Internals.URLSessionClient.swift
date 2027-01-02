@@ -1561,6 +1561,10 @@ extension Internals.URLSessionClient {
         /// cancelled; reported in place of the `NSURLErrorCancelled` that cancelling produces. See
         /// `substitutingRecordedError(for:)`.
         private var _proxyAuthenticationError: Error?
+        /// Set once the session's trust settings refused a server's certificate and the
+        /// challenge was cancelled; reported in place of the `NSURLErrorCancelled` that cancelling
+        /// produces. See `serverTrustRefusal(for:task:)`.
+        private var _serverTrustError: Error?
         /// The most recently sent request, updated on every followed redirect. Together with
         /// `_history`, lets `.strategy` mode reconstruct the same per-redirect context the NIO
         /// executor builds from its own `HTTPClientRequestResponse` history.
@@ -2100,7 +2104,19 @@ extension Internals.URLSessionClient {
             // HTTPBasic one just handled must fall through to `forwardingDelegate`/default handling
             // instead.
             if let tlsDelegate, !challenge.protectionSpace.isProxy() {
-                tlsDelegate.urlSession(session, task: task, didReceive: challenge, completionHandler: completionHandler)
+                // The policy refuses a certificate by cancelling the challenge, which `URLSession`
+                // reports as `NSURLErrorCancelled`, the code of a request the caller cancelled.
+                // The refusal is recorded so the exchange reports what happened instead (see
+                // `substitutingRecordedError(for:)`).
+                let refusal = Self.serverTrustRefusal(for: challenge, task: task)
+
+                tlsDelegate.urlSession(session, task: task, didReceive: challenge) {
+                    [weak self] disposition, credential in
+                    if let refusal, disposition == .cancelAuthenticationChallenge {
+                        self?.lock.withLock { self?._serverTrustError = refusal }
+                    }
+                    completionHandler(disposition, credential)
+                }
                 return
             }
 
@@ -2239,6 +2255,42 @@ extension Internals.URLSessionClient {
             completionHandler(stream)
         }
 
+        /// The error a refused server-trust `challenge` is reported with, or `nil` for any other
+        /// kind of challenge.
+        ///
+        /// `NSURLErrorServerCertificateUntrusted` (-1202) is what `URLSession` itself reports for a
+        /// certificate the system refuses, so a session with a `SecureConnection` fails the same
+        /// way as one without. The `SecTrust` goes under `NSURLErrorFailingURLPeerTrustErrorKey`,
+        /// as the system does.
+        private static func serverTrustRefusal(
+            for challenge: URLAuthenticationChallenge,
+            task: URLSessionTask
+        ) -> Error? {
+            let protectionSpace = challenge.protectionSpace
+
+            guard protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust else {
+                return nil
+            }
+
+            var userInfo: [String: Any] = [
+                NSLocalizedDescriptionKey: """
+                The certificate of \(protectionSpace.host) was refused by the trust settings of the \
+                session (trust roots, host name, revocation or SPKI pins).
+                """
+            ]
+
+            if let url = task.currentRequest?.url ?? task.originalRequest?.url {
+                userInfo[NSURLErrorFailingURLErrorKey] = url
+                userInfo[NSURLErrorFailingURLStringErrorKey] = url.absoluteString
+            }
+
+            if let serverTrust = protectionSpace.serverTrust {
+                userInfo[NSURLErrorFailingURLPeerTrustErrorKey] = serverTrust
+            }
+
+            return URLError(.serverCertificateUntrusted, userInfo: userInfo)
+        }
+
         /// `error`, unless this delegate itself caused it by cancelling a challenge it had a
         /// reason to refuse, in which case that reason. Every way an exchange can fail runs its
         /// error through this: `didCompleteWithError:` for the `dataTask`/`uploadTask` overloads,
@@ -2260,6 +2312,12 @@ extension Internals.URLSessionClient {
                 Internals.SOCKSAuthenticationRejectedError.isURLSessionRejection(error)
             {
                 return Internals.SOCKSAuthenticationRejectedError(underlying: error)
+            }
+
+            // Only in place of the cancellation the refusal caused. The refused challenge ends the
+            // task, so a `NSURLErrorCancelled` that follows it is that refusal, not the caller.
+            if (error as? URLError)?.code == .cancelled, let serverTrustError = lock.withLock({ _serverTrustError }) {
+                return serverTrustError
             }
 
             if error is CancellationError || (error as? URLError)?.code == .cancelled {

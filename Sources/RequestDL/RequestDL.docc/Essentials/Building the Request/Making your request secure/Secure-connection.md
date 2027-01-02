@@ -70,7 +70,9 @@ SecureConnection {
 }
 ```
 
-> Warning: Pins are not enforced when certificate verification is off. With `.verification(.none)` (see ``RequestDL/CertificateVerification``), the `.nio` and `.urlSession` executors accept any certificate, whatever its key, because the pin check is part of the trust evaluation that `.none` opts out of. Network.framework still enforces the pins, so the same request can be accepted by one executor and refused by another. RequestDL logs a warning when it sees the combination, but only if you configured a logger. Keep verification on when you pin.
+> Warning: Pins are not enforced when certificate verification is off. With `.verification(.none)` (see ``RequestDL/CertificateVerification``), the `.nio` and `.urlSession` executors accept any certificate, whatever its key, because the pin check is part of the trust evaluation that `.none` opts out of.
+>
+> Network.framework (`.nioTransportServices`) runs the whole evaluation instead: the chain, the host name and the pins. The same request can be accepted by one executor and refused by another. RequestDL logs a warning when it sees the combination, but only if you configured a logger. Keep verification on when you pin.
 
 > Warning: Always deploy non-empty backup pins in production. Omitting backup pins risks catastrophic service disruption during certificate rotation. Deploy backup pins ≥30 days before certificate expiration.
 
@@ -107,6 +109,18 @@ TrustRoots {
 After defining the base certificates, you need to specify additional certificates to be used as alternative server validation. It is optional and can be explored depending on the server's specifications.
 
 > Tip: In an application where security is not a priority, you can combine ``RequestDL/DefaultTrustRoots`` with ``RequestDL/AdditionalTrustRoots`` to include both system certificates and the ones you want to trust.
+
+#### Which engine checks the chain on `.nio`
+
+On Apple platforms, `.nio` checks the chain with BoringSSL until a ``RequestDL/SPKIPinning``, a ``RequestDL/SecureConnection/revocationPolicy(_:)`` or a ``RequestDL/SecureConnection/trustDecisionObserver(_:)`` is set. With any of them, Security.framework checks it, as on `.nioTransportServices` and `.urlSession`. The two engines disagree on a few certificates:
+
+| Server certificate, with ``RequestDL/TrustRoots`` | `.nio` with none of the three | `.nio` with one of them, `.nioTransportServices`, `.urlSession` |
+| --- | --- | --- |
+| RSA key shorter than 2048 bits | accepted | refused |
+| Leaf valid for more than 825 days | accepted | refused |
+| ``RequestDL/TrustRoots`` holds an intermediate or the leaf, not the root | refused | accepted |
+
+So adding an observer to a working `.nio` configuration can break a connection, or let one through. Test a configuration with the same properties you ship. On Linux, BoringSSL checks the chain unless pins or an observer are set; then swift-certificates checks it.
 
 ### Client Authorization
 
@@ -151,6 +165,8 @@ struct GithubAPI: Property {
 > Warning: Exclusively choose either Trust/Client Authorization *or* PSK. Defining both may cause undefined behavior.
 
 ### TLS settings
+
+Every executor refuses TLS 1.0 and 1.1 unless you lower the minimum with ``RequestDL/SecureConnection/version(minimum:)``, or cap the maximum under TLS 1.2, which makes that cap the minimum too.
 
 Some settings — the TLS version range, cipher suites, key logging, renegotiation support, and so on — only exist on ``RequestDL/SecureConnection`` itself, not on any of the properties above. Use it directly, the same way you'd use ``RequestDL/Session``:
 
