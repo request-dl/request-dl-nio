@@ -142,13 +142,31 @@ struct ReadingModeTests {
 
     // MARK: - Default reading mode
 
+    /// Up to 4.6 this was `.length(1_024)`. The pieces the client received are now handed over
+    /// as they are, with no cutting and no waiting for a piece to fill.
     @Test
-    func withoutAProperty_keepsTheLengthDefault() async throws {
+    func withoutAProperty_defaultsToPassthrough() async throws {
         // When
         let resolved = try await resolve(TestProperty {})
 
         // Then
-        #expect(resolved.requestConfiguration.readingMode == .length(1_024))
+        #expect(resolved.requestConfiguration.readingMode == .passthrough)
+        #expect(resolved.requestConfiguration.readingMode != .length(1_024))
+    }
+
+    /// `ReadingMode(length:)` is how a caller asks for exact sizes, and it wins over the default,
+    /// including the old default's own size.
+    @Test(arguments: [1, 1_024, 65_536, 1_048_576])
+    func withALength_keepsExactlyThatLength(length: Int) async throws {
+        // When
+        let resolved = try await resolve(
+            TestProperty {
+                ReadingMode(length: length)
+            }
+        )
+
+        // Then
+        #expect(resolved.requestConfiguration.readingMode == .length(length))
     }
 
     @Test

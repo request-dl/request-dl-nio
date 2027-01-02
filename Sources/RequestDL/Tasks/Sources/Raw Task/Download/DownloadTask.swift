@@ -25,7 +25,20 @@
 /// }
 /// ```
 ///
-/// It's possible to control the length of bytes read by using the ``ReadingMode`` property.
+/// ## Size of the pieces
+///
+/// Without a ``ReadingMode``, the payload yields the body in the pieces the client received it
+/// in, as soon as they arrive. A piece is whatever the connection delivered, usually a few
+/// kilobytes up to 64 KiB, and its size is not the same from one request or one executor to the
+/// next. A server that sends a few bytes and then waits gives you those bytes right away.
+///
+/// Up to 4.6 the default was pieces of exactly 1 KiB, held back until each one was full. Reading
+/// a large body that way cost several times the CPU of reading it in the pieces it arrives in.
+/// Code that needs exact sizes, or that relied on 1 KiB, should set `ReadingMode(length:)`.
+///
+/// It's possible to control the length of bytes read by using the ``ReadingMode`` property. With
+/// `ReadingMode(length: 4_096)` every piece but the last is exactly 4,096 bytes, and a piece
+/// waits until it is full.
 ///
 /// ```swift
 /// func makeRequest() async throws {

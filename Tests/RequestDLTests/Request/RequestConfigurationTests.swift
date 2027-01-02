@@ -106,6 +106,7 @@ struct RequestConfigurationTests {
         // Given
         let request = RequestConfiguration()
         // Then
-        #expect(request.readingMode == .length(1_024))
+        #expect(request.readingMode == .passthrough)
+        #expect(request.readingMode != .length(1_024))
     }
 }

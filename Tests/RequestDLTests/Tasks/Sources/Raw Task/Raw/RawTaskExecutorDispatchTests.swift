@@ -322,11 +322,11 @@ struct RawTaskExecutorDispatchTests {
                 Session("com.requestdl.tests.7b4-cancel.\(UUID())")
                     .requiredExecutor(.urlSession)
 
-                // The default reading mode (`.length(1_024)`) waits for a full 1024-byte chunk
-                // before yielding anything. `withPartialResponseServer` only ever sends 19
-                // bytes ("partial-body-bytes") before going silent, so the default would wait
-                // forever for a chunk boundary that can never arrive. A length well under that
-                // lets the first (and only) chunk surface promptly instead.
+                // Up to 4.6 the default reading mode (`.length(1_024)`) waited for a full
+                // 1024-byte chunk before yielding anything, and `withPartialResponseServer` only
+                // ever sends 19 bytes ("partial-body-bytes") before going silent. The test keeps
+                // asking for a length well under that, so the first chunk surfaces promptly
+                // whatever the default is.
                 ReadingMode(length: 4)
             }
 

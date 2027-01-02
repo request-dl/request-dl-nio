@@ -45,6 +45,10 @@ Since every request always starts with the upload process, followed by the downl
 
 > Tip: You can control how bytes are read by the client through ``RequestDL/ReadingMode``, which should be specified during request construction. This way, you can track the download progress using ``RequestDL/RequestTask/progress(download:)-20p6u``. To read the body by line or by separator instead, see <doc:Reading-lines>; the separator modes of ``RequestDL/ReadingMode`` are deprecated in its favor.
 
+By default, ``RequestDL/DownloadTask`` yields the body in the pieces the client received, as they arrive. A piece is usually a few kilobytes up to 64 KiB, and its size changes from one request, and one executor, to the next. A server that sends a few bytes and then waits gives you those bytes right away.
+
+Up to RequestDL 4.6 the default was pieces of exactly 1 KiB. Streaming a large body that way cost several times the CPU of the current default, so it changed in 4.7.0. If your code needs exact sizes, or counted on 1 KiB, set `ReadingMode(length: 1_024)`: it keeps cutting to exactly that size, and a piece waits until it is full.
+
 Here's an example without available abstractions to explore the usage of ``RequestDL/DownloadTask``:
 
 ```swift

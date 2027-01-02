@@ -115,10 +115,11 @@ public struct RequestConfiguration: Sendable {
         set { explicitReadingMode = newValue }
     }
 
-    /// What ``readingMode`` is when no ``ReadingMode`` property set one. A task that does not care
-    /// how the body is chunked (`DataTask` joins it all) swaps this for `.passthrough`; a
-    /// property the caller wrote always wins over it.
-    var defaultReadingMode: Internals.DownloadStep.ReadingMode = .length(1_024)
+    /// What ``readingMode`` is when no ``ReadingMode`` property set one: the pieces the client
+    /// received, with no cutting and no waiting for a piece to fill. Until 4.7.0 this was
+    /// `.length(1_024)`, which cost an element of the stream per kilobyte. A property the caller
+    /// wrote always wins over it, and a task can ask for another one (see `RawTask`).
+    var defaultReadingMode: Internals.DownloadStep.ReadingMode = .passthrough
 
     private var explicitReadingMode: Internals.DownloadStep.ReadingMode?
 
