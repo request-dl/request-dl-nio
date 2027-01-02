@@ -669,6 +669,15 @@ extension Internals {
                 )
             }
 
+            // What `DecodedSizeBound` holds the body to, from what the session says; whether it
+            // applies is for the response to decide.
+            let decodedSizeLimit: Int?
+            if case .enabled(_, .size(let size)) = decompression {
+                decodedSizeLimit = size
+            } else {
+                decodedSizeLimit = nil
+            }
+
             let uploadBody: Internals.URLSessionUploadFile.Materialized?
             do {
                 uploadBody = try await makeUploadBody?()
@@ -797,6 +806,7 @@ extension Internals {
                     readingMode: readingMode,
                     cache: cache,
                     decompressionDispatch: decompressionDispatch,
+                    decodedSizeLimit: decodedSizeLimit,
                     upload: upload,
                     head: head,
                     downloadBuffer: downloadBuffer,
@@ -952,6 +962,7 @@ extension Internals {
             readingMode: Internals.DownloadStep.ReadingMode,
             cache: (@Sendable (Internals.ResponseHead) -> Internals.AsyncStream<Internals.Chunk>?)?,
             decompressionDispatch: Internals.ManualDecompressionDispatch,
+            decodedSizeLimit: Int?,
             upload: Internals.AsyncStream<Int>,
             head: Internals.AsyncStream<Internals.ResponseHead>,
             downloadBuffer: Internals.DownloadBuffer,
@@ -1084,10 +1095,18 @@ extension Internals {
                         readingMode: wireReadingMode,
                         into: downloadBuffer,
                         flowControl: flowControl,
-                        deliveredBytes: &deliveredBytes
+                        deliveredBytes: &deliveredBytes,
+                        decodedSizeLimit: DecodedSizeBound.limit(
+                            size: decodedSizeLimit,
+                            head: responseHead,
+                            isDecodedHere: requiresManualDecoding
+                        )
                     )
                 } catch {
-                    let error = taskDelegate.substitutingRecordedError(for: error)
+                    let error = Internals.DecompressionError.translating(
+                        taskDelegate.substitutingRecordedError(for: error),
+                        of: responseHead
+                    )
 
                     // This exchange is over whatever comes next: a continuation is another one.
                     taskDelegate.recordFailure(error, of: currentTask)
@@ -1117,7 +1136,13 @@ extension Internals {
                 transferControl?.observer?.didChange(.finished)
                 downloadBuffer.close()
             } catch {
-                let error = taskDelegate.substitutingRecordedError(for: error)
+                var error = taskDelegate.substitutingRecordedError(for: error)
+
+                // The system refuses a body it cannot decode before it hands over a head, when the
+                // first bytes are already wrong. With a head the body's own catch did this.
+                if !isHeadResolved {
+                    error = Internals.DecompressionError.translating(error, of: nil)
+                }
 
                 // Already recorded when it came from the body or from a continuation, which each
                 // record their own exchange's failure.

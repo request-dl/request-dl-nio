@@ -418,7 +418,7 @@ extension Internals {
             // client's for a rejected user name and password, are this package's. Not before, since a reconnection decides what to do with an error from
             // what AsyncHTTPClient called it.
             let error = Internals.SOCKSAuthenticationRejectedError.translating(
-                Internals.RedirectError.translating(error)
+                Internals.RedirectError.translating(Internals.DecompressionError.translating(error))
             )
 
             // First, unconditionally, and outside the state machine: whatever state this error
@@ -532,7 +532,7 @@ extension Internals {
             // Like `didReceiveError(task:_:)`: whoever reads this gets the same error whichever
             // executor ran the request.
             let error = Internals.SOCKSAuthenticationRejectedError.translating(
-                Internals.RedirectError.translating(error)
+                Internals.RedirectError.translating(Internals.DecompressionError.translating(error))
             )
 
             decide {

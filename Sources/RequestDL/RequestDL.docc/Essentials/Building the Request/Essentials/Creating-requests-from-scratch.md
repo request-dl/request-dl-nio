@@ -252,6 +252,7 @@ Learn more in:
 - ``RequestDL/DuplicateContentEncodingError``
 - ``RequestDL/NativeOnlyAlgorithmError``
 - ``RequestDL/UnsupportedContentEncodingError``
+- ``RequestDL/DecompressionError``
 
 ### Customizing redirect handling
 

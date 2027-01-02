@@ -594,17 +594,25 @@ public struct Session: Property {
     /// encoding a response names.
     ///
     /// On `.urlSession` the system decodes gzip, deflate and brotli bodies before this package
-    /// reads them, whatever this list says, and nothing bounds what they expand to: `limit` does
-    /// not apply, and reading the body as a stream does not keep it small. A 1 MB gzip body that decodes to
-    /// 1 GiB was delivered whole, and the process held about 2 GB while it was. That is the case
-    /// with no decompression configured too. Where `.urlSession` is the executor (Apple platforms,
-    /// unless another is required), use `requiredExecutor(.nio)` with a `limit` for servers you do
-    /// not control.
+    /// reads them, whatever this list says, and nothing bounds the memory it spends: a 1 MB gzip
+    /// body that decodes to 1 GiB had been decoded almost whole, and the process held about 2 GB
+    /// while it was. That is the case with no decompression configured too. Where `.urlSession` is
+    /// the executor (Apple platforms, unless another is required), use `requiredExecutor(.nio)`
+    /// with a `limit` for servers you do not control.
+    ///
+    /// A ``DecompressionLimit/size(_:)`` still ends the delivery there: once more than that many
+    /// decoded bytes have been delivered, the task is cancelled and the response fails with
+    /// ``DecompressionError`` (``DecompressionError/Reason/limit``). The caller gets the first
+    /// `limit` bytes and then the error. That bounds what the caller receives (the 1 GiB body above
+    /// stops at the limit, not after 1 GiB), not what the system decoded before it was stopped, so
+    /// the memory it spent is spent. A ``DecompressionLimit/ratio(_:)`` is not enforced on
+    /// `.urlSession`: it needs the size of the body as it came over the wire, which the system does
+    /// not report.
     ///
     /// The system does not check a gzip body as strictly as `.nio` does. On `.urlSession` a
     /// stream that is cut short, one with a wrong checksum or length, and one with bytes after it
     /// are delivered as a successful response, and when a body has several gzip members only the
-    /// first is returned. `.nio` fails each of them.
+    /// first is returned. `.nio` fails each of them with ``DecompressionError``.
     ///
     /// A response whose `Content-Encoding` matches none of the algorithms this session decodes
     /// itself throws ``UnsupportedContentEncodingError``, which is only reachable once this
@@ -614,12 +622,14 @@ public struct Session: Property {
     /// - Parameters:
     ///   - algorithms: The decompressors this session accepts. Passing `[]` is equivalent to
     ///   ``disableDecompression()``.
-    ///   - limit: Bounds `.nio`/`.nioTransportServices`' own native gzip/deflate decoding against
-    ///   a decompression bomb. Has no effect on `.urlSession`, which exposes no such control (the
-    ///   system has already decoded the body when this package reads it), and
-    ///   no effect on manually-dispatched algorithms, which are responsible for their own limits,
-    ///   except in a ``BackgroundDownloadTask``, which decodes the downloaded file itself and applies
-    ///   it to an algorithm of your own too.
+    ///   - limit: Bounds how far a body may expand, against a decompression bomb. A response that
+    ///   passes it fails with ``DecompressionError`` (``DecompressionError/Reason/limit``).
+    ///   `.nio`/`.nioTransportServices` apply it to their native gzip/deflate decoding as it
+    ///   happens, for both kinds of limit. `.urlSession` applies only a ``DecompressionLimit/size(_:)``,
+    ///   and only to the delivery of what the system has already decoded, as the paragraphs above
+    ///   say. It has no effect on manually-dispatched algorithms, which are responsible for their
+    ///   own limits, except in a ``BackgroundDownloadTask``, which decodes the downloaded file
+    ///   itself and applies it to an algorithm of your own too.
     ///   The default is ``DecompressionLimit/none``, like most HTTP clients, because a ratio that
     ///   suits one API refuses another's highly compressible responses. Set
     ///   ``DecompressionLimit/size(_:)`` or ``DecompressionLimit/ratio(_:)`` when the responses
