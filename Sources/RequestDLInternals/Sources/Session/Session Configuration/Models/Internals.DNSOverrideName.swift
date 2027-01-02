@@ -41,6 +41,12 @@ extension Internals {
             unbracketed(destination) ?? destination
         }
 
+        /// Whether `destination` names nothing: it is empty, only white space, or an empty pair of
+        /// brackets. It is looked at as written, before the brackets are taken off.
+        package static func isEmptyDestination(_ destination: String) -> Bool {
+            destination.allSatisfy(\.isWhitespace) || destination == "[]"
+        }
+
         /// Whether `destination` carries a port (`127.0.0.1:8080`, `example.com:443`), which an
         /// override has no place for: the port stays the one of the request's URL.
         ///

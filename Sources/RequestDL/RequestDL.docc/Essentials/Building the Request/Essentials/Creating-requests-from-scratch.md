@@ -233,6 +233,7 @@ Learn more in:
 - ``RequestDL/ProxyAutoConfigurationError``
 - ``RequestDL/UnsupportedProxySchemeError``
 - ``RequestDL/DNSOverride``
+- ``RequestDL/DNSOverrideError``
 - ``RequestDL/URLOverride``
 - ``RequestDL/URLOverrideError``
 - ``RequestDL/NetworkAvailabilityError``

@@ -78,6 +78,82 @@ struct DNSOverrideTests {
         #expect(resolved.session.configuration.dnsOverride == ["example.com": expected])
     }
 
+    @Test(arguments: ["", " ", "\t", "[]"])
+    func destination_whenEmpty_throws(_ destination: String) async throws {
+        // Given / When
+        let error = await #expect(throws: DNSOverrideError.self) {
+            try await resolve(
+                DNSOverride(destination, from: "example.com")
+            )
+        }
+
+        // Then
+        #expect(error?.reason == .emptyDestination)
+        #expect(error?.destination == destination)
+    }
+
+    /// An IPv4 address, a host name or an IPv6 literal in brackets, each with a port.
+    @Test(arguments: ["127.0.0.1:8080", "backend.test:443", "[::1]:8080", "[2001:db8::1]:443", "127.0.0.1:"])
+    func destination_whenItCarriesAPort_throws(_ destination: String) async throws {
+        // Given / When
+        let error = await #expect(throws: DNSOverrideError.self) {
+            try await resolve(
+                DNSOverride(destination, from: "example.com")
+            )
+        }
+
+        // Then
+        #expect(error?.reason == .destinationHasPort)
+        #expect(error?.destination == destination)
+    }
+
+    /// An IPv6 address has colons that are not a port, so it must keep working with and without
+    /// brackets.
+    @Test(arguments: [
+        ("::1", "::1"),
+        ("[::1]", "::1"),
+        ("2001:db8::1", "2001:db8::1"),
+        ("fe80::1%en0", "fe80::1%en0"),
+        ("::ffff:127.0.0.1", "::ffff:127.0.0.1"),
+    ])
+    func destination_whenAnIPv6Address_isAccepted(_ destination: String, _ expected: String) async throws {
+        // Given / When
+        let resolved = try await resolve(
+            DNSOverride(destination, from: "example.com")
+        )
+
+        // Then
+        #expect(resolved.session.configuration.dnsOverride == ["example.com": expected])
+    }
+
+    @Test
+    func destination_whenOneOverrideOfAGroupIsRefused_theResolveThrows() async throws {
+        // Given / When
+        await #expect(throws: DNSOverrideError.self) {
+            try await resolve(
+                PropertyGroup {
+                    DNSOverride("10.0.0.1", from: "a.example.com")
+                    DNSOverride("10.0.0.2:80", from: "b.example.com")
+                }
+            )
+        }
+    }
+
+    @Test
+    func error_description_saysWhatWasWrongAndThatNothingWasSent() {
+        // Given
+        let empty = DNSOverrideError(.emptyDestination, destination: "")
+        let port = DNSOverrideError(.destinationHasPort, destination: "127.0.0.1:8080")
+
+        // Then
+        #expect(empty.description.contains("destination is empty"))
+        #expect(port.description.contains("\"127.0.0.1:8080\""))
+        #expect(port.description.contains("carries a port"))
+        #expect(port.description.contains("The request was not sent."))
+        #expect(empty == DNSOverrideError(.emptyDestination, destination: ""))
+        #expect(empty != port)
+    }
+
     @Test
     func neverBody() async throws {
         // Given
