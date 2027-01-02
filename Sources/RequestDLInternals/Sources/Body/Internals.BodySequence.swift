@@ -155,9 +155,16 @@ extension Internals {
         // MARK: - Private static properties
 
         /// How many chunks a body is aimed at, before the bounds below have their say.
-        private static let targetChunkCount = 10_000
+        ///
+        /// Every chunk is one write, and on the `.nio` executors a write costs about the same
+        /// whatever its size: a hop to the event loop, AsyncHTTPClient's bookkeeping and a system
+        /// call, some 40 µs on a Mac. Aimed at 10,000 chunks, every body under 160 MB went out in
+        /// chunks of 16 KiB, and a 256 MiB upload made 10,000 writes and ran at 570 to 830 MiB/s;
+        /// in chunks of 256 KiB it runs at 1,900 to 2,300. Sixty-four keeps a body of up to 1 MiB in
+        /// chunks of 16 KiB, as before, and sends anything from 16 MiB up in chunks of 256 KiB.
+        private static let targetChunkCount = 64
 
-        private static let minimumChunkSize = 16 * 1_024
+        package static let minimumChunkSize = 16 * 1_024
 
         /// The most one chunk holds, whatever `payloadChunkSize(_:)` asked for.
         ///
@@ -258,14 +265,17 @@ extension Internals {
 
         // MARK: - Private static methods
 
-        private static func defaultChunkSize(totalSize: Int) -> Int {
+        /// The chunk size of a body of `totalSize` bytes when `payloadChunkSize(_:)` was not set:
+        /// the body over ``targetChunkCount``, between ``minimumChunkSize`` and
+        /// ``maximumChunkSize``, and never more than the body.
+        package static func defaultChunkSize(totalSize: Int) -> Int {
             guard totalSize > .zero else {
                 return .zero
             }
 
-            // Unclamped, `totalSize / 10_000` produced one byte chunks for anything under
-            // 10 kB: a hundred byte request body became a hundred writes, each with its own
-            // future and its own progress event.
+            // Unclamped, the division produced one byte chunks for a small body: a hundred byte
+            // request body became a hundred writes, each with its own future and its own progress
+            // event.
             let target = Swift.max(totalSize / targetChunkCount, minimumChunkSize)
             return Swift.min(target, maximumChunkSize, totalSize)
         }
