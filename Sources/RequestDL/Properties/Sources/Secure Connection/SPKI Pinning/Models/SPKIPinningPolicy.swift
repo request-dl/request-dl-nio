@@ -13,8 +13,8 @@ public enum SPKIPinningPolicy: Sendable, Hashable {
     /// Permit the connection on a pin mismatch, for observability only.
     ///
     /// RequestDL logs nothing on a mismatch. To see one, set a
-    /// ``SecureConnection/trustDecisionObserver(_:)``: it receives ``TrustDecision/pinsMatched``
-    /// `false` while ``TrustDecision/isTrusted`` stays `true`.
+    /// ``SecureConnection/trustDecisionObserver(_:)``: it receives `TrustDecision.pinsMatched`
+    /// `false` while `TrustDecision.isTrusted` stays `true`.
     ///
     /// - Warning: Never use in production. It disables pinning, and is meant for debugging,
     /// testing, or migration windows.

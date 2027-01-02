@@ -238,6 +238,8 @@ struct InternalsServerTrustPolicyTests {
         #expect(try rebuilt.descriptor() == original.descriptor())
     }
 
+    // `SecTrustCopyAnchorCertificates` exists only on macOS.
+    #if os(macOS)
     /// A descriptor damaged on disk can name exclusive roots that no longer parse. Dropping all
     /// of them must not leave the system roots in charge, the opposite of what `TrustRoots`
     /// asked for.
@@ -311,6 +313,7 @@ struct InternalsServerTrustPolicyTests {
         Issue.record("No system root evaluates as trusted offline")
         throw CancellationError()
     }
+    #endif
 
     // MARK: - Trust decision observer
 
